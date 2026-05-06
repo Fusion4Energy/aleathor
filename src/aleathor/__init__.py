@@ -28,7 +28,7 @@ Example:
     model.export_serpent("geometry.serp")
 """
 
-__version__ = "0.1.0a5"
+__version__ = "0.1.1"
 
 from .geometry import (
     Region,
