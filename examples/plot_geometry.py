@@ -75,7 +75,7 @@ class PlotParams:
     show_cell_labels: bool = False
     show_material_labels: bool = False
     show_surface_labels: bool = False
-    color_by_material: bool = True  # Default: color by material
+    color_by: str = "material"  # Default: color by material
     show_ticks: bool = True  # Default: show ticks
     detect_errors: bool = False
     show_contours: bool = True
@@ -214,7 +214,7 @@ def parse_batch_line(line: str) -> Optional[PlotParams]:
                 params.show_material_labels = mats
                 params.show_surface_labels = surfs
             elif opt.startswith('color='):
-                params.color_by_material = opt[6:].lower() not in ('cells', 'cell')
+                params.color_by = opt[6:].lower()
             elif opt.startswith('cmap='):
                 params.cmap = opt[5:]
             elif opt == 'no-ticks':
@@ -297,7 +297,7 @@ def render_plot(model, params: PlotParams, verbose: bool = False) -> bool:
         grid,
         ax=ax,
         cmap=params.cmap,
-        by_material=params.color_by_material,
+        color_by=params.color_by,
         show_contours=params.show_contours,
         show_errors=params.detect_errors,
         contour_color='black',
@@ -307,7 +307,7 @@ def render_plot(model, params: PlotParams, verbose: bool = False) -> bool:
     # Add labels if requested
     if params.show_cell_labels or params.show_material_labels:
         labels = model.slice.labels(grid, min_pixels=100,
-                                            by_material=params.show_material_labels)
+                                            label_by='material' if params.show_material_labels else 'cell')
 
         # Determine grid dimensions
         if 'nx' in grid and 'ny' in grid:
@@ -562,7 +562,7 @@ Options (for command line use --option, in batch file use option without --):
         params.show_material_labels = mats
         params.show_surface_labels = surfs
 
-    params.color_by_material = args.color.lower() not in ('cells', 'cell')
+    params.color_by = args.color.lower()
     params.cmap = args.cmap
     params.show_ticks = not args.no_ticks
     params.detect_errors = args.errors

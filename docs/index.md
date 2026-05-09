@@ -37,7 +37,7 @@ cell = model.cell_at(100.0, 0.0, 0.0)
 if cell:
     print(f"Point is in cell {cell.id}, material {cell.material}")
 
-model.plot(z=0, bounds=(-100, 100, -100, 100))
+model.plot(axis="z", value=0, bounds=(-100, 100, -100, 100))
 ```
 
 ## Project Status

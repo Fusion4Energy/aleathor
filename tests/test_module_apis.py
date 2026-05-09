@@ -53,10 +53,10 @@ class TestSlicingFindLabelPositions:
         counts2 = sorted(d['pixel_count'] for d in r2)
         assert counts1 == counts2
 
-    def test_by_material(self, simple_model, bounds_xy):
+    def test_label_by_material(self, simple_model, bounds_xy):
         from aleathor.slicing import find_label_positions
         grid = simple_model.slice.grid(axis="z", value=0, bounds=bounds_xy, resolution=(50, 50))
-        labels = find_label_positions(simple_model, grid, by_material=True)
+        labels = find_label_positions(simple_model, grid, label_by='material')
         assert isinstance(labels, list)
 
 
@@ -186,21 +186,21 @@ class TestPlottingModulePlot:
     def test_z_slice(self, simple_model, bounds_xy):
         import matplotlib.pyplot as plt
         from aleathor.plotting import plot
-        ax = plot(simple_model, z=0, bounds=bounds_xy)
+        ax = plot(simple_model, axis="z", value=0, bounds=bounds_xy)
         assert ax is not None
         plt.close('all')
 
     def test_y_slice(self, simple_model):
         import matplotlib.pyplot as plt
         from aleathor.plotting import plot
-        ax = plot(simple_model, y=0, bounds=(-10, 10, -10, 10))
+        ax = plot(simple_model, axis="y", value=0, bounds=(-10, 10, -10, 10))
         assert ax is not None
         plt.close('all')
 
     def test_x_slice(self, simple_model):
         import matplotlib.pyplot as plt
         from aleathor.plotting import plot
-        ax = plot(simple_model, x=0, bounds=(-10, 10, -10, 10))
+        ax = plot(simple_model, axis="x", value=0, bounds=(-10, 10, -10, 10))
         assert ax is not None
         plt.close('all')
 
@@ -211,10 +211,10 @@ class TestPlottingModulePlot:
         assert ax is not None
         plt.close('all')
 
-    def test_by_material(self, simple_model, bounds_xy):
+    def test_color_by(self, simple_model, bounds_xy):
         import matplotlib.pyplot as plt
         from aleathor.plotting import plot
-        ax = plot(simple_model, z=0, bounds=bounds_xy, by_material=True)
+        ax = plot(simple_model, axis="z", value=0, bounds=bounds_xy, color_by='density')
         assert ax is not None
         plt.close('all')
 
@@ -222,7 +222,7 @@ class TestPlottingModulePlot:
         import matplotlib.pyplot as plt
         from aleathor.plotting import plot
         filepath = tmp_path / "test_mod_plot.png"
-        plot(simple_model, z=0, bounds=bounds_xy, save=str(filepath))
+        plot(simple_model, axis="z", value=0, bounds=bounds_xy, save=str(filepath))
         assert filepath.exists()
         plt.close('all')
 
@@ -230,10 +230,10 @@ class TestPlottingModulePlot:
         """Module function and method should both succeed."""
         import matplotlib.pyplot as plt
         from aleathor.plotting import plot
-        ax1 = plot(simple_model, z=0, bounds=bounds_xy)
+        ax1 = plot(simple_model, axis="z", value=0, bounds=bounds_xy)
         assert ax1 is not None
         plt.close('all')
-        ax2 = simple_model.plot(z=0, bounds=bounds_xy)
+        ax2 = simple_model.plot(axis="z", value=0, bounds=bounds_xy)
         assert ax2 is not None
         plt.close('all')
 

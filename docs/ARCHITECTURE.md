@@ -195,9 +195,9 @@ The key functions are:
 Model delegates to these via lazy imports:
 
 ```python
-def plot(self, z=None, y=None, x=None, **kwargs):
+def plot(self, axis="z", value=0, **kwargs):
     from .plotting import plot as _plot
-    return _plot(self, z=z, y=y, x=x, **kwargs)
+    return _plot(self, axis=axis, value=value, **kwargs)
 ```
 
 ## _ImportedRegion

@@ -30,10 +30,11 @@ def build_model() -> ath.Model:
 def save_slice_plot(model: ath.Model) -> None:
     _, ax = plt.subplots(figsize=(7, 6))
     ax = model.plot(
-        z=0,
+        axis="z",
+        value=0,
         bounds=(-10, 10, -10, 10),
-        by_material=True,
-        show_colorbar=True,
+        color_by="material",
+        show_legend=True,
         contour_by="cell",
         resolution=(300, 300),
         ax=ax,

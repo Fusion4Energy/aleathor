@@ -101,7 +101,7 @@ def find_label_positions(
     model: 'Model',
     grid_result: Dict[str, Any],
     min_pixels: int = 100,
-    by_material: bool = False,
+    label_by: str = 'cell',
 ) -> List[Dict[str, Any]]:
     """Find optimal label positions for cell or material regions in a grid.
 
@@ -113,7 +113,7 @@ def find_label_positions(
         model: The Model (unused currently, reserved for future use).
         grid_result: Dict returned by ``model.slice.grid()``.
         min_pixels: Minimum pixel count for a region to get a label.
-        by_material: If True, group by material_id instead of cell_id.
+        label_by: Group labels by ``'cell'`` or ``'material'``.
 
     Returns:
         List of dicts, each with:
@@ -123,7 +123,13 @@ def find_label_positions(
             'pixel_count': number of pixels in this region
     """
     nu, nv = _extract_slice_params(grid_result)[:2]
-    key = 'material_ids' if by_material else 'cell_ids'
+    label_by = str(label_by).strip().lower().replace('-', '_').replace(' ', '_')
+    if label_by in ('cell', 'cells', 'cell_id', 'cell_ids'):
+        key = 'cell_ids'
+    elif label_by in ('material', 'materials', 'mat', 'material_id', 'material_ids'):
+        key = 'material_ids'
+    else:
+        raise ValueError(f"label_by must be 'cell' or 'material', got {label_by!r}")
     ids = grid_result[key]
     model._ensure_sys()
     return model._sys.find_label_positions(list(ids), nu, nv, min_pixels)

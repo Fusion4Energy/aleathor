@@ -120,21 +120,23 @@ Prefer `model.cells` for user code; it returns `Cell` views rather than backend 
 Plotting is installed with aleathor and uses matplotlib/numpy.
 
 ```python
-model.plot(z=0, bounds=(-10, 10, -10, 10))
-model.plot(y=0, bounds=(-10, 10, -10, 10))
-model.plot(x=0, bounds=(-10, 10, -10, 10))
+model.plot(axis="z", value=0, bounds=(-10, 10, -10, 10))
+model.plot(axis="y", value=0, bounds=(-10, 10, -10, 10))
+model.plot(axis="x", value=0, bounds=(-10, 10, -10, 10))
 ```
 
 Useful options:
 
 ```python
-model.plot(z=0, bounds=(-10, 10, -10, 10), by_material=True)
+model.plot(axis="z", value=0, bounds=(-10, 10, -10, 10), color_by="material")
+model.plot(axis="z", value=0, bounds=(-10, 10, -10, 10), color_by="density")
 
 model.plot(
-    z=0,
+    axis="z",
+    value=0,
     bounds=(-10, 10, -10, 10),
-    by_material=True,
-    show_colorbar=True,
+    color_by="material",
+    show_legend=True,
     contour_by="cell",
 )
 

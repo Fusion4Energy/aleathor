@@ -94,7 +94,7 @@ for segment in trace:
 Plot a slice:
 
 ```python
-model.plot(z=0.0, bounds=(-100, 100, -100, 100), by_material=True)
+model.plot(axis="z", value=0.0, bounds=(-100, 100, -100, 100), color_by="material")
 ```
 
 Get raw slice data:

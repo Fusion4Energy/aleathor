@@ -69,7 +69,7 @@ import aleathor as ath
 model = ath.read_mcnp("tests/data/concentric_spheres.inp")
 
 # Plot
-model.plot(z=0, bounds=(-12, 12, -12, 12))
+model.plot(axis="z", value=0, bounds=(-12, 12, -12, 12))
 ```
 
 Or from command line:

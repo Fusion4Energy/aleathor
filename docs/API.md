@@ -337,11 +337,11 @@ Sample cell/material IDs on a 2D pixel grid. Returns a dict with:
 model.slice.labels(
     grid_result: dict,
     min_pixels: int = 100,
-    by_material: bool = False,
+    label_by: str = "cell",
 ) -> List[dict]
 ```
 
-Find optimal label positions for regions in a grid. Returns list of `{'id', 'px', 'py', 'pixel_count'}`. The `min_pixels` parameter filters out tiny regions.
+Find optimal label positions for regions in a grid. Use `label_by="cell"` or `label_by="material"`. Returns list of `{'id', 'px', 'py', 'pixel_count'}`. The `min_pixels` parameter filters out tiny regions.
 
 ```python
 model.slice.surface_labels(
@@ -373,15 +373,18 @@ Plotting uses `matplotlib` and `numpy`, which are installed as regular package d
 
 ```python
 model.plot(
-    z=None, y=None, x=None,          # Axis-aligned slice (use one)
+    axis: str = None, value: float = None, # Axis-aligned slice
     origin=None, normal=None, up=None, # Arbitrary plane
     bounds=None,                       # (min1, max1, min2, max2)
-    filled: bool = True,
-    by_material: bool = False,
+    show_fill: bool = True,
+    color_by: str = "cell",           # cell, material, density, universe, fill, importance
     show_colorbar: bool = False,
+    colorbar_orientation: str = "horizontal",
+    show_legend: bool = False,
     show_contours: bool = True,
     detect_errors: bool = False,
     universe_depth: int = -1,
+    title: str = None,                 # None uses automatic slice title
     save: str = None,                  # Save to file
     ax=None,                           # Existing matplotlib Axes
     overlay=None,                      # 2D array for tally overlay
@@ -395,15 +398,20 @@ model.plot(
 ) -> Axes
 ```
 
-Plot geometry slice. If no axis is specified, defaults to `z=0`. Returns the matplotlib `Axes`.
+Plot geometry slice. If no plane is specified, defaults to `axis="z", value=0`. Returns the matplotlib `Axes`.
+Use `title="..."` to override the automatic slice title, or `title=""` to suppress it.
 
-When `by_material=True` or `overlay` is set, contours automatically follow material boundaries. Override with `contour_by='cell'`.
+Use `color_by` to choose the filled-region values: `"cell"` (default), `"material"`, `"density"`, `"universe"`, `"fill"`, or `"importance"`. Categorical fields (`"cell"`, `"material"`, `"universe"`, `"fill"`) are remapped to dense palette indices so sparse IDs do not collapse onto the same matplotlib color. Use `show_legend=True` for categorical fields. Use `show_colorbar=True` for continuous fields (`"density"`, `"importance"`) and overlays; colorbars are horizontal by default.
+
+These values come from the sampled cell selected by `universe_depth`: `-1` means the innermost/deepest cell, `0` means the root cell, and positive depths select that hierarchy level.
+
+When `color_by="material"` or `overlay` is set, contours automatically follow material boundaries. Override with `contour_by='cell'`.
 
 Also available as a module-level function:
 
 ```python
 from aleathor.plotting import plot
-ax = plot(model, z=0, bounds=(-10, 10, -10, 10))
+ax = plot(model, axis="z", value=0, bounds=(-10, 10, -10, 10))
 ```
 
 ### model.plot_views
@@ -458,8 +466,10 @@ plot_slice_filled(
     grid_result: dict,
     ax=None,
     cmap: str = 'tab20',
-    by_material: bool = False,
+    color_by: str = "cell",
     show_colorbar: bool = False,
+    colorbar_orientation: str = "horizontal",
+    show_legend: bool = False,
     show_fill: bool = True,
     show_contours: bool = True,
     contour_color: str = 'black',
@@ -478,7 +488,7 @@ plot_slice_filled(
 ) -> Axes
 ```
 
-Grid-based filled plot with contour lines. The recommended way to visualize geometry slices.
+Grid-based filled plot with contour lines. The recommended way to visualize geometry slices. Low-level grids natively support `color_by="cell"` and `color_by="material"`; derived fields such as density and universe are added automatically by `model.plot()`. Use `show_legend=True` for categorical colors and `show_colorbar=True` for continuous colors.
 
 ### plot_ray_path
 
@@ -486,14 +496,20 @@ Grid-based filled plot with contour lines. The recommended way to visualize geom
 plot_ray_path(
     trace,  # TraceResult or list of segment dicts
     ax=None,
-    show_materials: bool = True,
+    color_by: str = "material",
+    label_by: str = "cell",
+    show_legend: bool = True,
     t_max: float = None,
+    title: str = "Ray path through geometry",
 ) -> Axes
 ```
 
 Plot ray path as a 1D bar chart showing material transitions.
 Accepts a `TraceResult` from `model.trace()`, or a list of raw segment dicts
 (with keys `t_enter`, `t_exit`, `cell_id`, `material_id`).
+Use `color_by="material"`, `color_by="cell"`, or `color_by="density"` for bar colors.
+Use `label_by="cell"` or `label_by="material"` for bar text labels.
+Use `title=None` to suppress the title.
 
 Also available as `trace.plot()`.
 
@@ -951,7 +967,14 @@ result.materials_hit() -> Set[int]
 ### Plotting
 
 ```python
-result.plot(ax=None, show_materials=True, t_max=None) -> Axes
+result.plot(
+    ax=None,
+    color_by="material",
+    label_by="cell",
+    show_legend=True,
+    t_max=None,
+    title="Ray path through geometry",
+) -> Axes
 ```
 
 Plot the ray path as a 1D bar chart. Shorthand for `plot_ray_path(result, ...)`.

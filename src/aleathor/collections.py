@@ -685,25 +685,28 @@ class TraceResult:
         """Get set of materials encountered."""
         return {seg.material for seg in self._build_segments()}
 
-    def plot(self, ax=None, show_materials: bool = True,
-             by_material: bool = False, show_legend: bool = True,
-             t_max: float = None):
+    def plot(self, ax=None, color_by: Optional[str] = None,
+             label_by: str = 'cell', show_legend: bool = True,
+             t_max: float = None,
+             title: Optional[str] = 'Ray path through geometry'):
         """Plot ray path as 1D bar chart.
 
         Args:
             ax: Matplotlib axes (creates new if None)
-            show_materials: Color by material
-            by_material: Label bars with material ID instead of cell name/ID
+            color_by: Color segments by ``'material'``, ``'cell'``, or
+                ``'density'``.
+            label_by: Label bars by ``'cell'`` or ``'material'``.
             show_legend: Show legend mapping colors to materials
             t_max: Maximum t value to show
+            title: Plot title. Use ``None`` for no title.
 
         Returns:
             Matplotlib Axes
         """
         from .plotting import plot_ray_path
-        return plot_ray_path(self, ax=ax, show_materials=show_materials,
-                             by_material=by_material, show_legend=show_legend,
-                             t_max=t_max)
+        return plot_ray_path(self, ax=ax, color_by=color_by,
+                             label_by=label_by, show_legend=show_legend,
+                             t_max=t_max, title=title)
 
     def __repr__(self) -> str:
         return f"TraceResult({len(self)} segments)"

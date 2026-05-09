@@ -6,6 +6,7 @@
 
 import pytest
 import math
+from pathlib import Path
 
 # Skip all tests if matplotlib not available
 pytest.importorskip("matplotlib")
@@ -124,24 +125,68 @@ class TestPlotSliceFilled:
 
         plt.close('all')
 
-    def test_by_material_option(self, simple_model, bounds_xy):
-        """Should support coloring by material."""
+    def test_color_by_option(self, simple_model, bounds_xy):
+        """Should support the new color_by spelling."""
         import matplotlib.pyplot as plt
         from aleathor import plot_slice_filled
 
         grid = simple_model.slice.grid(axis="z", value=0, bounds=bounds_xy, resolution=(20, 20))
-        ax = plot_slice_filled(grid, by_material=True)
+        ax = plot_slice_filled(grid, color_by='material')
+        assert ax is not None
 
         plt.close('all')
 
-    def test_colorbar_option(self, simple_model, bounds_xy):
-        """Should support showing colorbar."""
+    def test_cell_ids_are_mapped_categorically(self):
+        """Non-contiguous cell IDs should map to dense categorical colors."""
+        import matplotlib.pyplot as plt
+        import numpy as np
+        from aleathor import plot_slice_filled
+
+        grid = {
+            'nx': 2, 'ny': 2,
+            'x_min': 0.0, 'x_max': 2.0,
+            'y_min': 0.0, 'y_max': 2.0,
+            'cell_ids': [101, 205, 309, 101],
+            'material_ids': [1, 1, 1, 1],
+        }
+        ax = plot_slice_filled(grid, color_by='cell')
+
+        values = set(np.asarray(ax.images[0].get_array().compressed(), dtype=int))
+        assert values == {0, 1, 2}
+        plt.close('all')
+
+    def test_legend_option(self, simple_model, bounds_xy):
+        """Categorical colors should show an outside legend."""
         import matplotlib.pyplot as plt
         from aleathor import plot_slice_filled
 
         grid = simple_model.slice.grid(axis="z", value=0, bounds=bounds_xy, resolution=(20, 20))
-        ax = plot_slice_filled(grid, show_colorbar=True)
+        ax = plot_slice_filled(grid, show_legend=True)
 
+        assert ax.get_legend() is not None
+        assert len(ax.get_figure().axes) == 1
+        plt.close('all')
+
+    def test_categorical_colorbar_raises(self, simple_model, bounds_xy):
+        """Categorical colors should reject colorbars."""
+        from aleathor import plot_slice_filled
+
+        grid = simple_model.slice.grid(axis="z", value=0, bounds=bounds_xy, resolution=(20, 20))
+        with pytest.raises(ValueError, match="show_legend"):
+            plot_slice_filled(grid, show_colorbar=True)
+
+    def test_continuous_colorbar_option(self, simple_model, bounds_xy):
+        """Continuous colors should show a horizontal colorbar by default."""
+        import matplotlib.pyplot as plt
+
+        ax = simple_model.plot(axis="z", value=0, bounds=bounds_xy,
+                               color_by='density', show_colorbar=True)
+
+        assert ax.get_legend() is None
+        assert len(ax.get_figure().axes) == 2
+        cbar_ax = ax.get_figure().axes[1]
+        bbox = cbar_ax.get_position()
+        assert bbox.width > bbox.height
         plt.close('all')
 
     def test_custom_cmap(self, simple_model, bounds_xy):
@@ -252,16 +297,57 @@ class TestPlotRayPath:
         assert ax.get_legend() is None
         plt.close('all')
 
-    def test_by_material(self, simple_model):
-        """by_material=True should label bars with material IDs."""
+    def test_custom_title(self, simple_model):
+        """Should allow overriding the trace plot title."""
         import matplotlib.pyplot as plt
         from aleathor import plot_ray_path
 
         trace = simple_model.trace(origin=(-10, 0, 0), direction=(1, 0, 0))
-        ax = plot_ray_path(trace, t_max=20, by_material=True)
+        ax = plot_ray_path(trace, t_max=20, title="Custom trace")
+
+        assert ax.get_title() == "Custom trace"
+        plt.close('all')
+
+    def test_trace_plot_custom_title(self, simple_model):
+        """TraceResult.plot() should forward custom title."""
+        import matplotlib.pyplot as plt
+
+        trace = simple_model.trace(origin=(-10, 0, 0), direction=(1, 0, 0))
+        ax = trace.plot(t_max=20, title="Trace through pin")
+
+        assert ax.get_title() == "Trace through pin"
+        plt.close('all')
+
+    def test_label_by_material(self, simple_model):
+        """label_by='material' should label bars with material IDs."""
+        import matplotlib.pyplot as plt
+        from aleathor import plot_ray_path
+
+        trace = simple_model.trace(origin=(-10, 0, 0), direction=(1, 0, 0))
+        ax = plot_ray_path(trace, t_max=20, label_by='material')
 
         assert ax is not None
         plt.close('all')
+
+    def test_color_by_cell(self, simple_model):
+        """Should allow coloring trace bars by cell ID."""
+        import matplotlib.pyplot as plt
+        from aleathor import plot_ray_path
+
+        trace = simple_model.trace(origin=(-10, 0, 0), direction=(1, 0, 0))
+        ax = plot_ray_path(trace, t_max=20, color_by='cell')
+
+        labels = [text.get_text() for text in ax.get_legend().texts]
+        assert any(label.startswith('cell ') for label in labels)
+        plt.close('all')
+
+    def test_invalid_color_by_raises(self, simple_model):
+        """Should reject unsupported trace color fields."""
+        from aleathor import plot_ray_path
+
+        trace = simple_model.trace(origin=(-10, 0, 0), direction=(1, 0, 0))
+        with pytest.raises(ValueError, match="color_by"):
+            plot_ray_path(trace, t_max=20, color_by='universe')
 
     def test_cell_names_shown(self):
         """Cells with names should show names instead of IDs."""
@@ -308,25 +394,23 @@ class TestContourBy:
         assert ax is not None
         plt.close('all')
 
-    def test_auto_default_material_when_by_material(self, simple_model, bounds_xy):
-        """contour_by=None should auto-select 'material' when by_material=True."""
+    def test_auto_default_material_when_color_by_material(self, simple_model, bounds_xy):
+        """contour_by=None should auto-select 'material' with color_by='material'."""
         import matplotlib.pyplot as plt
-        import numpy as np
         from aleathor import plot_slice_filled
 
         grid = simple_model.slice.grid(axis="z", value=0, bounds=bounds_xy, resolution=(20, 20))
-        # by_material=True with default contour_by should not raise
-        ax = plot_slice_filled(grid, by_material=True)
+        ax = plot_slice_filled(grid, color_by='material')
         assert ax is not None
         plt.close('all')
 
-    def test_explicit_override_cell_with_by_material(self, simple_model, bounds_xy):
-        """Should allow contour_by='cell' even when by_material=True."""
+    def test_explicit_override_cell_with_color_by_material(self, simple_model, bounds_xy):
+        """Should allow contour_by='cell' with color_by='material'."""
         import matplotlib.pyplot as plt
         from aleathor import plot_slice_filled
 
         grid = simple_model.slice.grid(axis="z", value=0, bounds=bounds_xy, resolution=(20, 20))
-        ax = plot_slice_filled(grid, by_material=True, contour_by='cell')
+        ax = plot_slice_filled(grid, color_by='material', contour_by='cell')
         assert ax is not None
         plt.close('all')
 
@@ -354,7 +438,7 @@ class TestContourBy:
         """Model.plot() should accept and forward contour_by parameter."""
         import matplotlib.pyplot as plt
 
-        ax = simple_model.plot(z=0, bounds=bounds_xy, contour_by='material')
+        ax = simple_model.plot(axis="z", value=0, bounds=bounds_xy, contour_by='material')
         assert ax is not None
         plt.close('all')
 
@@ -366,7 +450,7 @@ class TestModelPlot:
         """Should plot XY slice at z=constant."""
         import matplotlib.pyplot as plt
 
-        ax = simple_model.plot(z=0, bounds=bounds_xy)
+        ax = simple_model.plot(axis="z", value=0, bounds=bounds_xy)
         assert ax is not None
         plt.close('all')
 
@@ -375,7 +459,7 @@ class TestModelPlot:
         import matplotlib.pyplot as plt
 
         bounds = (-10, 10, -10, 10)
-        ax = simple_model.plot(y=0, bounds=bounds)
+        ax = simple_model.plot(axis="y", value=0, bounds=bounds)
         assert ax is not None
         plt.close('all')
 
@@ -384,7 +468,7 @@ class TestModelPlot:
         import matplotlib.pyplot as plt
 
         bounds = (-10, 10, -10, 10)
-        ax = simple_model.plot(x=0, bounds=bounds)
+        ax = simple_model.plot(axis="x", value=0, bounds=bounds)
         assert ax is not None
         plt.close('all')
 
@@ -402,20 +486,76 @@ class TestModelPlot:
         plt.close('all')
 
     def test_filled_false(self, simple_model, bounds_xy):
-        """Should plot curves only when filled=False."""
+        """Should plot curves only when show_fill=False."""
         import matplotlib.pyplot as plt
 
-        ax = simple_model.plot(z=0, bounds=bounds_xy, filled=False)
+        ax = simple_model.plot(axis="z", value=0, bounds=bounds_xy, show_fill=False)
         assert ax is not None
         plt.close('all')
 
-    def test_by_material(self, simple_model, bounds_xy):
-        """Should color by material when by_material=True."""
+    def test_color_by_cell_default(self, simple_model, bounds_xy):
+        """Default coloring should use categorical cell colors."""
+        import matplotlib.pyplot as plt
+        import numpy as np
+
+        ax = simple_model.plot(axis="z", value=0, bounds=bounds_xy)
+        values = set(np.asarray(ax.images[0].get_array().compressed(), dtype=int))
+        assert values == {0, 1}
+        plt.close('all')
+
+    def test_color_by_material(self, simple_model, bounds_xy):
+        """Should color by material with the new color_by option."""
         import matplotlib.pyplot as plt
 
-        ax = simple_model.plot(z=0, bounds=bounds_xy, by_material=True)
+        ax = simple_model.plot(axis="z", value=0, bounds=bounds_xy, color_by='material')
         assert ax is not None
         plt.close('all')
+
+    def test_color_by_density(self, simple_model, bounds_xy):
+        """Should color by derived cell density."""
+        import matplotlib.pyplot as plt
+        import numpy as np
+
+        ax = simple_model.plot(axis="z", value=0, bounds=bounds_xy, color_by='density')
+        values = set(np.asarray(ax.images[0].get_array().compressed(), dtype=float))
+        assert {1.0, 10.0}.issubset(values)
+        plt.close('all')
+
+    def test_color_by_universe(self, simple_model, bounds_xy):
+        """Should color by derived cell universe."""
+        import matplotlib.pyplot as plt
+        import numpy as np
+
+        ax = simple_model.plot(axis="z", value=0, bounds=bounds_xy, color_by='universe')
+        values = set(np.asarray(ax.images[0].get_array().compressed(), dtype=int))
+        assert values == {0}
+        plt.close('all')
+
+    def test_color_by_cell_respects_universe_depth(self):
+        """Cell coloring should use cell IDs at the selected universe depth."""
+        import matplotlib.pyplot as plt
+        import numpy as np
+        import aleathor as ath
+
+        data = Path(__file__).parent / "data" / "nested_universes.inp"
+        model = ath.read_mcnp(str(data))
+
+        ax = model.plot(axis="z", value=0, bounds=(-6, 6, -6, 6), resolution=(25, 25),
+                        color_by='cell')
+        innermost = set(np.asarray(ax.images[0].get_array().compressed(), dtype=int))
+        assert len(innermost) >= 3
+        plt.close('all')
+
+        ax = model.plot(axis="z", value=0, bounds=(-6, 6, -6, 6), resolution=(25, 25),
+                        color_by='cell', universe_depth=0)
+        root = set(np.asarray(ax.images[0].get_array().compressed(), dtype=int))
+        assert root == {0}
+        plt.close('all')
+
+    def test_invalid_color_by_raises(self, simple_model, bounds_xy):
+        """Should reject unsupported color fields."""
+        with pytest.raises(ValueError, match="color_by"):
+            simple_model.plot(axis="z", value=0, bounds=bounds_xy, color_by='volume')
 
     def test_default_z_zero(self, simple_model, bounds_xy):
         """Should default to z=0 when no plane specified."""
@@ -425,12 +565,28 @@ class TestModelPlot:
         assert ax is not None
         plt.close('all')
 
+    def test_custom_title(self, simple_model, bounds_xy):
+        """Should allow overriding the automatic slice title."""
+        import matplotlib.pyplot as plt
+
+        ax = simple_model.plot(axis="z", value=0, bounds=bounds_xy, title="Custom slice")
+        assert ax.get_title() == "Custom slice"
+        plt.close('all')
+
+    def test_empty_title_suppresses_auto_title(self, simple_model, bounds_xy):
+        """An empty title should suppress the automatic slice title."""
+        import matplotlib.pyplot as plt
+
+        ax = simple_model.plot(axis="z", value=0, bounds=bounds_xy, title="")
+        assert ax.get_title() == ""
+        plt.close('all')
+
     def test_save_to_file(self, simple_model, bounds_xy, tmp_path):
         """Should save plot to file."""
         import matplotlib.pyplot as plt
 
         filepath = tmp_path / "test_plot.png"
-        simple_model.plot(z=0, bounds=bounds_xy, save=str(filepath))
+        simple_model.plot(axis="z", value=0, bounds=bounds_xy, save=str(filepath))
 
         assert filepath.exists()
         plt.close('all')
@@ -439,7 +595,7 @@ class TestModelPlot:
         """Should support show_contours parameter."""
         import matplotlib.pyplot as plt
 
-        ax = simple_model.plot(z=0, bounds=bounds_xy, show_contours=False)
+        ax = simple_model.plot(axis="z", value=0, bounds=bounds_xy, show_contours=False)
         assert ax is not None
         plt.close('all')
 
@@ -447,7 +603,7 @@ class TestModelPlot:
         """Should support detect_errors parameter."""
         import matplotlib.pyplot as plt
 
-        ax = simple_model.plot(z=0, bounds=bounds_xy, detect_errors=True)
+        ax = simple_model.plot(axis="z", value=0, bounds=bounds_xy, detect_errors=True)
         assert ax is not None
         plt.close('all')
 
@@ -455,7 +611,7 @@ class TestModelPlot:
         """Should support universe_depth parameter."""
         import matplotlib.pyplot as plt
 
-        ax = simple_model.plot(z=0, bounds=bounds_xy, universe_depth=0)
+        ax = simple_model.plot(axis="z", value=0, bounds=bounds_xy, universe_depth=0)
         assert ax is not None
         plt.close('all')
 

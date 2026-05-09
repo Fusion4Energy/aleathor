@@ -65,22 +65,183 @@ def _material_palette(n: int):
     return [cmap(i / max(n - 1, 1)) for i in range(n)]
 
 
+_COLOR_BY_ALIASES = {
+    'cell': 'cell',
+    'cells': 'cell',
+    'cell_id': 'cell',
+    'cell_ids': 'cell',
+    'material': 'material',
+    'materials': 'material',
+    'mat': 'material',
+    'material_id': 'material',
+    'material_ids': 'material',
+    'density': 'density',
+    'densities': 'density',
+    'universe': 'universe',
+    'universes': 'universe',
+    'universe_id': 'universe',
+    'universe_ids': 'universe',
+    'fill': 'fill',
+    'fill_universe': 'fill',
+    'fill_universe_id': 'fill',
+    'importance': 'importance',
+    'importances': 'importance',
+}
+
+_COLOR_BY_GRID_KEYS = {
+    'cell': 'cell_ids',
+    'material': 'material_ids',
+    'density': 'densities',
+    'universe': 'universe_ids',
+    'fill': 'fill_universe_ids',
+    'importance': 'importances',
+}
+
+_COLOR_BY_LABELS = {
+    'cell': 'Cell ID',
+    'material': 'Material ID',
+    'density': 'Density',
+    'universe': 'Universe ID',
+    'fill': 'Fill Universe ID',
+    'importance': 'Importance',
+}
+
+_CONTINUOUS_COLOR_FIELDS = {'density', 'importance'}
+_CATEGORICAL_COLOR_FIELDS = {'cell', 'material', 'universe', 'fill'}
+
+
+def _normalize_color_by(color_by: Optional[str]) -> str:
+    """Normalize color/color-by selectors used by plotting APIs."""
+    if color_by is None:
+        return 'cell'
+
+    key = str(color_by).strip().lower().replace('-', '_').replace(' ', '_')
+    try:
+        return _COLOR_BY_ALIASES[key]
+    except KeyError as exc:
+        allowed = ', '.join(sorted(set(_COLOR_BY_ALIASES.values())))
+        raise ValueError(f"color_by must be one of: {allowed}; got {color_by!r}") from exc
+
+
+def _color_grid_key(color_by: str) -> str:
+    return _COLOR_BY_GRID_KEYS[color_by]
+
+
+def _add_color_by_fields(model: 'Model', grid_result: Dict[str, Any]) -> None:
+    """Add derived per-pixel fields that are not returned by the C slice API."""
+    cell_ids = grid_result.get('cell_ids')
+    if cell_ids is None:
+        return
+
+    cache: Dict[int, Tuple[float, int, int, float]] = {}
+
+    densities = []
+    universe_ids = []
+    fill_universe_ids = []
+    importances = []
+
+    for cell_id in cell_ids:
+        if cell_id < 0:
+            densities.append(0.0)
+            universe_ids.append(-1)
+            fill_universe_ids.append(0)
+            importances.append(0.0)
+            continue
+
+        if cell_id not in cache:
+            try:
+                cell = model.get_cell(cell_id)
+                cache[cell_id] = (
+                    cell.density,
+                    cell.universe,
+                    cell.fill or 0,
+                    getattr(cell, 'importance', 1.0),
+                )
+            except KeyError:
+                cache[cell_id] = (0.0, -1, 0, 0.0)
+
+        density, universe_id, fill_universe_id, importance = cache[cell_id]
+        densities.append(density)
+        universe_ids.append(universe_id)
+        fill_universe_ids.append(fill_universe_id)
+        importances.append(importance)
+
+    grid_result.setdefault('densities', densities)
+    grid_result.setdefault('universe_ids', universe_ids)
+    grid_result.setdefault('fill_universe_ids', fill_universe_ids)
+    grid_result.setdefault('importances', importances)
+
+
+def _categorical_image_data(masked_data):
+    """Map arbitrary category IDs to dense color indices for imshow."""
+    values = np.asarray(masked_data.compressed())
+    unique = sorted(set(values.tolist()))
+    index_for_value = {value: i for i, value in enumerate(unique)}
+
+    display_data = np.ma.masked_all(masked_data.shape, dtype=int)
+    mask = np.ma.getmaskarray(masked_data)
+    raw = np.asarray(masked_data.data)
+    for value, index in index_for_value.items():
+        display_data[(~mask) & (raw == value)] = index
+
+    return display_data, unique
+
+
+def _categorical_legend_columns(n: int) -> int:
+    """Choose a compact outside-axes legend column count."""
+    if n <= 20:
+        return 1
+    if n <= 50:
+        return 2
+    if n <= 90:
+        return 3
+    return min(5, (n + 29) // 30)
+
+
+def _add_categorical_legend(ax, category_values, colors, title: str) -> None:
+    """Add an outside legend for categorical geometry colors."""
+    from matplotlib.patches import Patch
+
+    handles = [
+        Patch(facecolor=colors[i], edgecolor='black', linewidth=0.3,
+              label=str(value))
+        for i, value in enumerate(category_values)
+    ]
+    if not handles:
+        return
+
+    ax.legend(
+        handles=handles,
+        title=title,
+        loc='upper left',
+        bbox_to_anchor=(1.02, 1.0),
+        borderaxespad=0.0,
+        ncol=_categorical_legend_columns(len(handles)),
+        fontsize=7,
+        title_fontsize=8,
+        frameon=True,
+    )
+
+
 def plot_ray_path(trace,
                   ax: Optional['Axes'] = None,
-                  show_materials: bool = True,
-                  by_material: bool = False,
+                  color_by: Optional[str] = None,
+                  label_by: str = 'cell',
                   show_legend: bool = True,
-                  t_max: float = None) -> 'Axes':
+                  t_max: float = None,
+                  title: Optional[str] = 'Ray path through geometry') -> 'Axes':
     """Plot ray path through geometry as 1D bar chart.
 
     Args:
         trace: A TraceResult from model.trace(), or a list of segment dicts
             (with keys 't_enter', 't_exit', 'cell_id', 'material_id').
         ax: Matplotlib axes
-        show_materials: Color by material
-        by_material: Label bars with material ID/name instead of cell ID/name
+        color_by: Field used for segment coloring: ``'material'``,
+            ``'cell'``, or ``'density'``.
+        label_by: Label bars by ``'cell'`` or ``'material'``.
         show_legend: Show a legend mapping colors to materials
         t_max: Maximum t value to show (clips infinite segments)
+        title: Plot title. Use ``None`` for no title.
 
     Returns:
         The matplotlib Axes object
@@ -91,6 +252,9 @@ def plot_ray_path(trace,
     if ax is None:
         fig, ax = plt.subplots(figsize=(10, 2))
 
+    color_by = _normalize_trace_color_by(color_by)
+    label_by = _normalize_trace_label_by(label_by)
+
     # Accept TraceResult or raw dicts
     from .collections import TraceResult
     is_trace_result = isinstance(trace, TraceResult)
@@ -99,10 +263,14 @@ def plot_ray_path(trace,
     else:
         segments = trace
 
-    # Color map for materials — adapt palette size to material count
-    mat_ids = sorted({s['material_id'] for s in segments if s['cell_id'] >= 0})
-    colors = _material_palette(len(mat_ids))
-    color_for_mat = {mid: colors[i] for i, mid in enumerate(mat_ids)}
+    # Color map for selected segment field.
+    color_values = sorted({
+        _trace_color_value(s, color_by)
+        for s in segments
+        if s['cell_id'] >= 0
+    })
+    colors = _material_palette(len(color_values))
+    color_for_value = {value: colors[i] for i, value in enumerate(color_values)}
 
     # Build TraceSegment list once for name lookups
     trace_segments = None
@@ -117,6 +285,7 @@ def plot_ray_path(trace,
         t_exit = seg['t_exit']
         cell_id = seg['cell_id']
         mat_id = seg['material_id']
+        color_value = _trace_color_value(seg, color_by)
 
         # Clip infinite segments
         if t_max is not None and t_exit > t_max:
@@ -133,9 +302,9 @@ def plot_ray_path(trace,
             legend_label = 'void'
             legend_key = 'void'
         else:
-            color = color_for_mat[mat_id]
-            legend_label = f'mat {mat_id}'
-            legend_key = mat_id
+            color = color_for_value[color_value]
+            legend_label = _trace_color_label(color_by, color_value)
+            legend_key = (color_by, color_value)
 
         # Only pass label for first occurrence (deduplicated legend)
         bar_label = legend_label if legend_key not in legend_entries else None
@@ -147,7 +316,7 @@ def plot_ray_path(trace,
         # Add text label inside bar
         if width > 0.1:
             text = _ray_bar_text(
-                cell_id, mat_id, by_material,
+                cell_id, mat_id, label_by,
                 trace_segments[i] if trace_segments else None,
             )
             if text:
@@ -157,7 +326,8 @@ def plot_ray_path(trace,
     ax.set_ylim(-0.5, 0.5)
     ax.set_yticks([])
     ax.set_xlabel('Distance along ray')
-    ax.set_title('Ray path through geometry')
+    if title is not None:
+        ax.set_title(title)
 
     if show_legend and legend_entries:
         ax.legend(loc='upper right', fontsize=7, ncol=min(len(legend_entries), 5))
@@ -165,13 +335,51 @@ def plot_ray_path(trace,
     return ax
 
 
-def _ray_bar_text(cell_id: int, mat_id: int, by_material: bool,
+def _normalize_trace_color_by(color_by: Optional[str]) -> str:
+    if color_by is None:
+        return 'material'
+    key = str(color_by).strip().lower().replace('-', '_').replace(' ', '_')
+    if key in ('cell', 'cells', 'cell_id', 'cell_ids'):
+        return 'cell'
+    if key in ('material', 'materials', 'mat', 'material_id', 'material_ids'):
+        return 'material'
+    if key in ('density', 'densities'):
+        return 'density'
+    raise ValueError(f"color_by must be 'material', 'cell', or 'density', got {color_by!r}")
+
+
+def _trace_color_value(segment: Dict[str, Any], color_by: str):
+    if color_by == 'cell':
+        return segment['cell_id']
+    if color_by == 'density':
+        return segment.get('density', 0.0)
+    return segment['material_id']
+
+
+def _trace_color_label(color_by: str, value) -> str:
+    if color_by == 'cell':
+        return f'cell {value}'
+    if color_by == 'density':
+        return f'density {value:g}'
+    return f'mat {value}'
+
+
+def _normalize_trace_label_by(label_by: str) -> str:
+    key = str(label_by).strip().lower().replace('-', '_').replace(' ', '_')
+    if key in ('cell', 'cells', 'cell_id', 'cell_ids'):
+        return 'cell'
+    if key in ('material', 'materials', 'mat', 'material_id', 'material_ids'):
+        return 'material'
+    raise ValueError(f"label_by must be 'cell' or 'material', got {label_by!r}")
+
+
+def _ray_bar_text(cell_id: int, mat_id: int, label_by: str,
                   trace_seg=None) -> Optional[str]:
     """Build the text label for a ray path bar segment."""
     if cell_id < 0:
         return None
 
-    if by_material:
+    if label_by == 'material':
         return str(mat_id)
 
     # Prefer cell name when available
@@ -333,8 +541,10 @@ def plot_slice_curves(curves_result: Dict[str, Any],
 def plot_slice_filled(grid_result: Dict[str, Any],
                       ax: Optional['Axes'] = None,
                       cmap: str = 'tab20',
-                      by_material: bool = False,
+                      color_by: Optional[str] = None,
                       show_colorbar: bool = False,
+                      colorbar_orientation: str = 'horizontal',
+                      show_legend: bool = False,
                       show_fill: bool = True,
                       show_contours: bool = True,
                       contour_color: str = 'black',
@@ -365,8 +575,13 @@ def plot_slice_filled(grid_result: Dict[str, Any],
         grid_result: Result from model.find_cells_grid() (with detect_errors=True for error display)
         ax: Matplotlib axes
         cmap: Colormap name for geometry fill
-        by_material: Color by material ID instead of cell ID
-        show_colorbar: Show colorbar
+        color_by: Field used for geometry coloring. Supported values are
+            ``'cell'``, ``'material'``, ``'density'``, ``'universe'``,
+            ``'fill'``, and ``'importance'``.
+        show_colorbar: Show a scalar colorbar for continuous fields or overlay
+            data. Not valid for categorical fields; use ``show_legend``.
+        colorbar_orientation: ``'horizontal'`` or ``'vertical'``.
+        show_legend: Show an outside legend for categorical fields.
         show_fill: If True, show filled regions; if False, show only contours
         show_contours: If True, draw boundary contours between cells
         contour_color: Color for normal contour lines
@@ -390,7 +605,7 @@ def plot_slice_filled(grid_result: Dict[str, Any],
         overlay_label: Colorbar label for overlay data
         contour_by: Which ID to use for contour boundary detection:
             'cell' for cell boundaries, 'material' for material boundaries,
-            or None to auto-select ('material' when by_material=True or
+            or None to auto-select ('material' when color_by='material' or
             overlay is set, otherwise 'cell').
 
     Returns:
@@ -403,6 +618,23 @@ def plot_slice_filled(grid_result: Dict[str, Any],
 
     if ax is None:
         fig, ax = plt.subplots()
+
+    color_by = _normalize_color_by(color_by)
+    if colorbar_orientation not in ('horizontal', 'vertical'):
+        raise ValueError(
+            "colorbar_orientation must be 'horizontal' or 'vertical', "
+            f"got {colorbar_orientation!r}"
+        )
+    if overlay is None and color_by in _CATEGORICAL_COLOR_FIELDS and show_colorbar:
+        raise ValueError(
+            f"show_colorbar is only valid for continuous fields; "
+            f"use show_legend=True with color_by={color_by!r}"
+        )
+    if overlay is None and color_by in _CONTINUOUS_COLOR_FIELDS and show_legend:
+        raise ValueError(
+            f"show_legend is only valid for categorical fields; "
+            f"use show_colorbar=True with color_by={color_by!r}"
+        )
 
     # Determine grid dimensions and extent based on which axes are present
     if 'nu' in grid_result and 'nv' in grid_result:
@@ -442,16 +674,19 @@ def plot_slice_filled(grid_result: Dict[str, Any],
 
     # Resolve contour_by default
     if contour_by is None:
-        contour_by = 'material' if (by_material or overlay is not None) else 'cell'
+        contour_by = 'material' if (color_by == 'material' or overlay is not None) else 'cell'
     if contour_by not in ('cell', 'material'):
         raise ValueError(f"contour_by must be 'cell', 'material', or None, got {contour_by!r}")
     contour_ids = material_ids if contour_by == 'material' else cell_ids
 
     # Get color data
-    if by_material:
-        color_data = material_ids
-    else:
-        color_data = cell_ids.copy()
+    color_key = _color_grid_key(color_by)
+    if color_key not in grid_result:
+        raise ValueError(
+            f"grid_result does not contain {color_key!r}; use model.plot(..., "
+            f"color_by={color_by!r}) or add that field to the grid result"
+        )
+    color_data = np.array(grid_result[color_key]).reshape(n_vert, n_horiz)
 
     extent = [h_min, h_max, v_min, v_max]
 
@@ -479,28 +714,47 @@ def plot_slice_filled(grid_result: Dict[str, Any],
                        alpha=overlay_alpha, norm=norm)
 
         if show_colorbar:
-            plt.colorbar(im, ax=ax, label=overlay_label or '')
+            plt.colorbar(im, ax=ax, label=overlay_label or '',
+                         orientation=colorbar_orientation)
 
     elif show_fill:
         # Normal geometry fill
-        # Mask void regions: cell_id < 0 OR material_id == 0 (void material)
-        if by_material:
-            # When coloring by material, mask both undefined cells and void material
+        # Mask void regions: cell_id < 0 OR material-like value == 0.
+        if color_by in ('material', 'fill'):
             masked_data = np.ma.masked_where(
                 (cell_ids < 0) | (color_data == 0), color_data)
         else:
-            # When coloring by cell, just mask undefined cells
-            masked_data = np.ma.masked_where(color_data < 0, color_data)
+            masked_data = np.ma.masked_where(cell_ids < 0, color_data)
 
-        # Use colormap with white for masked (void) values
-        cmap_obj = plt.colormaps.get_cmap(cmap).copy()
-        cmap_obj.set_bad(color='white')
+        if color_by in _CATEGORICAL_COLOR_FIELDS:
+            from matplotlib.colors import BoundaryNorm, ListedColormap
 
-        im = ax.imshow(masked_data, origin='lower', extent=extent,
-                       aspect='equal', cmap=cmap_obj, interpolation='nearest')
+            plot_data, category_values = _categorical_image_data(masked_data)
+            category_colors = _material_palette(len(category_values))[:len(category_values)]
+            cmap_obj = ListedColormap(category_colors)
+            cmap_obj.set_bad(color='white')
+            norm = BoundaryNorm(np.arange(-0.5, len(category_values) + 0.5),
+                                max(len(category_values), 1))
+            im = ax.imshow(plot_data, origin='lower', extent=extent,
+                           aspect='equal', cmap=cmap_obj, norm=norm,
+                           interpolation='nearest')
 
-        if show_colorbar:
-            plt.colorbar(im, ax=ax, label='Material ID' if by_material else 'Cell ID')
+            if show_legend:
+                _add_categorical_legend(
+                    ax, category_values, category_colors,
+                    _COLOR_BY_LABELS[color_by],
+                )
+        else:
+            # Continuous fields use the selected colormap as a scalar map.
+            cmap_obj = plt.colormaps.get_cmap(cmap).copy()
+            cmap_obj.set_bad(color='white')
+            im = ax.imshow(masked_data, origin='lower', extent=extent,
+                           aspect='equal', cmap=cmap_obj,
+                           interpolation='nearest')
+
+            if show_colorbar:
+                plt.colorbar(im, ax=ax, label=_COLOR_BY_LABELS[color_by],
+                             orientation=colorbar_orientation)
 
     # Get errors if present
     errors = None
@@ -964,18 +1218,21 @@ def get_slice_stats(curves_result: Dict[str, Any],
 # =============================================================================
 
 def plot(model: 'Model',
-         z: Optional[float] = None, y: Optional[float] = None,
-         x: Optional[float] = None,
+         axis: Optional[str] = None,
+         value: Optional[float] = None,
          origin: Optional[Tuple[float, float, float]] = None,
          normal: Optional[Tuple[float, float, float]] = None,
          up: Optional[Tuple[float, float, float]] = None,
          bounds: Optional[Tuple[float, float, float, float]] = None,
-         filled: bool = True,
-         by_material: bool = False,
+         show_fill: bool = True,
+         color_by: Optional[str] = None,
          show_colorbar: bool = False,
+         colorbar_orientation: str = 'horizontal',
+         show_legend: bool = False,
          show_contours: bool = True,
          detect_errors: bool = False,
          universe_depth: int = -1,
+         title: Optional[str] = None,
          save: Optional[str] = None,
          ax=None,
          overlay=None,
@@ -996,27 +1253,38 @@ def plot(model: 'Model',
     """Plot geometry slice using grid-based rendering.
 
     Specify the slice plane using ONE of:
-    - z: XY slice at z=constant
-    - y: XZ slice at y=constant
-    - x: YZ slice at x=constant
+    - axis+value: axis-aligned slice, e.g. axis='z', value=0
     - origin+normal: arbitrary plane
 
-    If no plane is specified, defaults to XY slice at z=0.
+    If no plane is specified, defaults to axis='z', value=0.
     If bounds are not specified, auto-detects from geometry.
 
     Args:
         model: The geometry model.
-        z, y, x: Coordinate for axis-aligned slices (use only one)
+        axis: Axis for an axis-aligned slice: ``'x'``, ``'y'``, or ``'z'``.
+        value: Coordinate value for the axis-aligned slice.
         origin: Point on arbitrary slice plane (x, y, z)
         normal: Normal vector for arbitrary plane
         up: Up vector for arbitrary plane orientation
         bounds: (min1, max1, min2, max2) slice bounds. Auto-detected if None.
-        filled: If True, show filled regions; if False, contours only
-        by_material: Color by material ID instead of cell ID
-        show_colorbar: Show colorbar
+        show_fill: If True, draw filled regions. If False, draw contours only.
+        color_by: Field used for geometry coloring. Supported values are
+            ``'cell'``, ``'material'``, ``'density'``, ``'universe'``,
+            ``'fill'``, and ``'importance'``. Defaults to ``'cell'``. Cell,
+            material, density, universe, fill, and importance values are for
+            the sampled cell selected by ``universe_depth``.
+        show_colorbar: Show a scalar colorbar for continuous fields or overlay
+            data. Not valid for categorical fields; use ``show_legend``.
+        colorbar_orientation: ``'horizontal'`` or ``'vertical'``.
+        show_legend: Show an outside legend for categorical fields.
         show_contours: If True, draw boundary contours between cells
         detect_errors: If True, detect geometry errors (overlaps, undefined)
-        universe_depth: Universe hierarchy depth (-1 for innermost)
+        universe_depth: Universe hierarchy depth. ``-1`` selects the
+            innermost/deepest cell at each pixel; ``0`` selects the root cell;
+            positive values select that depth, falling back to the deepest
+            available cell not deeper than the requested depth.
+        title: Plot title. ``None`` uses an automatic slice title; use an
+            empty string to suppress the title.
         save: Save to file instead of displaying
         ax: Matplotlib axes (creates new if None)
         overlay: 2D numpy array of scalar data to plot on the geometry.
@@ -1038,10 +1306,24 @@ def plot(model: 'Model',
         raise ImportError("matplotlib is required for plotting. Install with: pip install matplotlib")
 
     model._ensure_sys()
+    color_by = _normalize_color_by(color_by)
 
     # Default to z=0 if no plane specified
-    if z is None and y is None and x is None and origin is None:
-        z = 0.0
+    has_axis = axis is not None or value is not None
+    has_plane = origin is not None or normal is not None
+    if not has_axis and not has_plane:
+        axis = 'z'
+        value = 0.0
+    if has_axis and has_plane:
+        raise ValueError("Specify either axis+value or origin+normal, not both")
+    if axis is not None:
+        axis = str(axis).lower()
+        if axis not in ('x', 'y', 'z'):
+            raise ValueError(f"axis must be 'x', 'y', or 'z', got {axis!r}")
+        if value is None:
+            raise ValueError("value is required when axis is specified")
+    elif value is not None:
+        raise ValueError("axis is required when value is specified")
 
     # Auto-detect bounds if not specified
     if bounds is None:
@@ -1058,24 +1340,24 @@ def plot(model: 'Model',
     resolution = kwargs.pop('resolution', (100, 100))
 
     # Get grid data for the slice.
-    if z is not None:
-        grid = model.slice.grid(axis="z", value=z, bounds=bounds, resolution=resolution,
+    if axis == 'z':
+        grid = model.slice.grid(axis="z", value=value, bounds=bounds, resolution=resolution,
                                 universe_depth=universe_depth,
                                 detect_errors=detect_errors)
         xlabel, ylabel = 'X', 'Y'
-        title = f'Z = {z}'
-    elif y is not None:
-        grid = model.slice.grid(axis="y", value=y, bounds=bounds, resolution=resolution,
+        auto_title = f'Z = {value}'
+    elif axis == 'y':
+        grid = model.slice.grid(axis="y", value=value, bounds=bounds, resolution=resolution,
                                 universe_depth=universe_depth,
                                 detect_errors=detect_errors)
         xlabel, ylabel = 'X', 'Z'
-        title = f'Y = {y}'
-    elif x is not None:
-        grid = model.slice.grid(axis="x", value=x, bounds=bounds, resolution=resolution,
+        auto_title = f'Y = {value}'
+    elif axis == 'x':
+        grid = model.slice.grid(axis="x", value=value, bounds=bounds, resolution=resolution,
                                 universe_depth=universe_depth,
                                 detect_errors=detect_errors)
         xlabel, ylabel = 'Y', 'Z'
-        title = f'X = {x}'
+        auto_title = f'X = {value}'
     elif origin is not None and normal is not None:
         if up is None:
             up = (0, 0, 1)
@@ -1083,20 +1365,28 @@ def plot(model: 'Model',
                                 universe_depth=universe_depth,
                                 detect_errors=detect_errors)
         xlabel, ylabel = 'U', 'V'
-        title = f'Plane at {origin}'
+        auto_title = f'Plane at {origin}'
     else:
-        raise ValueError("Must specify z, y, x, or origin+normal")
+        raise ValueError("Must specify axis+value or origin+normal")
+
+    if color_by not in ('cell', 'material'):
+        _add_color_by_fields(model, grid)
+
+    if color_by in _CONTINUOUS_COLOR_FIELDS and 'cmap' not in kwargs:
+        kwargs['cmap'] = 'viridis'
 
     # Plot using grid-based rendering
     ax = plot_slice_filled(
         grid,
         ax=ax,
-        by_material=by_material,
+        color_by=color_by,
         show_colorbar=show_colorbar,
-        show_fill=filled,
+        colorbar_orientation=colorbar_orientation,
+        show_legend=show_legend,
+        show_fill=show_fill,
         show_contours=show_contours,
         show_errors=detect_errors,
-        title=title,
+        title=auto_title if title is None else title,
         xlabel=xlabel,
         ylabel=ylabel,
         overlay=overlay,
@@ -1141,10 +1431,10 @@ def plot(model: 'Model',
 
         if show_cell_labels:
             _draw(model.slice.labels(grid, min_pixels=label_min_pixels,
-                                     by_material=False), 'C', 'black')
+                                     label_by='cell'), 'C', 'black')
         if show_material_labels:
             _draw(model.slice.labels(grid, min_pixels=label_min_pixels,
-                                     by_material=True), 'M', 'black')
+                                     label_by='material'), 'M', 'black')
         if show_surface_labels:
             _draw(model.slice.surface_labels(grid, margin=label_margin),
                   'S', 'darkred')
@@ -1185,15 +1475,15 @@ def plot_views(model: 'Model',
     fig, axes = plt.subplots(1, 3, figsize=(15, 5))
 
     # XY at z=0
-    plot(model, z=0, bounds=(xmin, xmax, ymin, ymax), ax=axes[0], **kwargs)
+    plot(model, axis='z', value=0, bounds=(xmin, xmax, ymin, ymax), ax=axes[0], **kwargs)
     axes[0].set_title('XY (z=0)')
 
     # XZ at y=0
-    plot(model, y=0, bounds=(xmin, xmax, zmin, zmax), ax=axes[1], **kwargs)
+    plot(model, axis='y', value=0, bounds=(xmin, xmax, zmin, zmax), ax=axes[1], **kwargs)
     axes[1].set_title('XZ (y=0)')
 
     # YZ at x=0
-    plot(model, x=0, bounds=(ymin, ymax, zmin, zmax), ax=axes[2], **kwargs)
+    plot(model, axis='x', value=0, bounds=(ymin, ymax, zmin, zmax), ax=axes[2], **kwargs)
     axes[2].set_title('YZ (x=0)')
 
     plt.tight_layout()

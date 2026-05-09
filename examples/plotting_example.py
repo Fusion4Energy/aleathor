@@ -88,24 +88,24 @@ print("=" * 60)
 
 # Plot XY slice at z=0 (midplane)
 print("\n1. XY slice at z=0 (midplane view)")
-model.plot(z=0, bounds=(-12, 12, -12, 12))
+model.plot(axis="z", value=0, bounds=(-12, 12, -12, 12))
 
 # =============================================================================
 # Plot colored by material
 # =============================================================================
 
 print("\n2. XY slice colored by material with colorbar")
-model.plot(z=0, bounds=(-12, 12, -12, 12), by_material=True, show_colorbar=True)
+model.plot(axis="z", value=0, bounds=(-12, 12, -12, 12), color_by="material", show_legend=True)
 
 # =============================================================================
 # Different slice planes
 # =============================================================================
 
 print("\n3. XZ slice at y=0 (vertical cross-section)")
-model.plot(y=0, bounds=(-12, 12, -5, 5))
+model.plot(axis="y", value=0, bounds=(-12, 12, -5, 5))
 
 print("\n4. YZ slice at x=6 (through torus)")
-model.plot(x=6, bounds=(-12, 12, -5, 5))
+model.plot(axis="x", value=6, bounds=(-12, 12, -5, 5))
 
 # =============================================================================
 # Save plots to files
@@ -113,13 +113,13 @@ model.plot(x=6, bounds=(-12, 12, -5, 5))
 
 print("\n5. Saving plots to files...")
 
-model.plot(z=0, bounds=(-12, 12, -12, 12), save="/tmp/tokamak_xy.png")
+model.plot(axis="z", value=0, bounds=(-12, 12, -12, 12), save="/tmp/tokamak_xy.png")
 print("   Saved: /tmp/tokamak_xy.png")
 
-model.plot(y=0, bounds=(-12, 12, -5, 5), save="/tmp/tokamak_xz.png")
+model.plot(axis="y", value=0, bounds=(-12, 12, -5, 5), save="/tmp/tokamak_xz.png")
 print("   Saved: /tmp/tokamak_xz.png")
 
-model.plot(z=0, bounds=(-12, 12, -12, 12), by_material=True, save="/tmp/tokamak_materials.png")
+model.plot(axis="z", value=0, bounds=(-12, 12, -12, 12), color_by="material", save="/tmp/tokamak_materials.png")
 print("   Saved: /tmp/tokamak_materials.png")
 
 # =============================================================================

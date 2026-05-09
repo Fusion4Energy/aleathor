@@ -365,10 +365,10 @@ class SliceApi:
             detect_errors=detect_errors,
         )
 
-    def labels(self, grid_result, min_pixels=100, by_material=False):
+    def labels(self, grid_result, min_pixels=100, label_by='cell'):
         """Find optimal cell/material label positions for a slice grid."""
         from .slicing import find_label_positions
-        return find_label_positions(self._model, grid_result, min_pixels, by_material)
+        return find_label_positions(self._model, grid_result, min_pixels, label_by)
 
     def surface_labels(self, grid_result, margin=20):
         """Find optimal surface label positions for a slice grid."""
@@ -1660,10 +1660,142 @@ class Model:
     # Design Document API - Plotting (delegates to plotting module)
     # =========================================================================
 
-    def plot(self, z=None, y=None, x=None, **kwargs):
-        """Plot geometry slice using grid-based rendering."""
+    def plot(self,
+             axis: Optional[str] = None,
+             value: Optional[float] = None,
+             origin: Optional[Tuple[float, float, float]] = None,
+             normal: Optional[Tuple[float, float, float]] = None,
+             up: Optional[Tuple[float, float, float]] = None,
+             bounds: Optional[Tuple[float, float, float, float]] = None,
+             show_fill: bool = True,
+             color_by: Optional[str] = None,
+             show_colorbar: bool = False,
+             colorbar_orientation: str = 'horizontal',
+             show_legend: bool = False,
+             show_contours: bool = True,
+             detect_errors: bool = False,
+             universe_depth: int = -1,
+             title: Optional[str] = None,
+             save: Optional[str] = None,
+             ax=None,
+             overlay=None,
+             overlay_extent: Optional[Tuple[float, float, float, float]] = None,
+             overlay_cmap: str = 'jet',
+             overlay_norm: Optional[str] = None,
+             overlay_alpha: float = 1.0,
+             overlay_vmin: Optional[float] = None,
+             overlay_vmax: Optional[float] = None,
+             overlay_label: Optional[str] = None,
+             contour_by: Optional[str] = None,
+             show_cell_labels: bool = False,
+             show_material_labels: bool = False,
+             show_surface_labels: bool = False,
+             label_min_pixels: int = 100,
+             label_margin: int = 20,
+             **kwargs):
+        """Plot a 2D slice of the geometry.
+
+        Choose one axis-aligned plane with ``axis=`` and ``value=``. For an
+        arbitrary plane, use ``origin=`` and ``normal=`` and optionally ``up=``.
+        If no plane is given, the default is ``axis="z", value=0``.
+
+        Args:
+            axis: Axis for an axis-aligned slice: ``"x"``, ``"y"``, or
+                ``"z"``.
+            value: Coordinate value for the axis-aligned slice.
+            origin: Point on an arbitrary slice plane.
+            normal: Normal vector for an arbitrary slice plane.
+            up: Up direction for arbitrary-plane plotting.
+            bounds: Plot bounds ``(min1, max1, min2, max2)`` in slice
+                coordinates. Defaults to ``(-10, 10, -10, 10)``.
+            show_fill: If True, draw filled regions. If False, draw contours only.
+            color_by: Field used for filled-region coloring: ``"cell"``
+                (default), ``"material"``, ``"density"``, ``"universe"``,
+                ``"fill"``, or ``"importance"``. Values are taken from the
+                sampled cell selected by ``universe_depth``.
+            show_colorbar: Show a scalar colorbar for continuous fields or
+                overlay data. Not valid for categorical fields; use
+                ``show_legend``.
+            colorbar_orientation: ``"horizontal"`` or ``"vertical"``.
+            show_legend: Show an outside legend for categorical fields.
+            show_contours: Draw cell/material boundary contours.
+            detect_errors: Highlight overlap/undefined-region errors.
+            universe_depth: Universe hierarchy depth. ``-1`` means innermost,
+                ``0`` means root only, positive values select that depth. If a
+                point has no cell exactly at the requested positive depth, the
+                deepest available cell not deeper than that depth is used.
+            title: Plot title. ``None`` uses an automatic slice title; use an
+                empty string to suppress the title.
+            save: Output image path. If omitted, the figure is displayed when
+                this method created it.
+            ax: Existing matplotlib axes. If omitted, a new figure is created.
+            overlay: Optional 2D scalar array, for tally/dose/flux overlays.
+            overlay_extent: Extent for ``overlay`` as
+                ``(min1, max1, min2, max2)``. Defaults to geometry bounds.
+            overlay_cmap: Colormap for ``overlay``.
+            overlay_norm: Use ``"log"`` for logarithmic overlay scaling.
+            overlay_alpha: Overlay opacity.
+            overlay_vmin, overlay_vmax: Overlay color scale limits.
+            overlay_label: Colorbar label for overlay data.
+            contour_by: Boundary field: ``"cell"``, ``"material"``, or
+                ``None`` for automatic selection.
+            show_cell_labels: Label visible cell regions.
+            show_material_labels: Label visible material regions.
+            show_surface_labels: Label visible surfaces.
+            label_min_pixels: Minimum connected-region size for cell/material
+                labels.
+            label_margin: Minimum pixel margin from the grid edge for surface
+                labels.
+            **kwargs: Additional low-level plotting options such as
+                ``resolution``, ``cmap``, ``contour_color``, and
+                ``contour_width``.
+
+        Returns:
+            The matplotlib ``Axes`` containing the plot.
+
+        Examples:
+            ``model.plot(axis="z", value=0, bounds=(-10, 10, -10, 10))``
+            ``model.plot(axis="z", value=0, title="Midplane")``
+            ``model.plot(axis="z", value=0, color_by="material", show_legend=True)``
+            ``model.plot(axis="z", value=0, color_by="density", show_colorbar=True)``
+            ``model.plot(origin=(0, 0, 0), normal=(1, 1, 0), bounds=(-5, 5, -5, 5))``
+        """
         from .plotting import plot as _plot
-        return _plot(self, z=z, y=y, x=x, **kwargs)
+        return _plot(
+            self,
+            axis=axis,
+            value=value,
+            origin=origin,
+            normal=normal,
+            up=up,
+            bounds=bounds,
+            show_fill=show_fill,
+            color_by=color_by,
+            show_colorbar=show_colorbar,
+            colorbar_orientation=colorbar_orientation,
+            show_legend=show_legend,
+            show_contours=show_contours,
+            detect_errors=detect_errors,
+            universe_depth=universe_depth,
+            title=title,
+            save=save,
+            ax=ax,
+            overlay=overlay,
+            overlay_extent=overlay_extent,
+            overlay_cmap=overlay_cmap,
+            overlay_norm=overlay_norm,
+            overlay_alpha=overlay_alpha,
+            overlay_vmin=overlay_vmin,
+            overlay_vmax=overlay_vmax,
+            overlay_label=overlay_label,
+            contour_by=contour_by,
+            show_cell_labels=show_cell_labels,
+            show_material_labels=show_material_labels,
+            show_surface_labels=show_surface_labels,
+            label_min_pixels=label_min_pixels,
+            label_margin=label_margin,
+            **kwargs,
+        )
 
     def plot_views(self, bounds=None, save=None, **kwargs):
         """Plot three orthogonal views (XY, XZ, YZ)."""
