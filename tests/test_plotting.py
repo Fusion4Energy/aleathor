@@ -493,6 +493,21 @@ class TestModelPlot:
         assert ax is not None
         plt.close('all')
 
+    def test_show_fill_false_keeps_equal_aspect(self, simple_model):
+        """Contour-only plots should preserve slice coordinate proportions."""
+        import matplotlib.pyplot as plt
+
+        ax = simple_model.plot(
+            axis="z",
+            value=0,
+            bounds=(-20, 20, -10, 10),
+            show_fill=False,
+        )
+        assert ax.get_aspect() == 1.0
+        assert ax.get_xlim() == (-20, 20)
+        assert ax.get_ylim() == (-10, 10)
+        plt.close('all')
+
     def test_color_by_cell_default(self, simple_model, bounds_xy):
         """Default coloring should use categorical cell colors."""
         import matplotlib.pyplot as plt

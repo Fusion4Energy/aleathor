@@ -771,6 +771,7 @@ def plot_slice_filled(grid_result: Dict[str, Any],
 
     ax.set_xlim(h_min, h_max)
     ax.set_ylim(v_min, v_max)
+    ax.set_aspect('equal')
 
     if title:
         ax.set_title(title)
