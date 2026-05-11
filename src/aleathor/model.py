@@ -1071,20 +1071,22 @@ class Model:
         Returns a CellCollection that supports iteration, indexing, and filtering.
 
         Example:
-            # Iterate all cells
             for cell in model.cells:
                 print(cell.id, cell.material)
 
-            # Filter by material
-            fuel_cells = model.cells.by_material(92)
+            # Filter by field equality (accepts Material objects too)
+            fuel_cells = model.cells.filter(material=92)
 
-            # Filter by universe
-            u3_cells = model.cells.by_universe(3)
+            # Combine — AND
+            model.cells.filter(material=92, universe=0)
 
-            # Chain filters
-            model.cells.by_material(92).by_universe(0)
+            # Operators and negation
+            model.cells.filter(density__between=(5, 15))
+            model.cells.exclude(material=0)
 
-            # Count
+            # Predicate escape hatch
+            model.cells.where(lambda c: c.is_filled)
+
             len(model.cells)
         """
         self._ensure_sys()

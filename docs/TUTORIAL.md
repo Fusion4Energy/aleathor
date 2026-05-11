@@ -137,15 +137,22 @@ print(cell.bounds)
 for cell in model.cells:
     print(cell.id, cell.material, cell.universe)
 
-fuel_cells = model.cells.by_material(1)
-root_cells = model.cells.by_universe(0)
-filled_cells = model.cells.by_fill()
+fuel_cells   = model.cells.filter(material=1)      # accepts Material objects too
+root_cells   = model.cells.filter(universe=0)
+filled_cells = model.cells.exclude(fill=None)      # cells with any fill
 
-dense = model.cells.filter(lambda c: c.density > 5.0)
+# Operators: __gt, __ge, __lt, __le, __ne, __in, __between, __startswith, __endswith, __contains
+dense   = model.cells.filter(density__gt=5.0)
+mid     = model.cells.filter(density__between=(5, 15))
+non_air = model.cells.exclude(material__in=[0, 7])
 
-print(model.cells.ids())
-print(model.cells.materials())
-print(model.cells.universes())
+# Predicate escape hatch
+named = model.cells.where(lambda c: c.name and c.name.startswith("fuel"))
+
+print(model.cells.ids())                # list, in iteration order
+print(model.cells.unique_materials())   # set of distinct material IDs
+print(model.cells.unique_universes())   # set of distinct universe IDs
+print(fuel_cells.count(), fuel_cells.first())
 ```
 
 Prefer `model.cells` for user code; it returns `Cell` views rather than backend indices.

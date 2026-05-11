@@ -64,11 +64,15 @@ model.add_cell(region=-box & +outer,   material=water, density=0.997, name="mode
 model.cell_at(0, 0, 0)                 # innermost cell
 model.cell_path_at(0, 0, 0)            # full lineage through FILL nesting
 model[1].contains(0.3, 0, 0)           # point-in-cell test
-model.cells.by_material(1).ids()       # filter
-model.cells.by_universe(0)
-model.cells.by_fill()                  # cells filled by some universe
-model.cells.filter(lambda c: c.density > 5)
-model.materials                        # list of Material
+model.cells.filter(material=1).ids()           # equality (accepts Material objects too)
+model.cells.filter(universe=0)
+model.cells.exclude(fill=None)                 # cells that have any fill
+model.cells.filter(density__between=(5, 15))   # range / __gt / __lt / __in / __ne
+model.cells.exclude(material=0)                # non-void
+model.cells.where(lambda c: c.is_filled)       # arbitrary predicate
+model.cells.unique_materials()                 # set of distinct material IDs
+model.cells.first(); model.cells.one(); model.cells.count()
+model.materials                                # list of Material
 model.get_material(1).nuclides
 
 # -----------------------------------------------------------------------------

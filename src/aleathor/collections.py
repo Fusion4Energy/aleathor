@@ -354,16 +354,23 @@ class CellCollection:
         for cell in model.cells:
             print(cell.id, cell.material)
 
-        # Filter by material
-        fuel_cells = model.cells.by_material(92)
-        for cell in fuel_cells:
-            print(cell.id)
+        # Filter by field equality
+        fuel_cells = model.cells.filter(material=92)
 
-        # Chain filters
-        u0_fuel = model.cells.by_material(92).by_universe(0)
+        # Chain filters (AND) — same as passing both kwargs in one call
+        u0_fuel = model.cells.filter(material=92).filter(universe=0)
 
-        # Count
-        print(len(fuel_cells))
+        # Operators and negation
+        heavy = model.cells.filter(density__gt=5)
+        non_void = model.cells.exclude(material=0)
+
+        # Arbitrary predicates via .where()
+        named = model.cells.where(lambda c: c.name and c.name.startswith("fuel"))
+
+        # Count / first / one
+        len(fuel_cells)
+        fuel_cells.first()
+        fuel_cells.filter(universe=0).one()
     """
 
     def __init__(self, model: 'Model', indices: Optional[List[int]] = None):
@@ -416,150 +423,209 @@ class CellCollection:
         return f"CellCollection({len(self)} cells)"
 
     # =========================================================================
-    # Filtering Methods
+    # Filtering
     # =========================================================================
 
-    def by_material(self, material_id: int) -> 'CellCollection':
-        """Filter cells by material ID.
+    def filter(self, **kwargs) -> 'CellCollection':
+        """Filter cells by field equality or operator.
 
-        Args:
-            material_id: Material ID to filter by
+        Returns a new ``CellCollection`` containing the cells that match
+        **all** of the supplied conditions (AND). Chain calls to add further
+        conditions, or use :meth:`exclude` for the negated form.
 
-        Returns:
-            New CellCollection with matching cells
-        """
-        self._model._ensure_sys()
+        Supported fields: ``material``, ``universe``, ``fill``, ``density``,
+        ``importance``, ``name``, ``is_void``, ``is_filled``. Use the
+        ``field__op`` form for operators: ``__eq`` (default), ``__ne``,
+        ``__gt``, ``__ge``, ``__lt``, ``__le``, ``__in`` (iterable),
+        ``__between`` (``(lo, hi)`` inclusive), ``__startswith``,
+        ``__endswith``, ``__contains``.
 
-        # Use C API filter if available and we're filtering all cells
-        if self._indices is None:
-            filtered = self._model._sys.get_cells_by_material(material_id)
-            return CellCollection(self._model, filtered)
-
-        # Filter existing indices
-        filtered = []
-        for idx in self._get_indices():
-            info = self._model._sys.get_cell_by_index(idx)
-            if info['material_id'] == material_id:
-                filtered.append(idx)
-        return CellCollection(self._model, filtered)
-
-    def by_universe(self, universe_id: int) -> 'CellCollection':
-        """Filter cells by universe ID.
-
-        Args:
-            universe_id: Universe ID to filter by
-
-        Returns:
-            New CellCollection with matching cells
-        """
-        self._model._ensure_sys()
-
-        # Use C API filter if available and we're filtering all cells
-        if self._indices is None:
-            filtered = self._model._sys.get_cells_by_universe(universe_id)
-            return CellCollection(self._model, filtered)
-
-        # Filter existing indices
-        filtered = []
-        for idx in self._get_indices():
-            info = self._model._sys.get_cell_by_index(idx)
-            if info['universe_id'] == universe_id:
-                filtered.append(idx)
-        return CellCollection(self._model, filtered)
-
-    def by_fill(self, fill_universe: Optional[int] = None) -> 'CellCollection':
-        """Filter cells by fill universe.
-
-        Args:
-            fill_universe: Universe ID that fills the cell.
-                          If None, returns all cells with any fill.
-
-        Returns:
-            New CellCollection with matching cells
-        """
-        self._model._ensure_sys()
-        if fill_universe is not None and fill_universe <= 0:
-            raise ValueError("fill universe must be a positive integer")
-
-        if fill_universe is not None and self._indices is None:
-            # Use C API filter
-            filtered = self._model._sys.get_cells_filling_universe(fill_universe)
-            return CellCollection(self._model, filtered)
-
-        # Filter existing indices
-        filtered = []
-        for idx in self._get_indices():
-            info = self._model._sys.get_cell_by_index(idx)
-            fill = info.get('fill_universe', 0)
-            if fill_universe is None:
-                if fill > 0:
-                    filtered.append(idx)
-            else:
-                if fill == fill_universe:
-                    filtered.append(idx)
-        return CellCollection(self._model, filtered)
-
-    def filter(self, predicate: Callable[[Cell], bool]) -> 'CellCollection':
-        """Filter cells using a custom predicate function.
-
-        Args:
-            predicate: Function that takes a Cell and returns True to include
-
-        Returns:
-            New CellCollection with matching cells
+        ``material`` accepts either a material ID or a ``Material`` object.
+        ``fill=None`` selects cells with no fill (mirrors ``cell.fill``);
+        use ``exclude(fill=None)`` for "any fill".
 
         Example:
-            # Get cells with density > 5
-            heavy = model.cells.filter(lambda c: abs(c.density) > 5)
+            model.cells.filter(material=fuel)              # by object
+            model.cells.filter(material__in=[1, 2])         # multi
+            model.cells.filter(universe=0, material=1)      # AND
+            model.cells.filter(density__between=(5, 15))
+            model.cells.filter(name__startswith="fuel_")
         """
-        filtered = []
-        for idx in self._get_indices():
-            cell = Cell(self._model, idx)
-            if predicate(cell):
-                filtered.append(idx)
+        return self._apply_filters(kwargs, negate=False)
+
+    def exclude(self, **kwargs) -> 'CellCollection':
+        """Inverse of :meth:`filter` — keep cells that do *not* match.
+
+        Example:
+            model.cells.exclude(material=0)        # non-void
+            model.cells.exclude(fill=None)         # cells that have any fill
+        """
+        return self._apply_filters(kwargs, negate=True)
+
+    def where(self, predicate: Callable[[Cell], bool]) -> 'CellCollection':
+        """Filter cells with an arbitrary predicate.
+
+        Use this as the escape hatch when :meth:`filter` is not expressive
+        enough (e.g. cross-field comparisons or expensive computations).
+
+        Example:
+            model.cells.where(lambda c: 5 < c.density < 15 and c.name)
+        """
+        filtered = [
+            idx for idx in self._get_indices()
+            if predicate(Cell(self._model, idx))
+        ]
+        return CellCollection(self._model, filtered)
+
+    # ----- internals ---------------------------------------------------------
+
+    _FIELD_GETTERS = {
+        'material':    lambda c: c.material,
+        'universe':    lambda c: c.universe,
+        'fill':        lambda c: c.fill,
+        'density':     lambda c: c.density,
+        'importance':  lambda c: c.importance,
+        'name':        lambda c: c.name,
+        'is_void':     lambda c: c.is_void,
+        'is_filled':   lambda c: c.is_filled,
+    }
+
+    @staticmethod
+    def _coerce_material(value):
+        # Allow passing Material objects (or iterables of them) directly.
+        if hasattr(value, 'id') and not isinstance(value, (int, bool)):
+            return value.id
+        return value
+
+    @classmethod
+    def _make_check(cls, key: str, value):
+        if '__' in key:
+            field, op = key.split('__', 1)
+        else:
+            field, op = key, 'eq'
+
+        if field not in cls._FIELD_GETTERS:
+            allowed = ', '.join(sorted(cls._FIELD_GETTERS))
+            raise TypeError(
+                f"Unknown filter field {field!r}; expected one of: {allowed}"
+            )
+
+        getter = cls._FIELD_GETTERS[field]
+
+        if field == 'material':
+            if op == 'in':
+                value = [cls._coerce_material(v) for v in value]
+            else:
+                value = cls._coerce_material(value)
+
+        if field == 'fill' and op == 'eq' and isinstance(value, int) \
+                and not isinstance(value, bool) and value <= 0:
+            raise ValueError("fill universe must be a positive integer or None")
+
+        if op == 'eq':
+            return lambda c: getter(c) == value
+        if op == 'ne':
+            return lambda c: getter(c) != value
+        if op == 'gt':
+            return lambda c: getter(c) is not None and getter(c) > value
+        if op == 'ge':
+            return lambda c: getter(c) is not None and getter(c) >= value
+        if op == 'lt':
+            return lambda c: getter(c) is not None and getter(c) < value
+        if op == 'le':
+            return lambda c: getter(c) is not None and getter(c) <= value
+        if op == 'in':
+            members = set(value)
+            return lambda c: getter(c) in members
+        if op == 'between':
+            lo, hi = value
+            return lambda c: getter(c) is not None and lo <= getter(c) <= hi
+        if op == 'startswith':
+            return lambda c: (getter(c) or "").startswith(value)
+        if op == 'endswith':
+            return lambda c: (getter(c) or "").endswith(value)
+        if op == 'contains':
+            return lambda c: value in (getter(c) or "")
+        raise TypeError(f"Unknown filter operator {op!r} on field {field!r}")
+
+    def _apply_filters(self, kwargs: dict, negate: bool) -> 'CellCollection':
+        if not kwargs:
+            return CellCollection(self._model, list(self._get_indices()))
+        checks = [self._make_check(k, v) for k, v in kwargs.items()]
+
+        def keep(cell):
+            ok = all(check(cell) for check in checks)
+            return not ok if negate else ok
+
+        filtered = [
+            idx for idx in self._get_indices()
+            if keep(Cell(self._model, idx))
+        ]
         return CellCollection(self._model, filtered)
 
     # =========================================================================
-    # Utility Methods
+    # Lookup / aggregates
     # =========================================================================
 
     def get(self, cell_id: int) -> Optional[Cell]:
-        """Get a cell by its ID.
+        """Get a cell by its ID, or ``None`` if not in this collection.
 
-        Uses O(1) lookup via the C library when searching all cells.
-
-        Args:
-            cell_id: Cell ID to find
-
-        Returns:
-            Cell if found, None otherwise
+        Uses O(1) lookup via the C library when called on an unfiltered
+        collection; falls back to linear scan for filtered subsets.
         """
         self._model._ensure_sys()
 
         if self._indices is None:
-            # O(1) lookup via C API
             idx = self._model._sys.cell_find(cell_id)
             if idx is None:
                 return None
             return Cell(self._model, idx)
 
-        # Filtered collection: linear scan
         for idx in self._indices:
             info = self._model._sys.get_cell_by_index(idx)
             if info['cell_id'] == cell_id:
                 return Cell(self._model, idx)
         return None
 
+    def count(self) -> int:
+        """Number of cells in this collection. Same as ``len(coll)``."""
+        return len(self)
+
+    def first(self) -> Optional[Cell]:
+        """First cell in iteration order, or ``None`` if empty."""
+        for cell in self:
+            return cell
+        return None
+
+    def one(self) -> Cell:
+        """Return the single cell in this collection.
+
+        Raises ``ValueError`` if the collection is empty or has more than one
+        cell. Useful after a filter that should match exactly one cell.
+        """
+        n = len(self)
+        if n == 0:
+            raise ValueError("CellCollection.one(): no cells matched")
+        if n > 1:
+            raise ValueError(f"CellCollection.one(): expected 1 cell, got {n}")
+        return next(iter(self))
+
+    def take(self, n: int) -> 'CellCollection':
+        """First ``n`` cells in iteration order, as a new collection."""
+        if n < 0:
+            raise ValueError("take(n) requires n >= 0")
+        return CellCollection(self._model, list(self._get_indices())[:n])
+
     def ids(self) -> List[int]:
-        """Get list of cell IDs in this collection."""
+        """Cell IDs in iteration order (list, length matches the collection)."""
         return [Cell(self._model, idx).id for idx in self._get_indices()]
 
-    def materials(self) -> Set[int]:
-        """Get set of unique material IDs in this collection."""
+    def unique_materials(self) -> Set[int]:
+        """Set of distinct material IDs referenced by cells in this collection."""
         return {Cell(self._model, idx).material for idx in self._get_indices()}
 
-    def universes(self) -> Set[int]:
-        """Get set of unique universe IDs in this collection."""
+    def unique_universes(self) -> Set[int]:
+        """Set of distinct universe IDs referenced by cells in this collection."""
         return {Cell(self._model, idx).universe for idx in self._get_indices()}
 
     def to_list(self) -> List[Cell]:

@@ -268,7 +268,7 @@ model.get_cells_filling_universe(universe_id: int) -> List[int]
 model.get_cells_in_bbox(bounds: Tuple[float, float, float, float, float, float]) -> List[int]
 ```
 
-For most use cases, prefer `model.cells.by_material()` etc. which return `CellCollection` objects with `Cell` iteration.
+For most use cases, prefer `model.cells.filter(material=...)` etc., which return chainable `CellCollection` objects with `Cell` iteration.
 
 ---
 
@@ -934,21 +934,40 @@ cell_view in collection            # Membership test
 ### Filtering
 
 ```python
-collection.by_material(material_id: int) -> CellCollection
-collection.by_universe(universe_id: int) -> CellCollection
-collection.by_fill(fill_universe: int = None) -> CellCollection
-collection.filter(predicate: Callable[[Cell], bool]) -> CellCollection
+collection.filter(**kwargs) -> CellCollection     # AND of equality / operator conditions
+collection.exclude(**kwargs) -> CellCollection    # inverse of filter
+collection.where(predicate) -> CellCollection     # arbitrary callable predicate
 ```
 
-Filters can be chained: `model.cells.by_material(1).by_universe(0)`.
+`filter` and `exclude` accept the following fields: `material`, `universe`, `fill`, `density`, `importance`, `name`, `is_void`, `is_filled`. Suffix the field with one of `__eq` (default), `__ne`, `__gt`, `__ge`, `__lt`, `__le`, `__in`, `__between`, `__startswith`, `__endswith`, `__contains` for non-equality operators.
+
+The `material` field accepts either an integer ID or a `Material` object. `fill=None` matches cells with no fill (mirroring `cell.fill`); use `exclude(fill=None)` for "any fill".
+
+Examples:
+
+```python
+model.cells.filter(material=fuel_mat)            # by Material object
+model.cells.filter(material__in=[1, 2])           # multi-value
+model.cells.filter(universe=0, material=1)        # AND
+model.cells.filter(density__between=(5, 15))
+model.cells.filter(name__startswith="fuel_")
+model.cells.exclude(material=0)                   # non-void
+model.cells.where(lambda c: c.is_filled and c.name)
+```
+
+Filters can be chained (also AND): `model.cells.filter(material=1).filter(universe=0)`.
 
 ### Utility
 
 ```python
-collection.get(cell_id: int) -> Optional[Cell]  # Get by ID, None if missing
-collection.ids() -> List[int]
-collection.materials() -> Set[int]
-collection.universes() -> Set[int]
+collection.get(cell_id: int) -> Optional[Cell]   # Get by ID, None if missing
+collection.count() -> int                        # Same as len()
+collection.first() -> Optional[Cell]
+collection.one() -> Cell                         # Raises if not exactly one
+collection.take(n: int) -> CellCollection        # First n cells
+collection.ids() -> List[int]                    # In iteration order
+collection.unique_materials() -> Set[int]
+collection.unique_universes() -> Set[int]
 collection.to_list() -> List[Cell]
 ```
 

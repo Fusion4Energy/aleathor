@@ -279,7 +279,7 @@ class TestCellMutation:
         assert cell.fill is None
         assert not cell.is_filled
         assert "fill=0" not in repr(cell)
-        assert simple_model.cells.by_fill().ids() == []
+        assert simple_model.cells.exclude(fill=None).ids() == []
 
     def test_fill_zero_is_not_a_public_universe(self, simple_model):
         """The public API uses None, not 0, to mean no fill."""
@@ -290,7 +290,7 @@ class TestCellMutation:
         with pytest.raises(ValueError):
             cell.fill_with(0)
         with pytest.raises(ValueError):
-            simple_model.cells.by_fill(0)
+            simple_model.cells.filter(fill=0)
         with pytest.raises(ValueError):
             simple_model.get_cells_filling_universe(0)
 
@@ -417,3 +417,114 @@ class TestLoadedModelMetadata:
         assert len(model.surfaces) == model._sys.surface_count
         assert 1 in model.surfaces
         assert model.surfaces[1].id == 1
+
+
+class TestCellCollectionFilter:
+    """Tests for the unified .filter / .exclude / .where API."""
+
+    @pytest.fixture
+    def model(self):
+        import aleathor as ath
+        m = ath.Model("filter test")
+        fuel = m.add_material(name="UO2", density=10.0)
+        water = m.add_material(name="Water", density=1.0)
+        sphere = ath.Sphere(0, 0, 0, radius=5)
+        outer = ath.RPP(-10, 10, -10, 10, -10, 10)
+        m.add_cell(region=-sphere, material=fuel, density=10.0, name="fuel")
+        m.add_cell(region=-outer & +sphere, material=water, density=1.0,
+                   name="water", importance=0.5)
+        m.add_cell(region=+outer, material=0, density=0, name="graveyard")
+        return m, fuel, water
+
+    def test_filter_by_material_id(self, model):
+        m, fuel, water = model
+        assert m.cells.filter(material=fuel.id).ids() == [1]
+
+    def test_filter_by_material_object(self, model):
+        m, fuel, water = model
+        assert m.cells.filter(material=fuel).ids() == [1]
+
+    def test_filter_in(self, model):
+        m, fuel, water = model
+        ids = m.cells.filter(material__in=[fuel.id, water.id]).ids()
+        assert set(ids) == {1, 2}
+
+    def test_filter_combine_and(self, model):
+        m, fuel, water = model
+        assert m.cells.filter(material=water.id, importance=0.5).ids() == [2]
+        # No cells match both
+        assert m.cells.filter(material=fuel.id, importance=0.5).ids() == []
+
+    def test_filter_chain(self, model):
+        m, fuel, water = model
+        assert m.cells.filter(material=water.id).filter(importance__lt=1.0).ids() == [2]
+
+    def test_filter_density_between(self, model):
+        m, fuel, water = model
+        assert m.cells.filter(density__between=(0.5, 5.0)).ids() == [2]
+
+    def test_filter_name_startswith(self, model):
+        m, fuel, water = model
+        assert m.cells.filter(name__startswith="fuel").ids() == [1]
+
+    def test_exclude(self, model):
+        m, fuel, water = model
+        assert m.cells.exclude(material=0).ids() == [1, 2]
+
+    def test_exclude_fill_none_means_any_fill(self, model):
+        m, fuel, water = model
+        # No cells have fills in this model
+        assert m.cells.exclude(fill=None).ids() == []
+
+    def test_filter_unknown_field_raises(self, model):
+        m, *_ = model
+        with pytest.raises(TypeError, match="Unknown filter field"):
+            m.cells.filter(notafield=1)
+
+    def test_filter_unknown_operator_raises(self, model):
+        m, *_ = model
+        with pytest.raises(TypeError, match="Unknown filter operator"):
+            m.cells.filter(material__weird=1)
+
+    def test_where_predicate(self, model):
+        m, *_ = model
+        result = m.cells.where(lambda c: c.is_void)
+        assert result.ids() == [3]
+
+    def test_count(self, model):
+        m, *_ = model
+        assert m.cells.count() == 3
+        assert m.cells.filter(material=0).count() == 1
+
+    def test_first(self, model):
+        m, fuel, _ = model
+        c = m.cells.filter(material=fuel.id).first()
+        assert c.id == 1
+        assert m.cells.filter(material=999).first() is None
+
+    def test_one_ok(self, model):
+        m, fuel, _ = model
+        assert m.cells.filter(material=fuel.id).one().id == 1
+
+    def test_one_empty_raises(self, model):
+        m, *_ = model
+        with pytest.raises(ValueError, match="no cells matched"):
+            m.cells.filter(material=999).one()
+
+    def test_one_multiple_raises(self, model):
+        m, *_ = model
+        with pytest.raises(ValueError, match="expected 1 cell"):
+            m.cells.one()
+
+    def test_take(self, model):
+        m, *_ = model
+        assert m.cells.take(2).ids() == [1, 2]
+        assert m.cells.take(0).ids() == []
+
+    def test_unique_materials(self, model):
+        m, fuel, water = model
+        assert m.cells.unique_materials() == {0, fuel.id, water.id}
+
+    def test_unique_universes(self, model):
+        m, *_ = model
+        assert m.cells.unique_universes() == {0}
