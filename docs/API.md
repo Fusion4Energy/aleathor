@@ -142,13 +142,13 @@ Remove cell by ID. No-op if not found.
 
 ```python
 model.add_material(
-    material_id: int,
+    material_id: int = None,    # None → auto-assign next free ID
     name: str = None,
     density: float = None,
 ) -> Material
 ```
 
-Add a material. Raises `ValueError` if ID already exists.
+Add a material. If `material_id` is `None` (the default), the backend assigns the next free ID. Pass an explicit positive integer only when you need to match an existing numbering. Raises `ValueError` if an explicit ID already exists or is `<= 0`. The returned `Material` can be passed directly to `add_cell(material=...)` — no need to track the numeric ID.
 
 ### model.get_material
 
@@ -158,10 +158,10 @@ model.get_material(material_id: int) -> Material
 
 Get material by ID. Raises `KeyError` if not found.
 
-### model.create_mixture
+### model.add_mixture
 
 ```python
-model.create_mixture(
+model.add_mixture(
     material_ids: List[int],
     fractions: List[float],
     new_id: int = 0,          # 0 = auto-assign
@@ -169,7 +169,7 @@ model.create_mixture(
 ) -> int
 ```
 
-Create a weighted mixture of existing materials. Fractions are normalized automatically. Returns the assigned material ID.
+Add a weighted mixture of existing materials. Fractions are normalized automatically. Returns the assigned material ID.
 
 ---
 

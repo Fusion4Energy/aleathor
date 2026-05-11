@@ -21,18 +21,20 @@ import aleathor as ath
 # -----------------------------------------------------------------------------
 model = ath.Model("Pin cell")
 
-# Materials — atom fractions by default; set weight_fractions=True for wt%.
-fuel = model.add_material(1, name="UO2", density=10.97)
+# Materials — IDs are auto-assigned (pass an explicit int only when you need
+# to match an existing numbering). Atom fractions by default; set
+# weight_fractions=True for wt%.
+fuel = model.add_material(name="UO2", density=10.97)
 fuel.add_nuclide(92235, 0.045, "80c")
 fuel.add_nuclide(92238, 0.955, "80c")
 fuel.add_element(8, 2.0)                       # natural oxygen
 
-clad = model.add_material(2, name="Zircaloy-4", density=6.56)
+clad = model.add_material(name="Zircaloy-4", density=6.56)
 clad.weight_fractions = True
 clad.add_element(40, 0.9823)
 clad.add_element(50, 0.0145)
 
-water = model.add_material(3, name="Water", density=0.997)
+water = model.add_material(name="Water", density=0.997)
 water.add_element(1, 2.0); water.add_element(8, 1.0)
 
 # Surfaces (MCNP/OpenMC names: planes, cylinders, spheres, cones, tori, macrobodies).
@@ -122,7 +124,7 @@ model.repair.tighten_bboxes(tolerance=1.0)
 # 8. Sub-region extraction and mixtures
 # -----------------------------------------------------------------------------
 # sub = model.extract_region((-5, 5, -5, 5, -5, 5))
-# mix_id = model.create_mixture([1, 2], [0.85, 0.15], new_id=10, name="UO2-Zirc")
+# mix_id = model.add_mixture([1, 2], [0.85, 0.15], new_id=10, name="UO2-Zirc")
 
 # -----------------------------------------------------------------------------
 # 9. Void generation (octree fill of undefined space)

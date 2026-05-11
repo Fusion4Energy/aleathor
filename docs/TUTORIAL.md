@@ -37,30 +37,37 @@ In Python, `density` is a positive magnitude. By default it is treated as mass d
 
 ## 2. Define Materials
 
-The cells above reference materials 1 and 2 by ID. For exports to include material cards, you must define them:
+For exports to include material cards, you must define materials. The simplest pattern is to let aleathor assign the IDs:
 
 ```python
-fuel_mat = model.add_material(1, name="UO2", density=10.97)
+fuel_mat = model.add_material(name="UO2", density=10.97)
 fuel_mat.add_nuclide(92235, 0.045, "80c")   # ZAID, fraction, library suffix
 fuel_mat.add_nuclide(92238, 0.955, "80c")
 fuel_mat.add_element(8, 2.0)                # natural oxygen
 
-water = model.add_material(2, name="Light water", density=0.997)
+water = model.add_material(name="Light water", density=0.997)
 water.weight_fractions = True                # switch to weight fractions
 water.add_element(1, 0.111)
 water.add_element(8, 0.889)
 ```
 
-`add_material(...)` returns a `Material` you can chain calls on. The ID you pass here is the same one cells reference via `material=...`. You can also pass the `Material` object directly:
+`add_material(...)` returns a `Material` you keep as a Python reference, just like the surface objects. Pass it directly to `add_cell` — you do not need to track the numeric ID:
 
 ```python
-model.add_cell(fuel, material=fuel_mat, density=10.97, name="fuel")
+model.add_cell(fuel,      material=fuel_mat, density=10.97, name="fuel")
+model.add_cell(moderator, material=water,    density=0.997, name="moderator")
+```
+
+If you need to match an existing numbering (typically when extending an MCNP input you have loaded), pass the ID explicitly:
+
+```python
+model.add_material(7, name="Steel", density=7.8)   # forces ID = 7
 ```
 
 For homogenized regions, build a mixture from existing materials:
 
 ```python
-mix_id = model.create_mixture([1, 2], [0.7, 0.3], new_id=10, name="fuel-water mix")
+mix = model.add_mixture([fuel_mat.id, water.id], [0.7, 0.3], name="fuel-water mix")
 ```
 
 ## 3. Load Existing Geometry

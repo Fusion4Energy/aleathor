@@ -39,7 +39,7 @@ Notebook 06 needs ACE data and a real `xsdir` path — edit the
 
 | OpenMC concept                        | aleathor equivalent                                |
 |---------------------------------------|----------------------------------------------------|
-| `openmc.Material(name=...)`           | `model.add_material(id, name=..., density=...)`    |
+| `openmc.Material(name=...)`           | `model.add_material(name=..., density=...)` — ID auto-assigned, like surfaces |
 | `mat.add_nuclide("U235", 0.045)`      | `mat.add_nuclide(92235, 0.045, "80c")`             |
 | `mat.add_element("O", 2.0)`           | `mat.add_element(8, 2.0)`                          |
 | `mat.set_density("g/cm3", ...)`       | `mat.density = ...` (g/cm³ default; pass `density_unit="atoms/b-cm"` to `add_cell` for atom density) |
@@ -75,7 +75,10 @@ Notebook 06 needs ACE data and a real `xsdir` path — edit the
 - **Density convention**: `density` is always positive (g/cm³ by default).
   Aleathor handles the MCNP sign convention internally on export.
 - **Material as object vs ID**: `add_cell(..., material=...)` accepts either
-  a `Material` returned by `add_material(...)` or its integer ID.
+  a `Material` returned by `add_material(...)` or its integer ID. Prefer the
+  object form when building from scratch — IDs are auto-assigned, so you do
+  not need to track them. Use integer IDs when extending a loaded model whose
+  materials already have specific numbers.
 - **Mutation**: changes to cells or materials are persisted in the
   Python-side `_CellData` and the C system is rebuilt on the next query.
   Filling set via `fill_with()` survives this rebuild.

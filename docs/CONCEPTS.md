@@ -249,8 +249,8 @@ Materials are preserved through loading and export. aleathor does limited materi
 model.add_material(1, name="UO2", density=10.5)
 model.add_material(2, name="Steel")
 
-# Create a mixture
-mix_id = model.create_mixture([1, 2], [0.7, 0.3], name="fuel-steel-mix")
+# Add a mixture
+mix_id = model.add_mixture([1, 2], [0.7, 0.3], name="fuel-steel-mix")
 ```
 
 ## Model Lifecycle

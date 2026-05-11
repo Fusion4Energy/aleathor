@@ -1147,31 +1147,43 @@ class Model:
     # Material Management
     # =========================================================================
 
-    def add_material(self, material_id: int, name: Optional[str] = None,
+    def add_material(self, material_id: Optional[int] = None,
+                     name: Optional[str] = None,
                      density: Optional[float] = None) -> Material:
         """Add a material to the model.
 
         Args:
-            material_id: Material number (positive integer).
+            material_id: Material number (positive integer). If ``None``, the
+                next free ID is assigned by the backend — the same pattern as
+                surfaces. Pass the explicit ID only when you need to match an
+                existing numbering (e.g. an MCNP input you intend to merge).
             name: Optional material name.
             density: Optional standard density (g/cm3 if positive).
 
         Returns:
-            Material object for adding nuclides/elements.
+            Material object for adding nuclides/elements. The assigned ID is
+            available as ``mat.id``; pass the object itself to ``add_cell``.
 
         Example:
-            mat = model.add_material(1, name="Steel")
-            mat.add_element(26, 0.70)   # Fe
-            mat.add_element(24, 0.18)   # Cr
-            mat.add_element(28, 0.12)   # Ni
-            mat.density = 7.8
+            steel = model.add_material(name="Steel", density=7.8)
+            steel.add_element(26, 0.70)   # Fe
+            steel.add_element(24, 0.18)   # Cr
+            steel.add_element(28, 0.12)   # Ni
+            model.add_cell(region=..., material=steel, density=7.8)
         """
-        if material_id <= 0:
-            raise ValueError("Material ID must be positive")
-        if material_id in self._materials:
-            raise ValueError(f"Material {material_id} already exists")
+        if material_id is None:
+            # Auto-assign via the backend (alea_add_material accepts 0 for auto).
+            self._ensure_sys()
+            mat_index = self._sys.add_material(0)
+            material_id = self._sys.material_get_id(mat_index)
+            self._material_index_map[material_id] = mat_index
+        else:
+            if material_id <= 0:
+                raise ValueError("Material ID must be positive")
+            if material_id in self._materials:
+                raise ValueError(f"Material {material_id} already exists")
+            mat_index = self._ensure_material(material_id)
 
-        mat_index = self._ensure_material(material_id)
         mat = Material(self, mat_index, material_id, name=name)
 
         if density is not None:
@@ -1216,9 +1228,9 @@ class Model:
                 result.append(mat)
         return result
 
-    def create_mixture(self, material_ids: List[int], fractions: List[float],
-                       new_id: int = 0, name: Optional[str] = None) -> int:
-        """Create a mixture of existing materials.
+    def add_mixture(self, material_ids: List[int], fractions: List[float],
+                    new_id: int = 0, name: Optional[str] = None) -> int:
+        """Add a mixture of existing materials.
 
         Creates a new material as a weighted combination of existing materials.
         Fractions are normalized automatically. The mixture is stored in the
@@ -1234,7 +1246,7 @@ class Model:
             Assigned mixture ID
 
         Example:
-            mix_id = model.create_mixture([1, 2], [0.7, 0.3], name="fuel-clad-mix")
+            mix_id = model.add_mixture([1, 2], [0.7, 0.3], name="fuel-clad-mix")
         """
         self._ensure_sys()
         mix_id = self._sys.create_mixture(material_ids, fractions, new_id)

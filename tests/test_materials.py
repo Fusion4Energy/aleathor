@@ -49,6 +49,31 @@ class TestAddMaterial:
         mat = model.add_material(1, density=7.8)
         assert mat.density == pytest.approx(7.8)
 
+    def test_auto_assign_id(self, model):
+        a = model.add_material(name="UO2", density=10.97)
+        b = model.add_material(name="Zirc", density=6.56)
+        assert a.id > 0
+        assert b.id > 0
+        assert a.id != b.id
+
+    def test_auto_assign_mixed_with_explicit(self, model):
+        explicit = model.add_material(5, name="explicit")
+        auto = model.add_material(name="auto")
+        assert explicit.id == 5
+        assert auto.id != 5
+        # Round-trip via model.materials
+        ids = {m.id for m in model.materials}
+        assert {5, auto.id}.issubset(ids)
+
+    def test_auto_assigned_material_usable_in_cell(self, model):
+        mat = model.add_material(name="UO2", density=10.97)
+        sphere = ath.Sphere(0, 0, 0, radius=1)
+        box = ath.RPP(-2, 2, -2, 2, -2, 2)
+        model.add_cell(region=-sphere, material=mat, density=10.97)
+        model.add_cell(region=-box & +sphere, material=0, density=0)
+        cell = model[1]
+        assert cell.material == mat.id
+
 
 # ---------------------------------------------------------------------------
 # Density
@@ -210,23 +235,23 @@ class TestModelMaterialQueries:
 # ---------------------------------------------------------------------------
 
 class TestMixtures:
-    def test_create_mixture_returns_id(self, model):
+    def test_add_mixture_returns_id(self, model):
         model.add_material(1)
         model.add_material(2)
-        mix_id = model.create_mixture([1, 2], [0.7, 0.3], new_id=10)
+        mix_id = model.add_mixture([1, 2], [0.7, 0.3], new_id=10)
         assert mix_id == 10
 
     def test_mixture_auto_id(self, model):
         model.add_material(1)
         model.add_material(2)
-        mix_id = model.create_mixture([1, 2], [0.5, 0.5])
+        mix_id = model.add_mixture([1, 2], [0.5, 0.5])
         assert isinstance(mix_id, int)
         assert mix_id > 0
 
     def test_mixture_name_stored(self, model):
         model.add_material(1)
         model.add_material(2)
-        model.create_mixture([1, 2], [0.5, 0.5], new_id=10, name="mix12")
+        model.add_mixture([1, 2], [0.5, 0.5], new_id=10, name="mix12")
         assert model._mixture_names[10] == "mix12"
 
 
