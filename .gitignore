@@ -113,3 +113,6 @@ Thumbs.db
 *.inp
 !/examples/*.inp
 !/tests/data/*.inp
+
+# Generated example output
+/examples/*.png

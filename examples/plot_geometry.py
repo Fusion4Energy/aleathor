@@ -33,15 +33,18 @@ Batch file format (one plot per line):
     PLANE3 x1 y1 z1 x2 y2 z2 x3 y3 z3 u_min u_max v_min v_max WxH output [options]
 
 Options:
-    --labels=cells          Show cell ID labels
-    --labels=materials      Show material ID labels
-    --labels=all            Show all labels
-    --color=cells           Color by cell ID
-    --color=materials       Color by material ID (default)
-    --cmap=<name>           Matplotlib colormap (default: tab20)
-    --no-ticks              Hide axis tick marks (shown by default)
-    --errors                Detect and highlight geometry errors
-    --no-contours           Hide boundary contours
+    --labels=cells|materials|surfaces|all   Show labels
+    --color=cells|materials                 Color mode (materials by default)
+    --cmap=<name>                           Matplotlib colormap (default: tab20)
+    --no-ticks                              Hide axis tick marks (shown by default)
+    --errors                                Detect and highlight geometry errors
+    --no-contours                           Hide boundary contours
+    --contour-color=<color>                 Normal contour color (default: black)
+    --contour-width=<float>                 Normal contour width (default: 0.5)
+    --contour-style=<solid|dashed|...>      Normal contour linestyle (default: solid)
+    --overlap-color=<color>                 Overlap-error contour color (default: red)
+    --undefined-color=<color>               Undefined-region color (default: orange)
+    --error-contour-style=<dashed|solid>    Error contour linestyle (default: dashed)
 """
 
 import argparse
@@ -80,6 +83,14 @@ class PlotParams:
     detect_errors: bool = False
     show_contours: bool = True
     cmap: str = 'tab20'  # Colormap name
+
+    # Contour styling
+    contour_color: str = 'black'
+    contour_width: float = 0.5
+    contour_style: str = 'solid'
+    overlap_color: str = 'red'
+    undefined_color: str = 'orange'
+    error_contour_style: str = 'dashed'
 
 
 def parse_resolution(res_str: str) -> Tuple[int, int]:
@@ -223,6 +234,18 @@ def parse_batch_line(line: str) -> Optional[PlotParams]:
                 params.detect_errors = True
             elif opt == 'no-contours':
                 params.show_contours = False
+            elif opt.startswith('contour-color='):
+                params.contour_color = opt[len('contour-color='):]
+            elif opt.startswith('contour-width='):
+                params.contour_width = float(opt[len('contour-width='):])
+            elif opt.startswith('contour-style='):
+                params.contour_style = opt[len('contour-style='):]
+            elif opt.startswith('overlap-color='):
+                params.overlap_color = opt[len('overlap-color='):]
+            elif opt.startswith('undefined-color='):
+                params.undefined_color = opt[len('undefined-color='):]
+            elif opt.startswith('error-contour-style='):
+                params.error_contour_style = opt[len('error-contour-style='):]
 
     except (ValueError, IndexError):
         return None
@@ -300,8 +323,12 @@ def render_plot(model, params: PlotParams, verbose: bool = False) -> bool:
         color_by=params.color_by,
         show_contours=params.show_contours,
         show_errors=params.detect_errors,
-        contour_color='black',
-        contour_width=0.5
+        contour_color=params.contour_color,
+        contour_width=params.contour_width,
+        contour_style=params.contour_style,
+        overlap_color=params.overlap_color,
+        undefined_color=params.undefined_color,
+        error_contour_style=params.error_contour_style,
     )
 
     # Add labels if requested
@@ -338,6 +365,32 @@ def render_plot(model, params: PlotParams, verbose: bool = False) -> bool:
             ax.text(x, y, text, ha='center', va='center',
                    fontsize=8, color='white', fontweight='bold',
                    bbox=dict(boxstyle='round,pad=0.2', facecolor='black', alpha=0.6))
+
+    if params.show_surface_labels:
+        if 'nx' in grid and 'ny' in grid:
+            n_horiz, n_vert = grid['nx'], grid['ny']
+            h_min, h_max = grid['x_min'], grid['x_max']
+            v_min, v_max = grid['y_min'], grid['y_max']
+        elif 'nx' in grid and 'nz' in grid:
+            n_horiz, n_vert = grid['nx'], grid['nz']
+            h_min, h_max = grid['x_min'], grid['x_max']
+            v_min, v_max = grid['z_min'], grid['z_max']
+        elif 'ny' in grid and 'nz' in grid:
+            n_horiz, n_vert = grid['ny'], grid['nz']
+            h_min, h_max = grid['y_min'], grid['y_max']
+            v_min, v_max = grid['z_min'], grid['z_max']
+        else:
+            n_horiz, n_vert = grid['nu'], grid['nv']
+            h_min, h_max = grid['u_min'], grid['u_max']
+            v_min, v_max = grid['v_min'], grid['v_max']
+
+        for label in model.slice.surface_labels(grid, margin=20):
+            x = h_min + (label['px'] + 0.5) / n_horiz * (h_max - h_min)
+            y = v_min + (label['py'] + 0.5) / n_vert * (v_max - v_min)
+            ax.text(x, y, f"S{label['id']}", ha='center', va='center',
+                    fontsize=8, color='white', fontweight='bold',
+                    bbox=dict(boxstyle='round,pad=0.2',
+                              facecolor='darkred', alpha=0.6))
 
     # Add tick marks if requested
     if params.show_ticks:
@@ -423,12 +476,18 @@ Batch file format (one plot per line):
   PLANE3 x1 y1 z1 x2 y2 z2 x3 y3 z3 u_min u_max v_min v_max WxH output [options]
 
 Options (for command line use --option, in batch file use option without --):
-  --labels=cells|materials|all    Show labels
-  --color=cells|materials         Color mode (materials by default)
-  --cmap=<name>                   Colormap (default: tab20)
-  --no-ticks                      Hide axis ticks (shown by default)
-  --errors                        Detect geometry errors
-  --no-contours                   Hide boundary lines
+  --labels=cells|materials|surfaces|all   Show labels
+  --color=cells|materials                 Color mode (materials by default)
+  --cmap=<name>                           Colormap (default: tab20)
+  --no-ticks                              Hide axis ticks (shown by default)
+  --errors                                Detect geometry errors
+  --no-contours                           Hide boundary lines
+  --contour-color=<color>                 Normal contour color (default: black)
+  --contour-width=<float>                 Normal contour width (default: 0.5)
+  --contour-style=<solid|dashed|...>      Normal contour linestyle (default: solid)
+  --overlap-color=<color>                 Overlap-error contour color (default: red)
+  --undefined-color=<color>               Undefined-region color (default: orange)
+  --error-contour-style=<dashed|solid>    Error contour linestyle (default: dashed)
 """
     )
 
@@ -449,6 +508,20 @@ Options (for command line use --option, in batch file use option without --):
                         help="Detect and highlight geometry errors")
     parser.add_argument("--no-contours", action="store_true",
                         help="Hide boundary contours")
+    parser.add_argument("--contour-color", default="black",
+                        help="Color for normal contours (default: black)")
+    parser.add_argument("--contour-width", type=float, default=0.5,
+                        help="Width of normal contours (default: 0.5)")
+    parser.add_argument("--contour-style", default="solid",
+                        help="Linestyle for normal contours: solid, dashed, "
+                             "dashdot, dotted (default: solid)")
+    parser.add_argument("--overlap-color", default="red",
+                        help="Color for overlap-error contours (default: red)")
+    parser.add_argument("--undefined-color", default="orange",
+                        help="Color for undefined-region contours (default: orange)")
+    parser.add_argument("--error-contour-style", default="dashed",
+                        help="Linestyle for error contours: dashed or solid "
+                             "(default: dashed)")
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="Verbose output")
 
@@ -567,6 +640,12 @@ Options (for command line use --option, in batch file use option without --):
     params.show_ticks = not args.no_ticks
     params.detect_errors = args.errors
     params.show_contours = not args.no_contours
+    params.contour_color = args.contour_color
+    params.contour_width = args.contour_width
+    params.contour_style = args.contour_style
+    params.overlap_color = args.overlap_color
+    params.undefined_color = args.undefined_color
+    params.error_contour_style = args.error_contour_style
 
     # Render
     print("Rendering...")
