@@ -35,7 +35,35 @@ print(model)
 
 In Python, `density` is a positive magnitude. By default it is treated as mass density (`density_unit="g/cm3"`), which is written with MCNP's negative density syntax on export. Use `density_unit="atoms/b-cm"` for atom density.
 
-## 2. Load Existing Geometry
+## 2. Define Materials
+
+The cells above reference materials 1 and 2 by ID. For exports to include material cards, you must define them:
+
+```python
+fuel_mat = model.add_material(1, name="UO2", density=10.97)
+fuel_mat.add_nuclide(92235, 0.045, "80c")   # ZAID, fraction, library suffix
+fuel_mat.add_nuclide(92238, 0.955, "80c")
+fuel_mat.add_element(8, 2.0)                # natural oxygen
+
+water = model.add_material(2, name="Light water", density=0.997)
+water.weight_fractions = True                # switch to weight fractions
+water.add_element(1, 0.111)
+water.add_element(8, 0.889)
+```
+
+`add_material(...)` returns a `Material` you can chain calls on. The ID you pass here is the same one cells reference via `material=...`. You can also pass the `Material` object directly:
+
+```python
+model.add_cell(fuel, material=fuel_mat, density=10.97, name="fuel")
+```
+
+For homogenized regions, build a mixture from existing materials:
+
+```python
+mix_id = model.create_mixture([1, 2], [0.7, 0.3], new_id=10, name="fuel-water mix")
+```
+
+## 3. Load Existing Geometry
 
 For real work, the usual entry point is an existing geometry file:
 
@@ -65,7 +93,7 @@ model = ath.read_mcnp_string(mcnp_input)
 
 The returned `Model` is ready for queries. Query acceleration is prepared automatically when needed.
 
-## 3. Query Points
+## 4. Query Points
 
 Use `cell_at()` for the normal "what is here?" question:
 
@@ -94,7 +122,7 @@ print(cell.material)
 print(cell.bounds)
 ```
 
-## 4. Filter Cells
+## 5. Filter Cells
 
 `model.cells` is a `CellCollection`:
 
@@ -115,7 +143,7 @@ print(model.cells.universes())
 
 Prefer `model.cells` for user code; it returns `Cell` views rather than backend indices.
 
-## 5. Plot Slices
+## 6. Plot Slices
 
 Plotting is installed with aleathor and uses matplotlib/numpy.
 
@@ -171,7 +199,7 @@ model.plot(
 )
 ```
 
-## 6. Trace Rays
+## 7. Trace Rays
 
 Trace from an origin along a direction:
 
@@ -212,7 +240,7 @@ trace = model.trace(start=(-10, 0, 0), end=(10, 0, 0), cell_aware=True)
 
 ![Ray trace through the model](assets/tutorial_trace.png)
 
-## 7. Mutate Cells
+## 8. Mutate Cells
 
 Cells are C-backed views. Property setters update the C backend directly:
 
@@ -233,10 +261,11 @@ model.update_cell(1, material=3, density=7.8)
 FILL can be changed through the `Cell` view:
 
 ```python
-cell.fill = 5
+cell.fill_with(5)    # set FILL universe
+cell.unfill()        # remove FILL
 ```
 
-## 8. Universes And FILLs
+## 9. Universes And FILLs
 
 Define reusable geometry in one universe, then fill a container cell with that universe:
 
@@ -257,7 +286,7 @@ print([c.id for c in pin.cell_path_at(0, 0, 0)])
 
 `cell_at()` returns the terminal cell. `cell_path_at()` shows the parent/container cells as well.
 
-## 9. Export
+## 10. Export
 
 Use `save()` and let aleathor choose the format from the extension:
 
@@ -284,7 +313,7 @@ Always inspect and validate converted output before using it for production tran
 
 The explicit methods `export_mcnp()`, `export_openmc()`, and `export_serpent()` are also available when you do not want extension-based detection.
 
-## 10. Validation
+## 11. Validation
 
 Overlap search is sampling-based:
 
@@ -307,7 +336,7 @@ grid = model.slice.grid(
 errors = model.slice.check_overlaps(grid)
 ```
 
-## 11. Mesh Sampling And Export
+## 12. Mesh Sampling And Export
 
 Sample a structured mesh without writing a file:
 
@@ -344,7 +373,7 @@ model.mesh.export(
 )
 ```
 
-## 12. Advanced Operations
+## 13. Advanced Operations
 
 These are useful once you are working on larger or imported models:
 
@@ -356,7 +385,7 @@ model.repair.tighten_bboxes(tolerance=1.0)
 
 `simplify()` rewrites CSG trees; `expand_macrobodies()` turns MCNP macrobodies into primitive surfaces where supported; `tighten_bboxes()` improves cell bounding boxes used by spatial queries.
 
-## 13. Logging
+## 14. Logging
 
 ```python
 ath.enable_logging()
@@ -369,3 +398,14 @@ ath.disable_logging()
 - Read [Concepts](CONCEPTS.md) for surfaces, sense, regions, cells, and universes.
 - Read [API Reference](API.md) for the complete public API.
 - Read [Current Status](STATUS.md) for alpha-stage caveats.
+
+For runnable, end-to-end examples, see `examples/` in the repository:
+
+- `examples/01_getting_started.ipynb` — build a PWR pin cell with materials, plot, and export.
+- `examples/02_loading_and_querying.ipynb` — load an MCNP input and inspect cells.
+- `examples/03_cell_mutation.ipynb` — mutation, FILLs, and a density parameter study via ray tracing.
+- `examples/04_visualization.ipynb` — slices, multi-view, arbitrary planes, and ray-path bar charts (`trace.plot()`).
+- `examples/05_advanced.ipynb` — surface gallery, volume estimation, mixtures, sub-region extraction, void generation, validation, and backend configuration.
+- `examples/06_nuclear_data.ipynb` — `aleathor.nucdata`: pointwise XS, multigroup collapse, Doppler broadening, MC sampling.
+- `examples/cheatsheet.py` — the entire public API in one file as a quick reference.
+- `examples/README.md` — index of the above plus an OpenMC ↔ aleathor mapping table.

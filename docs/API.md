@@ -382,6 +382,12 @@ model.plot(
     colorbar_orientation: str = "horizontal",
     show_legend: bool = False,
     show_contours: bool = True,
+    contour_color: str = 'black',
+    contour_width: float = 0.5,
+    contour_style: str = 'solid',     # solid, dashed, dashdot, dotted, or tuple
+    overlap_color: str = 'red',
+    undefined_color: str = 'orange',
+    error_contour_style: str = 'dashed',
     detect_errors: bool = False,
     universe_depth: int = -1,
     title: str = None,                 # None uses automatic slice title
@@ -474,9 +480,11 @@ plot_slice_filled(
     show_contours: bool = True,
     contour_color: str = 'black',
     contour_width: float = 0.5,
+    contour_style: str = 'solid',
     show_errors: bool = True,
     overlap_color: str = 'red',
     undefined_color: str = 'orange',
+    error_contour_style: str = 'dashed',
     title: str = None,
     overlay=None,                    # 2D array for tally data
     overlay_cmap: str = 'jet',
@@ -502,6 +510,7 @@ plot_ray_path(
     show_surfaces: bool = True,
     show_legend: bool = True,
     t_max: float = None,
+    figsize: tuple = None,            # (width, height) in inches; only used if ax is None
     title: str = "Ray path through geometry",
 ) -> Axes
 ```
