@@ -577,12 +577,16 @@ class TraceSegment:
         t_exit: Exit distance along ray
         material: Material ID (0 for void)
         density: Material density
+        enter_surface_id: Boundary crossed at t_enter (-1 none, 0 synthetic, >0 physical)
+        exit_surface_id: Boundary crossed at t_exit (-1 none, 0 synthetic, >0 physical)
     """
     cell: Optional[Cell]
     t_enter: float
     t_exit: float
     material: int
     density: float
+    enter_surface_id: int = -1
+    exit_surface_id: int = -1
 
     @property
     def length(self) -> float:
@@ -645,7 +649,9 @@ class TraceResult:
                 t_enter=seg['t_enter'],
                 t_exit=seg['t_exit'],
                 material=seg['material_id'],
-                density=seg['density']
+                density=seg['density'],
+                enter_surface_id=seg.get('enter_surface_id', -1),
+                exit_surface_id=seg.get('exit_surface_id', -1),
             ))
 
         return self._segments
@@ -686,8 +692,10 @@ class TraceResult:
         return {seg.material for seg in self._build_segments()}
 
     def plot(self, ax=None, color_by: Optional[str] = None,
-             label_by: str = 'cell', show_legend: bool = True,
+             label_by: str = 'cell', show_labels: bool = True,
+             show_surfaces: bool = True, show_legend: bool = True,
              t_max: float = None,
+             figsize: Optional[Tuple[float, float]] = None,
              title: Optional[str] = 'Ray path through geometry'):
         """Plot ray path as 1D bar chart.
 
@@ -696,8 +704,12 @@ class TraceResult:
             color_by: Color segments by ``'material'``, ``'cell'``, or
                 ``'density'``.
             label_by: Label bars by ``'cell'`` or ``'material'``.
+            show_labels: Show cell/material labels inside ray segments.
+            show_surfaces: Show boundary markers for enter/exit surface IDs.
             show_legend: Show legend mapping colors to materials
             t_max: Maximum t value to show
+            figsize: Figure size (width, height) in inches. Only used when
+                ``ax`` is None. Defaults to ``(10, 2)``.
             title: Plot title. Use ``None`` for no title.
 
         Returns:
@@ -705,8 +717,9 @@ class TraceResult:
         """
         from .plotting import plot_ray_path
         return plot_ray_path(self, ax=ax, color_by=color_by,
-                             label_by=label_by, show_legend=show_legend,
-                             t_max=t_max, title=title)
+                             label_by=label_by, show_labels=show_labels,
+                             show_surfaces=show_surfaces, show_legend=show_legend,
+                             t_max=t_max, figsize=figsize, title=title)
 
     def __repr__(self) -> str:
         return f"TraceResult({len(self)} segments)"

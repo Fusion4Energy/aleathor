@@ -498,6 +498,8 @@ plot_ray_path(
     ax=None,
     color_by: str = "material",
     label_by: str = "cell",
+    show_labels: bool = True,
+    show_surfaces: bool = True,
     show_legend: bool = True,
     t_max: float = None,
     title: str = "Ray path through geometry",
@@ -509,6 +511,10 @@ Accepts a `TraceResult` from `model.trace()`, or a list of raw segment dicts
 (with keys `t_enter`, `t_exit`, `cell_id`, `material_id`).
 Use `color_by="material"`, `color_by="cell"`, or `color_by="density"` for bar colors.
 Use `label_by="cell"` or `label_by="material"` for bar text labels.
+Use `show_labels=False` to hide text inside the bars.
+Use `show_surfaces=True` to draw compact boundary markers for `enter_surface_id`
+and `exit_surface_id`; physical surfaces are labeled as `S<id>`, and synthetic
+lattice boundaries are labeled as `synthetic`.
 Use `title=None` to suppress the title.
 
 Also available as `trace.plot()`.
@@ -971,6 +977,8 @@ result.plot(
     ax=None,
     color_by="material",
     label_by="cell",
+    show_labels=True,
+    show_surfaces=True,
     show_legend=True,
     t_max=None,
     title="Ray path through geometry",
@@ -993,6 +1001,8 @@ seg.t_enter: float             # Entry distance along ray
 seg.t_exit: float              # Exit distance along ray
 seg.material: int              # Material ID (0 for void)
 seg.density: float             # Material density
+seg.enter_surface_id: int      # Boundary at t_enter (-1 none, 0 synthetic, >0 physical)
+seg.exit_surface_id: int       # Boundary at t_exit (-1 none, 0 synthetic, >0 physical)
 seg.length: float              # t_exit - t_enter
 seg.is_void: bool              # True if cell is None
 ```

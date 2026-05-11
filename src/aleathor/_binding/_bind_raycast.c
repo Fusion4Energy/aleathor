@@ -51,12 +51,16 @@ static PyObject* AleaTHORSystem_raycast(AleaTHORSystemObject* self, PyObject* ar
     PyObject* segments = PyList_New(count);
     for (size_t i = 0; i < count; i++) {
         double t_enter, t_exit, density;
-        int cell_id, material_id;
-        alea_raycast_segment_get(result, i, &t_enter, &t_exit, &cell_id, &material_id, &density);
-        PyObject* item = Py_BuildValue("{s:d,s:d,s:i,s:i,s:d}",
+        int cell_id, material_id, enter_surface_id, exit_surface_id;
+        alea_raycast_segment_get(
+            result, i, &t_enter, &t_exit, &cell_id, &material_id, &density,
+            &enter_surface_id, &exit_surface_id);
+        PyObject* item = Py_BuildValue("{s:d,s:d,s:i,s:i,s:d,s:i,s:i}",
             "t_enter", t_enter, "t_exit", t_exit,
             "cell_id", cell_id, "material_id", material_id,
-            "density", density);
+            "density", density,
+            "enter_surface_id", enter_surface_id,
+            "exit_surface_id", exit_surface_id);
         PyList_SET_ITEM(segments, i, item);
     }
     alea_raycast_result_free(result);
@@ -299,12 +303,16 @@ static PyObject* AleaTHORSystem_raycast_cell_aware(AleaTHORSystemObject* self, P
     PyObject* segments = PyList_New(count);
     for (size_t i = 0; i < count; i++) {
         double t_enter, t_exit, density;
-        int cell_id, material_id;
-        alea_raycast_segment_get(result, i, &t_enter, &t_exit, &cell_id, &material_id, &density);
-        PyObject* item = Py_BuildValue("{s:d,s:d,s:i,s:i,s:d}",
+        int cell_id, material_id, enter_surface_id, exit_surface_id;
+        alea_raycast_segment_get(
+            result, i, &t_enter, &t_exit, &cell_id, &material_id, &density,
+            &enter_surface_id, &exit_surface_id);
+        PyObject* item = Py_BuildValue("{s:d,s:d,s:i,s:i,s:d,s:i,s:i}",
             "t_enter", t_enter, "t_exit", t_exit,
             "cell_id", cell_id, "material_id", material_id,
-            "density", density);
+            "density", density,
+            "enter_surface_id", enter_surface_id,
+            "exit_surface_id", exit_surface_id);
         PyList_SET_ITEM(segments, i, item);
     }
     alea_raycast_result_free(result);

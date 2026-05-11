@@ -227,8 +227,11 @@ def plot_ray_path(trace,
                   ax: Optional['Axes'] = None,
                   color_by: Optional[str] = None,
                   label_by: str = 'cell',
+                  show_labels: bool = True,
+                  show_surfaces: bool = True,
                   show_legend: bool = True,
                   t_max: float = None,
+                  figsize: Optional[Tuple[float, float]] = None,
                   title: Optional[str] = 'Ray path through geometry') -> 'Axes':
     """Plot ray path through geometry as 1D bar chart.
 
@@ -239,8 +242,12 @@ def plot_ray_path(trace,
         color_by: Field used for segment coloring: ``'material'``,
             ``'cell'``, or ``'density'``.
         label_by: Label bars by ``'cell'`` or ``'material'``.
+        show_labels: Show cell/material labels inside ray segments.
+        show_surfaces: Show boundary markers for enter/exit surface IDs.
         show_legend: Show a legend mapping colors to materials
         t_max: Maximum t value to show (clips infinite segments)
+        figsize: Figure size (width, height) in inches. Only used when ``ax``
+            is None. Defaults to ``(10, 2)``.
         title: Plot title. Use ``None`` for no title.
 
     Returns:
@@ -249,11 +256,17 @@ def plot_ray_path(trace,
     if not HAS_MATPLOTLIB:
         raise ImportError("matplotlib is required for plotting")
 
-    if ax is None:
-        fig, ax = plt.subplots(figsize=(10, 2))
+    own_ax = ax is None
+    if own_ax:
+        fig, ax = plt.subplots(figsize=figsize if figsize is not None else (10, 2))
+
+    fig_h = ax.get_figure().get_size_inches()[1]
+    bar_fontsize = float(np.clip(fig_h * 4.0, 6.0, 11.0))
+    aux_fontsize = float(np.clip(fig_h * 3.5, 6.0, 10.0))
 
     color_by = _normalize_trace_color_by(color_by)
-    label_by = _normalize_trace_label_by(label_by)
+    if show_labels:
+        label_by = _normalize_trace_label_by(label_by)
 
     # Accept TraceResult or raw dicts
     from .collections import TraceResult
@@ -279,17 +292,21 @@ def plot_ray_path(trace,
 
     # Track which legend entries we've added (material_id → label)
     legend_entries = {}
+    surface_markers = {}
 
     for i, seg in enumerate(segments):
         t_enter = seg['t_enter']
-        t_exit = seg['t_exit']
+        original_t_exit = seg['t_exit']
+        t_exit = original_t_exit
         cell_id = seg['cell_id']
         mat_id = seg['material_id']
         color_value = _trace_color_value(seg, color_by)
 
         # Clip infinite segments
+        clipped_by_tmax = False
         if t_max is not None and t_exit > t_max:
             t_exit = t_max
+            clipped_by_tmax = True
         if t_exit > 1e30:
             continue  # Skip infinite void at end (no t_max provided)
         if t_max is not None and t_enter >= t_max:
@@ -313,26 +330,114 @@ def plot_ray_path(trace,
         ax.barh(0, width, left=t_enter, height=0.8, color=color,
                 edgecolor='black', linewidth=0.5, label=bar_label)
 
+        if show_surfaces:
+            _collect_trace_surface_marker(surface_markers, t_enter, seg.get('enter_surface_id'))
+            if not clipped_by_tmax:
+                _collect_trace_surface_marker(surface_markers, t_exit, seg.get('exit_surface_id'))
+
         # Add text label inside bar
-        if width > 0.1:
+        if show_labels and width > 0.1:
             text = _ray_bar_text(
                 cell_id, mat_id, label_by,
                 trace_segments[i] if trace_segments else None,
             )
             if text:
                 ax.text(t_enter + width/2, 0, text,
-                        ha='center', va='center', fontsize=8)
+                        ha='center', va='center', fontsize=bar_fontsize)
 
-    ax.set_ylim(-0.5, 0.5)
+    ax.set_ylim(-0.5, 0.9 if show_surfaces and surface_markers else 0.5)
     ax.set_yticks([])
     ax.set_xlabel('Distance along ray')
     if title is not None:
         ax.set_title(title)
 
+    if own_ax:
+        for side in ('top', 'left', 'right'):
+            ax.spines[side].set_visible(False)
+
+    fig_w = ax.get_figure().get_size_inches()[0]
+    from matplotlib.ticker import MaxNLocator, AutoMinorLocator
+    ax.xaxis.set_major_locator(MaxNLocator(nbins=max(6, int(fig_w * 1.2)),
+                                           steps=[1, 2, 2.5, 5, 10]))
+    ax.xaxis.set_minor_locator(AutoMinorLocator())
+    ax.tick_params(axis='x', which='major', labelsize=aux_fontsize)
+
+    if show_surfaces:
+        _draw_trace_surface_markers(ax, surface_markers, fontsize=aux_fontsize)
+
     if show_legend and legend_entries:
-        ax.legend(loc='upper right', fontsize=7, ncol=min(len(legend_entries), 5))
+        handles, labels = ax.get_legend_handles_labels()
+        legend_fontsize = float(np.clip(fig_w * 0.7, 7.0, 12.0))
+        max_label_chars = max((len(lbl) for lbl in labels), default=1)
+        approx_entry_in = max(0.6, 0.09 * legend_fontsize * (max_label_chars + 4) / 6.0)
+        ncol = int(np.clip(fig_w / approx_entry_in, 1, len(labels)))
+        handles, labels = _legend_items_for_row_major_display(handles, labels, ncol)
+        ax.legend(
+            handles=handles,
+            labels=labels,
+            loc='upper center',
+            bbox_to_anchor=(0.5, -0.32),
+            borderaxespad=0.0,
+            fontsize=legend_fontsize,
+            ncol=ncol,
+            frameon=True,
+        )
 
     return ax
+
+
+def _collect_trace_surface_marker(markers: Dict[float, set], t: float,
+                                  surface_id: Optional[int]) -> None:
+    """Collect a visible boundary marker for a trace surface crossing."""
+    if surface_id is None or surface_id < 0:
+        return
+    key = round(float(t), 12)
+    markers.setdefault(key, set()).add(int(surface_id))
+
+
+def _draw_trace_surface_markers(ax, markers: Dict[float, set],
+                                fontsize: float = 7.0) -> None:
+    """Draw compact surface ID markers above a trace bar."""
+    for t, surface_ids in sorted(markers.items()):
+        labels = [_trace_surface_label(sid) for sid in sorted(surface_ids)]
+        label = "/".join(labels)
+        ax.axvline(t, ymin=0.08, ymax=0.66, color='black',
+                   linewidth=0.6, alpha=0.35)
+        ax.annotate(
+            label,
+            xy=(t, 0.46),
+            xytext=(0, 3),
+            textcoords='offset points',
+            ha='center',
+            va='bottom',
+            rotation=90,
+            fontsize=fontsize,
+            color='#333333',
+            clip_on=False,
+        )
+
+
+def _trace_surface_label(surface_id: int) -> str:
+    if surface_id == 0:
+        return 'synthetic'
+    return f'S{surface_id}'
+
+
+def _legend_items_for_row_major_display(handles, labels, ncol: int):
+    """Reorder legend inputs so matplotlib displays them left-to-right by row."""
+    if ncol <= 1 or len(labels) <= ncol:
+        return handles, labels
+
+    n = len(labels)
+    nrows = (n + ncol - 1) // ncol
+    order = []
+    for col in range(ncol):
+        for row in range(nrows):
+            index = row * ncol + col
+            if index < n:
+                order.append(index)
+
+    return [handles[i] for i in order], [labels[i] for i in order]
 
 
 def _normalize_trace_color_by(color_by: Optional[str]) -> str:
@@ -549,6 +654,7 @@ def plot_slice_filled(grid_result: Dict[str, Any],
                       show_contours: bool = True,
                       contour_color: str = 'black',
                       contour_width: float = 0.5,
+                      contour_style: str = 'solid',
                       show_errors: bool = True,
                       overlap_color: str = 'red',
                       undefined_color: str = 'orange',
@@ -586,6 +692,9 @@ def plot_slice_filled(grid_result: Dict[str, Any],
         show_contours: If True, draw boundary contours between cells
         contour_color: Color for normal contour lines
         contour_width: Width of contour lines
+        contour_style: Line style for normal contours: ``'solid'``,
+            ``'dashed'``, ``'dashdot'``, ``'dotted'``, or any valid matplotlib
+            linestyle string/tuple.
         show_errors: If True and grid_result has 'errors', highlight geometry errors
         overlap_color: Color for overlap boundary lines (error code 1)
         undefined_color: Color for undefined boundary lines (error code 2)
@@ -765,7 +874,7 @@ def plot_slice_filled(grid_result: Dict[str, Any],
     if show_contours:
         _draw_grid_contours(ax, contour_ids, errors, n_horiz, n_vert,
                            h_min, h_max, v_min, v_max,
-                           contour_color, contour_width,
+                           contour_color, contour_width, contour_style,
                            show_errors, overlap_color, undefined_color,
                            error_contour_style)
 
@@ -787,6 +896,7 @@ def _draw_grid_contours(ax, ids: np.ndarray, errors: Optional[np.ndarray],
                         n_horiz: int, n_vert: int,
                         h_min: float, h_max: float, v_min: float, v_max: float,
                         contour_color: str, contour_width: float,
+                        contour_style: str,
                         show_errors: bool, overlap_color: str, undefined_color: str,
                         error_contour_style: str) -> None:
     """Draw contours by detecting boundaries in grid (like plotter.c draw_contours_ex).
@@ -862,7 +972,8 @@ def _draw_grid_contours(ax, ids: np.ndarray, errors: Optional[np.ndarray],
     # Normal boundaries
     all_normal = normal_h_segs + normal_v_segs
     if all_normal:
-        lc = LineCollection(all_normal, colors=contour_color, linewidths=contour_width)
+        lc = LineCollection(all_normal, colors=contour_color, linewidths=contour_width,
+                           linestyles=contour_style)
         ax.add_collection(lc)
 
     # Error boundaries
@@ -1231,6 +1342,12 @@ def plot(model: 'Model',
          colorbar_orientation: str = 'horizontal',
          show_legend: bool = False,
          show_contours: bool = True,
+         contour_color: str = 'black',
+         contour_width: float = 0.5,
+         contour_style: str = 'solid',
+         overlap_color: str = 'red',
+         undefined_color: str = 'orange',
+         error_contour_style: str = 'dashed',
          detect_errors: bool = False,
          universe_depth: int = -1,
          title: Optional[str] = None,
@@ -1279,6 +1396,16 @@ def plot(model: 'Model',
         colorbar_orientation: ``'horizontal'`` or ``'vertical'``.
         show_legend: Show an outside legend for categorical fields.
         show_contours: If True, draw boundary contours between cells
+        contour_color: Color for normal contour lines (default ``'black'``).
+        contour_width: Width of contour lines (default ``0.5``).
+        contour_style: Line style for normal contours (``'solid'``,
+            ``'dashed'``, ``'dashdot'``, ``'dotted'``, or any matplotlib
+            linestyle).
+        overlap_color: Color for overlap-error contours (default ``'red'``).
+        undefined_color: Color for undefined-region contours (default
+            ``'orange'``).
+        error_contour_style: Line style for error contours: ``'dashed'`` or
+            ``'solid'``.
         detect_errors: If True, detect geometry errors (overlaps, undefined)
         universe_depth: Universe hierarchy depth. ``-1`` selects the
             innermost/deepest cell at each pixel; ``0`` selects the root cell;
@@ -1386,6 +1513,12 @@ def plot(model: 'Model',
         show_legend=show_legend,
         show_fill=show_fill,
         show_contours=show_contours,
+        contour_color=contour_color,
+        contour_width=contour_width,
+        contour_style=contour_style,
+        overlap_color=overlap_color,
+        undefined_color=undefined_color,
+        error_contour_style=error_contour_style,
         show_errors=detect_errors,
         title=auto_title if title is None else title,
         xlabel=xlabel,

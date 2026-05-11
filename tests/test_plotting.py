@@ -283,8 +283,27 @@ class TestPlotRayPath:
         trace = simple_model.trace(origin=(-10, 0, 0), direction=(1, 0, 0))
         ax = plot_ray_path(trace, t_max=20)
 
-        assert ax.get_legend() is not None
+        legend = ax.get_legend()
+        assert legend is not None
+        assert legend.get_bbox_to_anchor()._bbox.y0 < -0.25
         plt.close('all')
+
+    def test_trace_legend_inputs_are_reordered_for_row_major_display(self):
+        """Multi-column trace legends should read left-to-right by row."""
+        from aleathor.plotting import _legend_items_for_row_major_display
+
+        handles = list(range(7))
+        labels = [f"item {i}" for i in range(7)]
+
+        reordered_handles, reordered_labels = _legend_items_for_row_major_display(
+            handles, labels, ncol=4
+        )
+
+        assert reordered_handles == [0, 4, 1, 5, 2, 6, 3]
+        assert reordered_labels == [
+            "item 0", "item 4", "item 1", "item 5",
+            "item 2", "item 6", "item 3",
+        ]
 
     def test_legend_hidden(self, simple_model):
         """show_legend=False should hide legend."""
@@ -327,6 +346,55 @@ class TestPlotRayPath:
         ax = plot_ray_path(trace, t_max=20, label_by='material')
 
         assert ax is not None
+        plt.close('all')
+
+    def test_labels_can_be_hidden(self, simple_model):
+        """show_labels=False should suppress in-bar labels."""
+        import matplotlib.pyplot as plt
+        from aleathor import plot_ray_path
+
+        trace = simple_model.trace(origin=(-10, 0, 0), direction=(1, 0, 0))
+        ax = plot_ray_path(trace, t_max=20, show_labels=False, show_surfaces=False)
+
+        assert len(ax.texts) == 0
+        plt.close('all')
+
+    def test_surface_markers_shown(self):
+        """show_surfaces=True should annotate trace boundary surface IDs."""
+        import matplotlib.pyplot as plt
+        import aleathor as at
+        from aleathor import plot_ray_path
+
+        model = at.Model("Surface label test")
+        inner = at.Sphere(0, 0, 0, 5, surface_id=11)
+        outer = at.Sphere(0, 0, 0, 10, surface_id=22)
+        model.add_cell(region=-inner, material=1, density=1.0, name="inner")
+        model.add_cell(region=+inner & -outer, material=2, density=2.0, name="outer")
+
+        trace = model.trace(origin=(-15, 0, 0), direction=(1, 0, 0), max_distance=30)
+        ax = plot_ray_path(trace, show_labels=False, show_surfaces=True)
+
+        texts = {text.get_text() for text in ax.texts}
+        assert "S11" in texts
+        assert "S22" in texts
+        assert len(ax.lines) >= 2
+        plt.close('all')
+
+    def test_surface_markers_can_be_hidden(self):
+        """show_surfaces=False should suppress surface annotations."""
+        import matplotlib.pyplot as plt
+        import aleathor as at
+        from aleathor import plot_ray_path
+
+        model = at.Model("Surface label test")
+        sphere = at.Sphere(0, 0, 0, 5, surface_id=11)
+        model.add_cell(region=-sphere, material=1, density=1.0, name="inner")
+
+        trace = model.trace(origin=(-10, 0, 0), direction=(1, 0, 0), max_distance=20)
+        ax = plot_ray_path(trace, show_labels=False, show_surfaces=False)
+
+        assert not any(text.get_text().startswith("S") for text in ax.texts)
+        assert len(ax.lines) == 0
         plt.close('all')
 
     def test_color_by_cell(self, simple_model):
