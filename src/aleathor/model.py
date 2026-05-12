@@ -1607,7 +1607,8 @@ class Model:
             dx, dy, dz = ex - ox, ey - oy, ez - oz
             dist = math.sqrt(dx*dx + dy*dy + dz*dz)
             if dist < 1e-10:
-                return TraceResult(self, [])
+                return TraceResult(self, [], origin=(ox, oy, oz),
+                                   direction=(0.0, 0.0, 0.0))
             # Normalize direction
             dx, dy, dz = dx/dist, dy/dist, dz/dist
             max_distance = dist
@@ -1617,7 +1618,8 @@ class Model:
             # Normalize direction
             norm = math.sqrt(dx*dx + dy*dy + dz*dz)
             if norm < 1e-10:
-                return TraceResult(self, [])
+                return TraceResult(self, [], origin=(ox, oy, oz),
+                                   direction=(0.0, 0.0, 0.0))
             dx, dy, dz = dx/norm, dy/norm, dz/norm
         else:
             raise ValueError("Must provide either (origin, direction) or (start, end)")
@@ -1629,7 +1631,8 @@ class Model:
             segments = self._sys.raycast_cell_aware(ox, oy, oz, dx, dy, dz, t_max=max_distance)
         else:
             segments = self._sys.raycast(ox, oy, oz, dx, dy, dz, max_distance)
-        return TraceResult(self, segments)
+        return TraceResult(self, segments,
+                           origin=(ox, oy, oz), direction=(dx, dy, dz))
 
     # =========================================================================
     # Design Document API - Export

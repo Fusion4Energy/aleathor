@@ -511,6 +511,7 @@ plot_ray_path(
     show_legend: bool = True,
     t_max: float = None,
     figsize: tuple = None,            # (width, height) in inches; only used if ax is None
+    universe_depth: int = -1,         # -1 = deepest cell (default); 0 = root; >0 clamped to lineage
     title: str = "Ray path through geometry",
 ) -> Axes
 ```

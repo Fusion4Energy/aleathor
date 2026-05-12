@@ -687,10 +687,27 @@ class TraceResult:
         fuel_length = trace.path_length(material=92)
     """
 
-    def __init__(self, model: 'Model', segments: List[Dict[str, Any]]):
+    def __init__(self, model: 'Model', segments: List[Dict[str, Any]],
+                 origin: Optional[Tuple[float, float, float]] = None,
+                 direction: Optional[Tuple[float, float, float]] = None):
         self._model = model
         self._raw_segments = segments
         self._segments: Optional[List[TraceSegment]] = None
+        # Ray geometry — needed for depth-aware plotting (universe_depth lookup
+        # of the cell at each segment's midpoint). May be None if the trace
+        # was constructed without them.
+        self._origin = origin
+        self._direction = direction
+
+    @property
+    def origin(self) -> Optional[Tuple[float, float, float]]:
+        """Ray origin in world coordinates, if known."""
+        return self._origin
+
+    @property
+    def direction(self) -> Optional[Tuple[float, float, float]]:
+        """Unit ray direction in world coordinates, if known."""
+        return self._direction
 
     def _build_segments(self) -> List[TraceSegment]:
         """Convert raw segments to TraceSegment objects.
@@ -762,6 +779,7 @@ class TraceResult:
              show_surfaces: bool = True, show_legend: bool = True,
              t_max: float = None,
              figsize: Optional[Tuple[float, float]] = None,
+             universe_depth: int = -1,
              title: Optional[str] = 'Ray path through geometry'):
         """Plot ray path as 1D bar chart.
 
@@ -776,6 +794,12 @@ class TraceResult:
             t_max: Maximum t value to show
             figsize: Figure size (width, height) in inches. Only used when
                 ``ax`` is None. Defaults to ``(10, 2)``.
+            universe_depth: Universe hierarchy depth used to choose the cell
+                shown for each segment. ``-1`` (default) keeps the deepest
+                cell from the trace; ``0`` selects the root cell; positive
+                values select that depth, clamped to the available lineage.
+                Adjacent segments resolving to the same cell at this depth
+                are merged into a single bar.
             title: Plot title. Use ``None`` for no title.
 
         Returns:
@@ -785,7 +809,8 @@ class TraceResult:
         return plot_ray_path(self, ax=ax, color_by=color_by,
                              label_by=label_by, show_labels=show_labels,
                              show_surfaces=show_surfaces, show_legend=show_legend,
-                             t_max=t_max, figsize=figsize, title=title)
+                             t_max=t_max, figsize=figsize,
+                             universe_depth=universe_depth, title=title)
 
     def __repr__(self) -> str:
         return f"TraceResult({len(self)} segments)"

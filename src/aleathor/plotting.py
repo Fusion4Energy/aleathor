@@ -223,6 +223,65 @@ def _add_categorical_legend(ax, category_values, colors, title: str) -> None:
     )
 
 
+def _retarget_segments_to_depth(model, segments, origin, direction, depth):
+    """Re-map trace segments to cells at the requested universe depth.
+
+    For each segment, look up the cell lineage at the segment midpoint and
+    pick the cell at ``depth`` (or the deepest available if ``depth`` exceeds
+    the lineage). Adjacent segments that resolve to the same cell are merged
+    into a single segment, so a parent-level view of a ray crossing many
+    sub-cells renders as one bar per parent.
+    """
+    ox, oy, oz = origin
+    dx, dy, dz = direction
+
+    def _resolve(t_mid):
+        x = ox + t_mid * dx
+        y = oy + t_mid * dy
+        z = oz + t_mid * dz
+        try:
+            path = model.cell_path_at(x, y, z)
+        except Exception:
+            return None
+        if not path:
+            return None
+        if depth < 0:
+            return path[-1]
+        return path[min(depth, len(path) - 1)]
+
+    out: list = []
+    for seg in segments:
+        t_enter = seg['t_enter']
+        t_exit = seg['t_exit']
+        cell_id_raw = seg['cell_id']
+
+        if cell_id_raw < 0:
+            # Void — keep as-is, never merge with non-void.
+            new_seg = dict(seg)
+        else:
+            t_mid = 0.5 * (t_enter + (t_exit if t_exit < 1e30 else t_enter + 1.0))
+            cell = _resolve(t_mid)
+            if cell is None:
+                new_seg = dict(seg)
+            else:
+                new_seg = dict(seg)
+                new_seg['cell_id'] = cell.id
+                new_seg['material_id'] = cell.material
+                new_seg['density'] = cell.density if cell.density is not None else 0.0
+
+        # Merge with previous if it has the same display cell_id.
+        if out and out[-1]['cell_id'] == new_seg['cell_id'] \
+                and out[-1]['cell_id'] >= 0 \
+                and abs(out[-1]['t_exit'] - new_seg['t_enter']) < 1e-9:
+            prev = out[-1]
+            prev['t_exit'] = new_seg['t_exit']
+            prev['exit_surface_id'] = new_seg.get('exit_surface_id', -1)
+        else:
+            out.append(new_seg)
+
+    return out
+
+
 def plot_ray_path(trace,
                   ax: Optional['Axes'] = None,
                   color_by: Optional[str] = None,
@@ -232,6 +291,7 @@ def plot_ray_path(trace,
                   show_legend: bool = True,
                   t_max: float = None,
                   figsize: Optional[Tuple[float, float]] = None,
+                  universe_depth: int = -1,
                   title: Optional[str] = 'Ray path through geometry') -> 'Axes':
     """Plot ray path through geometry as 1D bar chart.
 
@@ -248,6 +308,15 @@ def plot_ray_path(trace,
         t_max: Maximum t value to show (clips infinite segments)
         figsize: Figure size (width, height) in inches. Only used when ``ax``
             is None. Defaults to ``(10, 2)``.
+        universe_depth: Universe hierarchy depth used to choose the cell
+            shown for each segment. ``-1`` (default) keeps the original
+            deepest-cell view returned by the trace; ``0`` selects the root
+            cell; positive values select that depth, falling back to the
+            deepest available cell when the requested depth is beyond the
+            lineage. Adjacent segments that resolve to the same cell at this
+            depth are merged into a single bar (so a parent-level view of a
+            ray crossing many lattice elements shows one bar per parent cell).
+            Requires a ``TraceResult`` whose ray geometry is known.
         title: Plot title. Use ``None`` for no title.
 
     Returns:
@@ -276,6 +345,24 @@ def plot_ray_path(trace,
     else:
         segments = trace
 
+    # Apply universe_depth re-mapping if requested (only meaningful when we
+    # know the ray geometry, i.e. for TraceResult inputs).
+    if universe_depth != -1:
+        if not is_trace_result:
+            raise ValueError(
+                "universe_depth requires a TraceResult; raw segment dicts "
+                "lack the ray geometry needed to resolve the cell lineage"
+            )
+        if trace._origin is None or trace._direction is None:
+            raise ValueError(
+                "universe_depth needs the ray origin/direction; this "
+                "TraceResult was constructed without them"
+            )
+        segments = _retarget_segments_to_depth(
+            trace._model, segments, trace._origin, trace._direction,
+            universe_depth,
+        )
+
     # Color map for selected segment field.
     color_values = sorted({
         _trace_color_value(s, color_by)
@@ -288,7 +375,26 @@ def plot_ray_path(trace,
     # Build TraceSegment list once for name lookups
     trace_segments = None
     if is_trace_result:
-        trace_segments = trace._build_segments()
+        if universe_depth != -1:
+            # Segments were remapped — rebuild TraceSegments from the new list
+            # so cell names line up with the displayed bars.
+            from .collections import TraceSegment
+            model = trace._model
+            trace_segments = []
+            for s in segments:
+                cid = s['cell_id']
+                cell = model.cells.get(cid) if cid >= 0 else None
+                trace_segments.append(TraceSegment(
+                    cell=cell,
+                    t_enter=s['t_enter'],
+                    t_exit=s['t_exit'],
+                    material=s['material_id'],
+                    density=s.get('density', 0.0),
+                    enter_surface_id=s.get('enter_surface_id', -1),
+                    exit_surface_id=s.get('exit_surface_id', -1),
+                ))
+        else:
+            trace_segments = trace._build_segments()
 
     # Track which legend entries we've added (material_id → label)
     legend_entries = {}

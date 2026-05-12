@@ -727,3 +727,71 @@ class TestModelPlotViews:
 
         assert filepath.exists()
         plt.close('all')
+
+
+class TestTracePlotUniverseDepth:
+    """Tests for plot_ray_path's universe_depth argument."""
+
+    def _build_layered_model(self):
+        import aleathor as ath
+        m = ath.Model("layered")
+        m.add_material(1, name="A", density=1.0)
+        m.add_material(2, name="B", density=2.0)
+        m.add_material(3, name="C", density=3.0)
+        sa = ath.XPlane(-1.0)
+        sb = ath.XPlane(1.0)
+        outer = ath.RPP(-5, 5, -2, 2, -2, 2)
+        m.add_cell(region=-outer & -sa,        material=1, density=1.0, name="a")
+        m.add_cell(region=-outer & +sa & -sb,  material=2, density=2.0, name="b")
+        m.add_cell(region=-outer & +sb,        material=3, density=3.0, name="c")
+        return m
+
+    def test_trace_result_stores_ray(self):
+        m = self._build_layered_model()
+        t = m.trace(start=(-5, 0, 0), end=(5, 0, 0))
+        assert t.origin == (-5, 0, 0)
+        # Unit direction along +x
+        assert abs(t.direction[0] - 1.0) < 1e-12
+        assert abs(t.direction[1]) < 1e-12
+        assert abs(t.direction[2]) < 1e-12
+
+    def test_trace_plot_default_depth(self):
+        import matplotlib
+        matplotlib.use("Agg")
+        m = self._build_layered_model()
+        t = m.trace(start=(-5, 0, 0), end=(5, 0, 0))
+        ax = t.plot()
+        assert ax is not None
+
+    def test_trace_plot_depth_zero_merges_segments(self):
+        import matplotlib
+        matplotlib.use("Agg")
+        from aleathor.plotting import _retarget_segments_to_depth
+        m = self._build_layered_model()
+        t = m.trace(start=(-5, 0, 0), end=(5, 0, 0))
+        # No nesting here, so depth=0 should resolve to the same flat cells
+        # but the retarget+merge call should still run cleanly.
+        remapped = _retarget_segments_to_depth(
+            m, t._raw_segments, t._origin, t._direction, 0
+        )
+        # Same-material adjacency is incidental; we just verify it doesn't blow up
+        # and preserves total path length.
+        original_len = sum(
+            (s["t_exit"] - s["t_enter"])
+            for s in t._raw_segments if s["t_exit"] < 1e30
+        )
+        new_len = sum(
+            (s["t_exit"] - s["t_enter"])
+            for s in remapped if s["t_exit"] < 1e30
+        )
+        assert abs(new_len - original_len) < 1e-9
+
+    def test_trace_plot_universe_depth_requires_trace_result(self):
+        import pytest
+        from aleathor.plotting import plot_ray_path
+        # Raw dict list, no ray geometry → must raise
+        with pytest.raises(ValueError, match="universe_depth requires a TraceResult"):
+            plot_ray_path(
+                [{"t_enter": 0.0, "t_exit": 1.0, "cell_id": 1, "material_id": 1}],
+                universe_depth=0,
+            )
