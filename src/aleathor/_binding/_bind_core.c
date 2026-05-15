@@ -81,7 +81,20 @@ static PyObject* AleaTHORSystem_get_spatial_index_instance_count(AleaTHORSystemO
     if (!self->sys) {
         return PyLong_FromLong(0);
     }
+    if (alea_spatial_mode_is_hierarchical(self->sys)) {
+        PyErr_SetString(PyExc_RuntimeError,
+                        "spatial_index_instance_count is flat-only; not available in hierarchical spatial mode");
+        return NULL;
+    }
     return PyLong_FromSize_t(alea_spatial_index_instance_count(self->sys));
+}
+
+static PyObject* AleaTHORSystem_get_is_hierarchical(AleaTHORSystemObject* self, void* closure) {
+    (void)closure;
+    if (!self->sys) {
+        Py_RETURN_FALSE;
+    }
+    return PyBool_FromLong(alea_spatial_mode_is_hierarchical(self->sys));
 }
 
 /* ============================================================================
@@ -340,7 +353,7 @@ static PyObject* AleaTHORSystem_build_spatial_index(AleaTHORSystemObject* self, 
     int result;
     sighandler_func old_sigint = install_sigint();
     Py_BEGIN_ALLOW_THREADS
-    result = alea_build_spatial_index(self->sys);
+    result = alea_prepare_query_acceleration(self->sys);
     Py_END_ALLOW_THREADS
     if (restore_sigint(old_sigint)) return NULL;
 

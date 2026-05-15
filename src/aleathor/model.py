@@ -8,9 +8,29 @@ Model, Cell, Material, and Universe classes for geometry definition.
 
 from __future__ import annotations
 from dataclasses import dataclass, field
+from enum import IntEnum
 from typing import Any, Dict, List, Optional, Tuple, Set, Union, TYPE_CHECKING, overload
 from pathlib import Path
 import math
+
+
+class SpatialMode(IntEnum):
+    """Spatial-index mode used by query acceleration.
+
+    Mirrors libalea's ``alea_spatial_mode_t``.
+
+    - ``FLAT``: legacy flat instance index. Required by some flat-only APIs
+      (``estimate_cell_volumes``, ``estimate_instance_volumes``,
+      ``spatial_index_instance_count``).
+    - ``HIER``: hierarchical TLAS/BLAS index. Recommended for large models.
+    - ``AUTO``: pick automatically based on model size (HIER above the
+      ``ALEA_SPATIAL_AUTO_CELL_THRESHOLD`` cell-count threshold,
+      default 100000).
+    """
+
+    FLAT = 0
+    HIER = 1
+    AUTO = 2
 
 if TYPE_CHECKING:
     from .geometry import Region
@@ -618,6 +638,26 @@ class BackendApi:
             return self._model._sys.spatial_index_instance_count
         except AttributeError:
             return 0
+        except RuntimeError:
+            # Flat-only API: returns 0 in hierarchical spatial mode.
+            return 0
+
+    @property
+    def spatial_mode(self) -> SpatialMode:
+        self._model._ensure_sys()
+        return SpatialMode(self._model._sys.get_config().get("spatial_mode", 0))
+
+    @spatial_mode.setter
+    def spatial_mode(self, mode: Union[SpatialMode, int]) -> None:
+        self._model._ensure_sys()
+        self._model._sys.set_config({"spatial_mode": int(mode)})
+
+    @property
+    def is_hierarchical(self) -> bool:
+        """True if the active spatial mode resolves to hierarchical (TLAS/BLAS)."""
+        if self._model._sys is None:
+            return False
+        return bool(self._model._sys.is_hierarchical)
 
 
 @dataclass
@@ -1689,6 +1729,8 @@ class Model:
              show_colorbar: bool = False,
              colorbar_orientation: str = 'horizontal',
              show_legend: bool = False,
+             legend_ncol: Optional[int] = None,
+             resolution: Union[int, Tuple[int, int]] = 100,
              show_contours: bool = True,
              detect_errors: bool = False,
              universe_depth: int = -1,
@@ -1735,6 +1777,11 @@ class Model:
                 ``show_legend``.
             colorbar_orientation: ``"horizontal"`` or ``"vertical"``.
             show_legend: Show an outside legend for categorical fields.
+            legend_ncol: Number of columns in the categorical legend. ``None``
+                auto-selects based on entry count.
+            resolution: Grid resolution. An ``int`` applies to both axes
+                (e.g. ``resolution=200`` is equivalent to ``(200, 200)``); a
+                tuple is passed through as ``(h, v)``.
             show_contours: Draw cell/material boundary contours.
             detect_errors: Highlight overlap/undefined-region errors.
             universe_depth: Universe hierarchy depth. ``-1`` means innermost,
@@ -1764,8 +1811,7 @@ class Model:
             label_margin: Minimum pixel margin from the grid edge for surface
                 labels.
             **kwargs: Additional low-level plotting options such as
-                ``resolution``, ``cmap``, ``contour_color``, and
-                ``contour_width``.
+                ``cmap``, ``contour_color``, and ``contour_width``.
 
         Returns:
             The matplotlib ``Axes`` containing the plot.
@@ -1791,6 +1837,8 @@ class Model:
             show_colorbar=show_colorbar,
             colorbar_orientation=colorbar_orientation,
             show_legend=show_legend,
+            legend_ncol=legend_ncol,
+            resolution=resolution,
             show_contours=show_contours,
             detect_errors=detect_errors,
             universe_depth=universe_depth,

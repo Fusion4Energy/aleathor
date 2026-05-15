@@ -16,7 +16,7 @@ the Model class for convenience.
 """
 
 from __future__ import annotations
-from typing import Optional, Tuple, Dict, Any, Set, TYPE_CHECKING
+from typing import Optional, Tuple, Dict, Any, Set, Union, TYPE_CHECKING
 
 if TYPE_CHECKING:
     from .model import Model
@@ -198,7 +198,8 @@ def _categorical_legend_columns(n: int) -> int:
     return min(5, (n + 29) // 30)
 
 
-def _add_categorical_legend(ax, category_values, colors, title: str) -> None:
+def _add_categorical_legend(ax, category_values, colors, title: str,
+                            ncol: Optional[int] = None) -> None:
     """Add an outside legend for categorical geometry colors."""
     from matplotlib.patches import Patch
 
@@ -210,13 +211,18 @@ def _add_categorical_legend(ax, category_values, colors, title: str) -> None:
     if not handles:
         return
 
+    if ncol is None:
+        ncol = _categorical_legend_columns(len(handles))
+    else:
+        ncol = max(1, int(ncol))
+
     ax.legend(
         handles=handles,
         title=title,
         loc='upper left',
         bbox_to_anchor=(1.02, 1.0),
         borderaxespad=0.0,
-        ncol=_categorical_legend_columns(len(handles)),
+        ncol=ncol,
         fontsize=7,
         title_fontsize=8,
         frameon=True,
@@ -289,6 +295,7 @@ def plot_ray_path(trace,
                   show_labels: bool = True,
                   show_surfaces: bool = True,
                   show_legend: bool = True,
+                  legend_ncol: Optional[int] = None,
                   t_max: float = None,
                   figsize: Optional[Tuple[float, float]] = None,
                   universe_depth: int = -1,
@@ -305,6 +312,8 @@ def plot_ray_path(trace,
         show_labels: Show cell/material labels inside ray segments.
         show_surfaces: Show boundary markers for enter/exit surface IDs.
         show_legend: Show a legend mapping colors to materials
+        legend_ncol: Number of columns in the legend. ``None`` auto-fits
+            entries to the figure width.
         t_max: Maximum t value to show (clips infinite segments)
         figsize: Figure size (width, height) in inches. Only used when ``ax``
             is None. Defaults to ``(10, 2)``.
@@ -474,9 +483,12 @@ def plot_ray_path(trace,
     if show_legend and legend_entries:
         handles, labels = ax.get_legend_handles_labels()
         legend_fontsize = float(np.clip(fig_w * 0.7, 7.0, 12.0))
-        max_label_chars = max((len(lbl) for lbl in labels), default=1)
-        approx_entry_in = max(0.6, 0.09 * legend_fontsize * (max_label_chars + 4) / 6.0)
-        ncol = int(np.clip(fig_w / approx_entry_in, 1, len(labels)))
+        if legend_ncol is not None:
+            ncol = max(1, min(int(legend_ncol), len(labels)))
+        else:
+            max_label_chars = max((len(lbl) for lbl in labels), default=1)
+            approx_entry_in = max(0.6, 0.09 * legend_fontsize * (max_label_chars + 4) / 6.0)
+            ncol = int(np.clip(fig_w / approx_entry_in, 1, len(labels)))
         handles, labels = _legend_items_for_row_major_display(handles, labels, ncol)
         ax.legend(
             handles=handles,
@@ -526,7 +538,7 @@ def _draw_trace_surface_markers(ax, markers: Dict[float, set],
 def _trace_surface_label(surface_id: int) -> str:
     if surface_id == 0:
         return 'synthetic'
-    return f'S{surface_id}'
+    return str(surface_id)
 
 
 def _legend_items_for_row_major_display(handles, labels, ncol: int):
@@ -756,6 +768,7 @@ def plot_slice_filled(grid_result: Dict[str, Any],
                       show_colorbar: bool = False,
                       colorbar_orientation: str = 'horizontal',
                       show_legend: bool = False,
+                      legend_ncol: Optional[int] = None,
                       show_fill: bool = True,
                       show_contours: bool = True,
                       contour_color: str = 'black',
@@ -794,6 +807,8 @@ def plot_slice_filled(grid_result: Dict[str, Any],
             data. Not valid for categorical fields; use ``show_legend``.
         colorbar_orientation: ``'horizontal'`` or ``'vertical'``.
         show_legend: Show an outside legend for categorical fields.
+        legend_ncol: Number of columns in the categorical legend. ``None``
+            auto-selects based on entry count.
         show_fill: If True, show filled regions; if False, show only contours
         show_contours: If True, draw boundary contours between cells
         contour_color: Color for normal contour lines
@@ -958,6 +973,7 @@ def plot_slice_filled(grid_result: Dict[str, Any],
                 _add_categorical_legend(
                     ax, category_values, category_colors,
                     _COLOR_BY_LABELS[color_by],
+                    ncol=legend_ncol,
                 )
         else:
             # Continuous fields use the selected colormap as a scalar map.
@@ -1447,6 +1463,8 @@ def plot(model: 'Model',
          show_colorbar: bool = False,
          colorbar_orientation: str = 'horizontal',
          show_legend: bool = False,
+         legend_ncol: Optional[int] = None,
+         resolution: Union[int, Tuple[int, int]] = 100,
          show_contours: bool = True,
          contour_color: str = 'black',
          contour_width: float = 0.5,
@@ -1501,6 +1519,11 @@ def plot(model: 'Model',
             data. Not valid for categorical fields; use ``show_legend``.
         colorbar_orientation: ``'horizontal'`` or ``'vertical'``.
         show_legend: Show an outside legend for categorical fields.
+        legend_ncol: Number of columns in the categorical legend. ``None``
+            auto-selects based on entry count.
+        resolution: Grid resolution. An ``int`` applies to both axes (e.g.
+            ``resolution=200`` is equivalent to ``(200, 200)``); a tuple is
+            passed through as ``(h, v)``.
         show_contours: If True, draw boundary contours between cells
         contour_color: Color for normal contour lines (default ``'black'``).
         contour_width: Width of contour lines (default ``0.5``).
@@ -1531,7 +1554,7 @@ def plot(model: 'Model',
         overlay_label: Colorbar label for overlay
         contour_by: Which ID to use for contour boundaries: 'cell',
             'material', or None (auto)
-        **kwargs: Additional plotting options (resolution, contour_color, etc.)
+        **kwargs: Additional low-level plotting options (e.g. cmap).
 
     Returns:
         Matplotlib axes
@@ -1570,8 +1593,16 @@ def plot(model: 'Model',
     else:
         fig = ax.get_figure()
 
-    # Get grid resolution
-    resolution = kwargs.pop('resolution', (100, 100))
+    # Normalize resolution: accept a single int (applied to both axes) or
+    # an explicit (h, v) tuple.
+    if isinstance(resolution, int):
+        resolution = (resolution, resolution)
+    else:
+        resolution = tuple(resolution)
+        if len(resolution) != 2:
+            raise ValueError(
+                f"resolution must be an int or (h, v) tuple, got {resolution!r}"
+            )
 
     # Get grid data for the slice.
     if axis == 'z':
@@ -1617,6 +1648,7 @@ def plot(model: 'Model',
         show_colorbar=show_colorbar,
         colorbar_orientation=colorbar_orientation,
         show_legend=show_legend,
+        legend_ncol=legend_ncol,
         show_fill=show_fill,
         show_contours=show_contours,
         contour_color=contour_color,

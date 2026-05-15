@@ -250,7 +250,8 @@ static PyGetSetDef AleaTHORSystem_getsetters[] = {
     {"cell_count", (getter)AleaTHORSystem_get_cell_count, NULL, "Number of cells", NULL},
     {"surface_count", (getter)AleaTHORSystem_get_surface_count, NULL, "Number of surfaces", NULL},
     {"universe_count", (getter)AleaTHORSystem_get_universe_count, NULL, "Number of universes", NULL},
-    {"spatial_index_instance_count", (getter)AleaTHORSystem_get_spatial_index_instance_count, NULL, "Number of cell instances in spatial index", NULL},
+    {"spatial_index_instance_count", (getter)AleaTHORSystem_get_spatial_index_instance_count, NULL, "Number of cell instances in spatial index (flat mode only)", NULL},
+    {"is_hierarchical", (getter)AleaTHORSystem_get_is_hierarchical, NULL, "True if the active spatial mode resolves to hierarchical (TLAS/BLAS)", NULL},
     {NULL}
 };
 

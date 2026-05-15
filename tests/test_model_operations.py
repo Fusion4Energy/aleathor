@@ -162,6 +162,45 @@ class TestSpatialIndexing:
         assert count == 0
 
 
+class TestHierarchicalSpatialMode:
+    """Smoke tests for hierarchical (TLAS/BLAS) spatial mode."""
+
+    def test_default_mode_is_flat(self, simple_model):
+        from aleathor import SpatialMode
+
+        assert simple_model.backend.spatial_mode == SpatialMode.FLAT
+        assert simple_model.backend.is_hierarchical is False
+
+    def test_switch_to_hier_and_query(self, simple_model):
+        from aleathor import SpatialMode
+
+        simple_model.backend.spatial_mode = SpatialMode.HIER
+        assert simple_model.backend.spatial_mode == SpatialMode.HIER
+
+        # Build mode-aware acceleration and run a point query.
+        simple_model.backend.build_spatial_index()
+        assert simple_model.backend.is_hierarchical is True
+
+        cell = simple_model.cell_at(0.0, 0.0, 0.0)
+        assert cell is not None
+
+    def test_flat_only_apis_raise_in_hier_mode(self, simple_model):
+        import pytest
+        from aleathor import SpatialMode
+
+        simple_model.backend.spatial_mode = SpatialMode.HIER
+        simple_model.backend.build_spatial_index()
+
+        # spatial_index_instance_count is flat-only; reported as 0 in hier mode.
+        assert simple_model.backend.spatial_index_instance_count == 0
+
+        with pytest.raises(RuntimeError, match="flat-only"):
+            simple_model.analysis.estimate_cell_volumes(n_rays=100)
+
+        with pytest.raises(RuntimeError, match="flat-only"):
+            simple_model.analysis.estimate_instance_volumes(n_rays=100)
+
+
 class TestExtraction:
     """Tests for extraction operations."""
 

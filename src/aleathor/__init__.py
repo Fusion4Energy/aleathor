@@ -28,7 +28,7 @@ Example:
     model.export_serpent("geometry.serp")
 """
 
-__version__ = "0.1.1"
+__version__ = "0.1.2"
 
 from .geometry import (
     Region,
@@ -69,6 +69,7 @@ from .model import (
     Model,
     Material,
     Universe,
+    SpatialMode,
 )
 
 from .io import (
@@ -217,6 +218,7 @@ __all__ = [
     'Cell',
     'Material',
     'Universe',
+    'SpatialMode',
     # I/O
     'load',
     'read_mcnp',

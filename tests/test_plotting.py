@@ -375,8 +375,8 @@ class TestPlotRayPath:
         ax = plot_ray_path(trace, show_labels=False, show_surfaces=True)
 
         texts = {text.get_text() for text in ax.texts}
-        assert "S11" in texts
-        assert "S22" in texts
+        assert "11" in texts
+        assert "22" in texts
         assert len(ax.lines) >= 2
         plt.close('all')
 

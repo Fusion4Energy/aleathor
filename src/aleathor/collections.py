@@ -777,6 +777,7 @@ class TraceResult:
     def plot(self, ax=None, color_by: Optional[str] = None,
              label_by: str = 'cell', show_labels: bool = True,
              show_surfaces: bool = True, show_legend: bool = True,
+             legend_ncol: Optional[int] = None,
              t_max: float = None,
              figsize: Optional[Tuple[float, float]] = None,
              universe_depth: int = -1,
@@ -791,6 +792,8 @@ class TraceResult:
             show_labels: Show cell/material labels inside ray segments.
             show_surfaces: Show boundary markers for enter/exit surface IDs.
             show_legend: Show legend mapping colors to materials
+            legend_ncol: Number of columns in the legend. ``None`` auto-fits
+                entries to the figure width.
             t_max: Maximum t value to show
             figsize: Figure size (width, height) in inches. Only used when
                 ``ax`` is None. Defaults to ``(10, 2)``.
@@ -809,6 +812,7 @@ class TraceResult:
         return plot_ray_path(self, ax=ax, color_by=color_by,
                              label_by=label_by, show_labels=show_labels,
                              show_surfaces=show_surfaces, show_legend=show_legend,
+                             legend_ncol=legend_ncol,
                              t_max=t_max, figsize=figsize,
                              universe_depth=universe_depth, title=title)
 

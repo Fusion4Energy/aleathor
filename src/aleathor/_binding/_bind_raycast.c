@@ -159,6 +159,11 @@ static PyObject* AleaTHORSystem_estimate_cell_volumes(AleaTHORSystemObject* self
     if (!PyArg_ParseTupleAndKeywords(args, kwds, "ddddi", kwlist,
                                      &ox, &oy, &oz, &radius, &n_rays)) return NULL;
     if (!self->sys) { PyErr_SetString(PyExc_RuntimeError, "System not initialized"); return NULL; }
+    if (alea_spatial_mode_is_hierarchical(self->sys)) {
+        PyErr_SetString(PyExc_RuntimeError,
+                        "estimate_cell_volumes is flat-only; switch spatial_mode to FLAT to use it");
+        return NULL;
+    }
 
     size_t count = alea_cell_count(self->sys);
     double* volumes = calloc(count, sizeof(double));
@@ -201,6 +206,11 @@ static PyObject* AleaTHORSystem_estimate_instance_volumes(AleaTHORSystemObject* 
     int n_rays;
     if (!PyArg_ParseTuple(args, "i", &n_rays)) return NULL;
     if (!self->sys) { PyErr_SetString(PyExc_RuntimeError, "System not initialized"); return NULL; }
+    if (alea_spatial_mode_is_hierarchical(self->sys)) {
+        PyErr_SetString(PyExc_RuntimeError,
+                        "estimate_instance_volumes is flat-only; switch spatial_mode to FLAT to use it");
+        return NULL;
+    }
     if (ensure_query_acceleration(self) < 0) return NULL;
 
     size_t count = alea_spatial_index_instance_count(self->sys);
