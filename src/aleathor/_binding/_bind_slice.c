@@ -9,6 +9,119 @@
  *           label positions, grid overlap check, surface label positions.
  */
 
+/* Inline curve geometry into an error-segment dict so Python can render
+ * the segment without re-fetching the curve list. Mirrors the field layout
+ * used by AleaTHORSystem_get_slice_curves_z et al. */
+static void inline_curve_into_dict(PyObject* dict, const alea_curve_t* c) {
+    PyDict_SetItemString(dict, "curve_type",
+                         PyUnicode_FromString(curve_type_to_string(c->type)));
+    switch (c->type) {
+        case ALEA_CURVE_LINE:
+        case ALEA_CURVE_LINE_SEGMENT:
+            PyDict_SetItemString(dict, "point",
+                Py_BuildValue("(dd)", c->data.line.point[0], c->data.line.point[1]));
+            PyDict_SetItemString(dict, "direction",
+                Py_BuildValue("(dd)", c->data.line.direction[0], c->data.line.direction[1]));
+            break;
+        case ALEA_CURVE_CIRCLE:
+        case ALEA_CURVE_ARC:
+            PyDict_SetItemString(dict, "center",
+                Py_BuildValue("(dd)", c->data.circle.center[0], c->data.circle.center[1]));
+            PyDict_SetItemString(dict, "radius",
+                PyFloat_FromDouble(c->data.circle.radius));
+            break;
+        case ALEA_CURVE_ELLIPSE:
+        case ALEA_CURVE_ELLIPSE_ARC:
+            PyDict_SetItemString(dict, "center",
+                Py_BuildValue("(dd)", c->data.ellipse.center[0], c->data.ellipse.center[1]));
+            PyDict_SetItemString(dict, "semi_a", PyFloat_FromDouble(c->data.ellipse.semi_a));
+            PyDict_SetItemString(dict, "semi_b", PyFloat_FromDouble(c->data.ellipse.semi_b));
+            PyDict_SetItemString(dict, "angle", PyFloat_FromDouble(c->data.ellipse.angle));
+            break;
+        case ALEA_CURVE_PARALLEL_LINES:
+            PyDict_SetItemString(dict, "point1",
+                Py_BuildValue("(dd)", c->data.parallel_lines.point1[0],
+                              c->data.parallel_lines.point1[1]));
+            PyDict_SetItemString(dict, "point2",
+                Py_BuildValue("(dd)", c->data.parallel_lines.point2[0],
+                              c->data.parallel_lines.point2[1]));
+            PyDict_SetItemString(dict, "direction",
+                Py_BuildValue("(dd)", c->data.parallel_lines.direction[0],
+                              c->data.parallel_lines.direction[1]));
+            break;
+        case ALEA_CURVE_POLYGON: {
+            PyObject* verts = PyList_New(c->data.polygon.count);
+            for (int j = 0; j < c->data.polygon.count; j++) {
+                PyList_SET_ITEM(verts, j, Py_BuildValue("(dd)",
+                    c->data.polygon.vertices[j][0],
+                    c->data.polygon.vertices[j][1]));
+            }
+            PyDict_SetItemString(dict, "vertices", verts);
+            PyDict_SetItemString(dict, "closed",
+                PyBool_FromLong(c->data.polygon.closed));
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+/* After find_cells_grid has produced cell_ids + errors, run mc_plotter's
+ * extra error passes: nested-overlap curve probe (updates errors in place)
+ * and analytical error-line extraction. Returns a new Python list of error
+ * line dicts on success (possibly empty). On any failure, returns NULL with
+ * no Python exception set — caller decides how to handle.
+ *
+ * The errors buffer may be modified. Curves are computed and freed internally.
+ */
+static PyObject* compute_analytical_errors(alea_system_t* sys,
+                                           const alea_slice_view_t* view,
+                                           int nu, int nv,
+                                           int universe_depth,
+                                           const int* cell_ids,
+                                           uint8_t* errors) {
+    alea_slice_curves_t* curves = alea_get_slice_curves(sys, view);
+    if (!curves) return NULL;
+
+    /* Step 2: nested-overlap pixel fill */
+    alea_check_grid_overlaps_curves(sys, view, curves, nu, nv,
+                                    universe_depth, cell_ids, errors);
+
+    /* Step 3: analytical error line segments */
+    alea_slice_error_result_t* res = alea_check_slice_errors_grid(
+        sys, view, curves, cell_ids, errors, nu, nv);
+
+    PyObject* py_list = PyList_New(0);
+    if (!py_list) {
+        if (res) alea_slice_errors_free(res);
+        alea_slice_curves_free(curves);
+        return NULL;
+    }
+
+    if (res) {
+        for (size_t i = 0; i < res->error_count; i++) {
+            const alea_slice_error_t* e = &res->errors[i];
+            alea_curve_t c;
+            if (alea_slice_curves_get(curves, e->curve_index, &c) < 0) continue;
+
+            PyObject* d = PyDict_New();
+            const char* etype = (e->type == ALEA_SLICE_ERR_OVERLAP)
+                                ? "overlap" : "gap";
+            PyDict_SetItemString(d, "type", PyUnicode_FromString(etype));
+            PyDict_SetItemString(d, "surface_id", PyLong_FromLong(e->surface_id));
+            PyDict_SetItemString(d, "t_start", PyFloat_FromDouble(e->t_start));
+            PyDict_SetItemString(d, "t_end", PyFloat_FromDouble(e->t_end));
+            inline_curve_into_dict(d, &c);
+            PyList_Append(py_list, d);
+            Py_DECREF(d);
+        }
+        alea_slice_errors_free(res);
+    }
+
+    alea_slice_curves_free(curves);
+    return py_list;
+}
+
 static PyObject* AleaTHORSystem_get_slice_curves_z(AleaTHORSystemObject* self, PyObject* args, PyObject* kwds) {
     double z, x_min, x_max, y_min, y_max;
 
@@ -434,13 +547,14 @@ static PyObject* AleaTHORSystem_find_cells_grid(AleaTHORSystemObject* self, PyOb
     int nu, nv;
     int universe_depth = -1;  /* Default: innermost cell */
     int detect_errors = 0;    /* Default: no error detection */
+    int analytical_errors = 0; /* Curve-based nested-overlap + error lines */
 
     static char* kwlist[] = {"origin", "normal", "up", "u_min", "u_max", "v_min", "v_max", "nu", "nv",
-                             "universe_depth", "detect_errors", NULL};
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOddddii|ip", kwlist,
+                             "universe_depth", "detect_errors", "analytical_errors", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOddddii|ipp", kwlist,
             &origin_obj, &normal_obj, &up_obj,
             &u_min, &u_max, &v_min, &v_max, &nu, &nv,
-            &universe_depth, &detect_errors)) return NULL;
+            &universe_depth, &detect_errors, &analytical_errors)) return NULL;
 
     if (!self->sys) {
         PyErr_SetString(PyExc_RuntimeError, "System not initialized");
@@ -488,6 +602,15 @@ static PyObject* AleaTHORSystem_find_cells_grid(AleaTHORSystemObject* self, PyOb
         return NULL;
     }
 
+    /* Optional second pass: curve-based nested-overlap fill + analytical
+     * error line segments. Mirrors what mc_plotter does when --errors is on. */
+    PyObject* error_lines_list = NULL;
+    if (detect_errors && analytical_errors && errors) {
+        error_lines_list = compute_analytical_errors(self->sys, &view, nu, nv,
+                                                      universe_depth,
+                                                      cell_ids, errors);
+    }
+
     /* Build result lists */
     PyObject* cell_list = PyList_New(nu * nv);
     PyObject* mat_list = PyList_New(nu * nv);
@@ -514,6 +637,10 @@ static PyObject* AleaTHORSystem_find_cells_grid(AleaTHORSystemObject* self, PyOb
     if (error_list) {
         PyDict_SetItemString(result, "errors", error_list);
     }
+    if (error_lines_list) {
+        PyDict_SetItemString(result, "error_lines", error_lines_list);
+        Py_DECREF(error_lines_list);
+    }
     PyDict_SetItemString(result, "nu", PyLong_FromLong(nu));
     PyDict_SetItemString(result, "nv", PyLong_FromLong(nv));
     PyDict_SetItemString(result, "u_min", PyFloat_FromDouble(u_min));
@@ -531,12 +658,13 @@ static PyObject* AleaTHORSystem_find_cells_grid_z(AleaTHORSystemObject* self, Py
     int nx, ny;
     int universe_depth = -1;  /* Default: innermost cell */
     int detect_errors = 0;    /* Default: no error detection */
+    int analytical_errors = 0;
 
     static char* kwlist[] = {"z", "x_min", "x_max", "y_min", "y_max", "nx", "ny",
-                             "universe_depth", "detect_errors", NULL};
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "dddddii|ip", kwlist,
+                             "universe_depth", "detect_errors", "analytical_errors", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "dddddii|ipp", kwlist,
             &z, &x_min, &x_max, &y_min, &y_max, &nx, &ny,
-            &universe_depth, &detect_errors)) return NULL;
+            &universe_depth, &detect_errors, &analytical_errors)) return NULL;
 
     if (!self->sys) {
         PyErr_SetString(PyExc_RuntimeError, "System not initialized");
@@ -565,6 +693,13 @@ static PyObject* AleaTHORSystem_find_cells_grid_z(AleaTHORSystemObject* self, Py
         return NULL;
     }
 
+    PyObject* error_lines_list = NULL;
+    if (detect_errors && analytical_errors && errors) {
+        error_lines_list = compute_analytical_errors(self->sys, &view, nx, ny,
+                                                      universe_depth,
+                                                      cell_ids, errors);
+    }
+
     /* Create lists for results */
     PyObject* cell_list = PyList_New(nx * ny);
     PyObject* mat_list = PyList_New(nx * ny);
@@ -591,6 +726,10 @@ static PyObject* AleaTHORSystem_find_cells_grid_z(AleaTHORSystemObject* self, Py
     if (error_list) {
         PyDict_SetItemString(result, "errors", error_list);
     }
+    if (error_lines_list) {
+        PyDict_SetItemString(result, "error_lines", error_lines_list);
+        Py_DECREF(error_lines_list);
+    }
     PyDict_SetItemString(result, "nx", PyLong_FromLong(nx));
     PyDict_SetItemString(result, "ny", PyLong_FromLong(ny));
     PyDict_SetItemString(result, "x_min", PyFloat_FromDouble(x_min));
@@ -606,12 +745,13 @@ static PyObject* AleaTHORSystem_find_cells_grid_y(AleaTHORSystemObject* self, Py
     int nx, nz;
     int universe_depth = -1;  /* Default: innermost cell */
     int detect_errors = 0;    /* Default: no error detection */
+    int analytical_errors = 0;
 
     static char* kwlist[] = {"y", "x_min", "x_max", "z_min", "z_max", "nx", "nz",
-                             "universe_depth", "detect_errors", NULL};
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "dddddii|ip", kwlist,
+                             "universe_depth", "detect_errors", "analytical_errors", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "dddddii|ipp", kwlist,
             &y, &x_min, &x_max, &z_min, &z_max, &nx, &nz,
-            &universe_depth, &detect_errors)) return NULL;
+            &universe_depth, &detect_errors, &analytical_errors)) return NULL;
 
     if (!self->sys) {
         PyErr_SetString(PyExc_RuntimeError, "System not initialized");
@@ -640,6 +780,13 @@ static PyObject* AleaTHORSystem_find_cells_grid_y(AleaTHORSystemObject* self, Py
         return NULL;
     }
 
+    PyObject* error_lines_list = NULL;
+    if (detect_errors && analytical_errors && errors) {
+        error_lines_list = compute_analytical_errors(self->sys, &view, nx, nz,
+                                                      universe_depth,
+                                                      cell_ids, errors);
+    }
+
     PyObject* cell_list = PyList_New(nx * nz);
     PyObject* mat_list = PyList_New(nx * nz);
     for (int i = 0; i < nx * nz; i++) {
@@ -665,6 +812,10 @@ static PyObject* AleaTHORSystem_find_cells_grid_y(AleaTHORSystemObject* self, Py
     if (error_list) {
         PyDict_SetItemString(result, "errors", error_list);
     }
+    if (error_lines_list) {
+        PyDict_SetItemString(result, "error_lines", error_lines_list);
+        Py_DECREF(error_lines_list);
+    }
     PyDict_SetItemString(result, "nx", PyLong_FromLong(nx));
     PyDict_SetItemString(result, "nz", PyLong_FromLong(nz));
     PyDict_SetItemString(result, "x_min", PyFloat_FromDouble(x_min));
@@ -680,12 +831,13 @@ static PyObject* AleaTHORSystem_find_cells_grid_x(AleaTHORSystemObject* self, Py
     int ny, nz;
     int universe_depth = -1;  /* Default: innermost cell */
     int detect_errors = 0;    /* Default: no error detection */
+    int analytical_errors = 0;
 
     static char* kwlist[] = {"x", "y_min", "y_max", "z_min", "z_max", "ny", "nz",
-                             "universe_depth", "detect_errors", NULL};
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "dddddii|ip", kwlist,
+                             "universe_depth", "detect_errors", "analytical_errors", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "dddddii|ipp", kwlist,
             &x, &y_min, &y_max, &z_min, &z_max, &ny, &nz,
-            &universe_depth, &detect_errors)) return NULL;
+            &universe_depth, &detect_errors, &analytical_errors)) return NULL;
 
     if (!self->sys) {
         PyErr_SetString(PyExc_RuntimeError, "System not initialized");
@@ -714,6 +866,13 @@ static PyObject* AleaTHORSystem_find_cells_grid_x(AleaTHORSystemObject* self, Py
         return NULL;
     }
 
+    PyObject* error_lines_list = NULL;
+    if (detect_errors && analytical_errors && errors) {
+        error_lines_list = compute_analytical_errors(self->sys, &view, ny, nz,
+                                                      universe_depth,
+                                                      cell_ids, errors);
+    }
+
     PyObject* cell_list = PyList_New(ny * nz);
     PyObject* mat_list = PyList_New(ny * nz);
     for (int i = 0; i < ny * nz; i++) {
@@ -738,6 +897,10 @@ static PyObject* AleaTHORSystem_find_cells_grid_x(AleaTHORSystemObject* self, Py
     PyDict_SetItemString(result, "material_ids", mat_list);
     if (error_list) {
         PyDict_SetItemString(result, "errors", error_list);
+    }
+    if (error_lines_list) {
+        PyDict_SetItemString(result, "error_lines", error_lines_list);
+        Py_DECREF(error_lines_list);
     }
     PyDict_SetItemString(result, "ny", PyLong_FromLong(ny));
     PyDict_SetItemString(result, "nz", PyLong_FromLong(nz));

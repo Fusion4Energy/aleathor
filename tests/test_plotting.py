@@ -690,6 +690,32 @@ class TestModelPlot:
         assert ax is not None
         plt.close('all')
 
+    def test_detect_errors_finds_nested_overlap(self):
+        """Curve-based analytical pass must flag a fully-nested overlap
+        (sphere inside sphere claimed by two distinct cells) that the
+        per-pixel pass can miss because the cell-id never changes across
+        the overlap boundary."""
+        import aleathor as ath
+
+        m = ath.Model("NestedOverlap")
+        s_inner = ath.Sphere(0, 0, 0, radius=2.0)
+        s_middle = ath.Sphere(0, 0, 0, radius=4.0)
+        box = ath.RPP(-8, 8, -8, 8, -8, 8)
+        m.add_cell(region=-s_middle, material=1, density=1.0, name="A")
+        m.add_cell(region=-s_inner,  material=2, density=2.0, name="B")
+        m.add_cell(region=-box & +s_middle, material=3, density=3.0, name="ambient")
+
+        grid = m.slice.grid(
+            axis="z", value=0, bounds=(-10, 10, -10, 10),
+            resolution=(80, 80),
+            detect_errors=True, analytical_errors=True,
+        )
+
+        # error_lines must exist and contain at least one overlap segment
+        assert "error_lines" in grid
+        types = {seg["type"] for seg in grid["error_lines"]}
+        assert "overlap" in types, f"expected overlap segment, got types={types}"
+
     def test_universe_depth_parameter(self, simple_model, bounds_xy):
         """Should support universe_depth parameter."""
         import matplotlib.pyplot as plt

@@ -335,8 +335,15 @@ class SliceApi:
              bounds: Optional[Tuple[float, float, float, float]] = None,
              resolution: Tuple[int, int] = (100, 100),
              universe_depth: int = -1,
-             detect_errors: bool = False) -> Dict[str, Any]:
-        """Sample cells/materials on an axis-aligned or arbitrary slice grid."""
+             detect_errors: bool = False,
+             analytical_errors: bool = False) -> Dict[str, Any]:
+        """Sample cells/materials on an axis-aligned or arbitrary slice grid.
+
+        When ``analytical_errors=True`` (requires ``detect_errors=True``), the
+        grid is post-processed with curve-based nested-overlap detection and
+        the result dict gains an ``'error_lines'`` key — a list of analytical
+        error segments along surface curves (overlap or gap regions).
+        """
         model = self._model
         model._ensure_query_caches()
         if bounds is None:
@@ -355,6 +362,7 @@ class SliceApi:
                 value, x_min, x_max, y_min, y_max, nx, ny,
                 universe_depth=universe_depth,
                 detect_errors=detect_errors,
+                analytical_errors=analytical_errors,
             )
         if axis == "y":
             x_min, x_max, z_min, z_max = bounds
@@ -363,6 +371,7 @@ class SliceApi:
                 value, x_min, x_max, z_min, z_max, nx, nz,
                 universe_depth=universe_depth,
                 detect_errors=detect_errors,
+                analytical_errors=analytical_errors,
             )
         if axis == "x":
             y_min, y_max, z_min, z_max = bounds
@@ -371,6 +380,7 @@ class SliceApi:
                 value, y_min, y_max, z_min, z_max, ny, nz,
                 universe_depth=universe_depth,
                 detect_errors=detect_errors,
+                analytical_errors=analytical_errors,
             )
 
         if origin is None or normal is None:
@@ -383,6 +393,7 @@ class SliceApi:
             origin, normal, up, u_min, u_max, v_min, v_max, nu, nv,
             universe_depth=universe_depth,
             detect_errors=detect_errors,
+            analytical_errors=analytical_errors,
         )
 
     def labels(self, grid_result, min_pixels=100, label_by='cell'):

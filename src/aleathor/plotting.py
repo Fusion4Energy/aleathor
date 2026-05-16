@@ -1000,6 +1000,14 @@ def plot_slice_filled(grid_result: Dict[str, Any],
                            show_errors, overlap_color, undefined_color,
                            error_contour_style)
 
+    # Draw analytical error lines (mc_plotter parity). These are exact
+    # curve segments flagged as overlap/gap by the C-side analytical pass,
+    # complementing the per-pixel error contours above.
+    if show_errors and 'error_lines' in grid_result:
+        _draw_error_lines(ax, grid_result['error_lines'],
+                          overlap_color, undefined_color,
+                          contour_width, error_contour_style)
+
     ax.set_xlim(h_min, h_max)
     ax.set_ylim(v_min, v_max)
     ax.set_aspect('equal')
@@ -1038,55 +1046,70 @@ def _draw_grid_contours(ax, ids: np.ndarray, errors: Optional[np.ndarray],
     undefined_h_segs = []
     undefined_v_segs = []
 
+    have_errors = show_errors and errors is not None
+
     # Detect horizontal boundaries (between row y and y+1)
     for y in range(n_vert - 1):
         for x in range(n_horiz):
-            if ids[y, x] != ids[y + 1, x]:
-                # Boundary between (x,y) and (x,y+1)
-                x0 = h_min + x * dx
-                x1 = h_min + (x + 1) * dx
-                y_pos = v_min + (y + 1) * dy
+            id_diff = ids[y, x] != ids[y + 1, x]
 
-                # Determine error type
-                error_type = 0
-                if show_errors and errors is not None:
-                    e1, e2 = errors[y, x], errors[y + 1, x]
-                    if e1 == GRID_ERROR_OVERLAP or e2 == GRID_ERROR_OVERLAP:
-                        error_type = GRID_ERROR_OVERLAP
-                    elif e1 == GRID_ERROR_UNDEFINED or e2 == GRID_ERROR_UNDEFINED:
-                        error_type = GRID_ERROR_UNDEFINED
+            # Determine error type from neighbor pair
+            error_type = 0
+            err_transition = False
+            if have_errors:
+                e1, e2 = errors[y, x], errors[y + 1, x]
+                if e1 == GRID_ERROR_OVERLAP or e2 == GRID_ERROR_OVERLAP:
+                    error_type = GRID_ERROR_OVERLAP
+                elif e1 == GRID_ERROR_UNDEFINED or e2 == GRID_ERROR_UNDEFINED:
+                    error_type = GRID_ERROR_UNDEFINED
+                # An error transition (OK<->error or error1<->error2) is itself
+                # a boundary: it must be drawn even when contour_by IDs match,
+                # otherwise an error region that shares an ID with its neighbour
+                # (e.g. undefined mat=0 next to void mat=0) is silently hidden.
+                err_transition = error_type != 0 and e1 != e2
 
-                if error_type == GRID_ERROR_OVERLAP:
-                    overlap_h_segs.append(((x0, y_pos), (x1, y_pos)))
-                elif error_type == GRID_ERROR_UNDEFINED:
-                    undefined_h_segs.append(((x0, y_pos), (x1, y_pos)))
-                else:
-                    normal_h_segs.append(((x0, y_pos), (x1, y_pos)))
+            if not id_diff and not err_transition:
+                continue
+
+            x0 = h_min + x * dx
+            x1 = h_min + (x + 1) * dx
+            y_pos = v_min + (y + 1) * dy
+
+            if error_type == GRID_ERROR_OVERLAP:
+                overlap_h_segs.append(((x0, y_pos), (x1, y_pos)))
+            elif error_type == GRID_ERROR_UNDEFINED:
+                undefined_h_segs.append(((x0, y_pos), (x1, y_pos)))
+            else:
+                normal_h_segs.append(((x0, y_pos), (x1, y_pos)))
 
     # Detect vertical boundaries (between column x and x+1)
     for y in range(n_vert):
         for x in range(n_horiz - 1):
-            if ids[y, x] != ids[y, x + 1]:
-                # Boundary between (x,y) and (x+1,y)
-                x_pos = h_min + (x + 1) * dx
-                y0 = v_min + y * dy
-                y1 = v_min + (y + 1) * dy
+            id_diff = ids[y, x] != ids[y, x + 1]
 
-                # Determine error type
-                error_type = 0
-                if show_errors and errors is not None:
-                    e1, e2 = errors[y, x], errors[y, x + 1]
-                    if e1 == GRID_ERROR_OVERLAP or e2 == GRID_ERROR_OVERLAP:
-                        error_type = GRID_ERROR_OVERLAP
-                    elif e1 == GRID_ERROR_UNDEFINED or e2 == GRID_ERROR_UNDEFINED:
-                        error_type = GRID_ERROR_UNDEFINED
+            error_type = 0
+            err_transition = False
+            if have_errors:
+                e1, e2 = errors[y, x], errors[y, x + 1]
+                if e1 == GRID_ERROR_OVERLAP or e2 == GRID_ERROR_OVERLAP:
+                    error_type = GRID_ERROR_OVERLAP
+                elif e1 == GRID_ERROR_UNDEFINED or e2 == GRID_ERROR_UNDEFINED:
+                    error_type = GRID_ERROR_UNDEFINED
+                err_transition = error_type != 0 and e1 != e2
 
-                if error_type == GRID_ERROR_OVERLAP:
-                    overlap_v_segs.append(((x_pos, y0), (x_pos, y1)))
-                elif error_type == GRID_ERROR_UNDEFINED:
-                    undefined_v_segs.append(((x_pos, y0), (x_pos, y1)))
-                else:
-                    normal_v_segs.append(((x_pos, y0), (x_pos, y1)))
+            if not id_diff and not err_transition:
+                continue
+
+            x_pos = h_min + (x + 1) * dx
+            y0 = v_min + y * dy
+            y1 = v_min + (y + 1) * dy
+
+            if error_type == GRID_ERROR_OVERLAP:
+                overlap_v_segs.append(((x_pos, y0), (x_pos, y1)))
+            elif error_type == GRID_ERROR_UNDEFINED:
+                undefined_v_segs.append(((x_pos, y0), (x_pos, y1)))
+            else:
+                normal_v_segs.append(((x_pos, y0), (x_pos, y1)))
 
     # Draw segments using LineCollection for efficiency
     from matplotlib.collections import LineCollection
@@ -1112,6 +1135,102 @@ def _draw_grid_contours(ax, ids: np.ndarray, errors: Optional[np.ndarray],
         lc = LineCollection(all_undefined, colors=undefined_color, linewidths=contour_width,
                            linestyles=linestyle)
         ax.add_collection(lc)
+
+
+def _draw_error_lines(ax, error_lines, overlap_color: str, undefined_color: str,
+                      contour_width: float, error_contour_style: str) -> None:
+    """Render analytical error line segments from check_slice_errors_grid.
+
+    Each segment describes an exact slice of a surface curve flagged as a
+    geometry error. Mirrors mc_plotter's draw_error_lines.
+    """
+    from matplotlib.collections import LineCollection
+    from matplotlib.patches import Arc
+    import matplotlib.lines as mlines
+
+    linestyle = '--' if error_contour_style == 'dashed' else '-'
+    # Linewidth a bit thicker so analytical lines stand out from per-pixel ones.
+    lw = max(contour_width * 1.4, 1.2)
+
+    overlap_segs = []
+    undefined_segs = []
+    overlap_arcs = []
+    undefined_arcs = []
+
+    for seg in error_lines:
+        is_overlap = seg.get('type') == 'overlap'
+        color = overlap_color if is_overlap else undefined_color
+        ctype = seg.get('curve_type', 'none')
+        t0 = float(seg.get('t_start', 0.0))
+        t1 = float(seg.get('t_end', 0.0))
+
+        if ctype in ('line', 'line_segment'):
+            px, py = seg['point']
+            dx, dy = seg['direction']
+            p0 = (px + dx * t0, py + dy * t0)
+            p1 = (px + dx * t1, py + dy * t1)
+            (overlap_segs if is_overlap else undefined_segs).append((p0, p1))
+
+        elif ctype in ('circle', 'arc'):
+            cx, cy = seg['center']
+            r = float(seg['radius'])
+            # t is angle in radians for circles/arcs in libalea's curve API.
+            theta_deg = (np.degrees(t0), np.degrees(t1))
+            # Use a matplotlib Arc patch for accurate rendering.
+            arc = Arc((cx, cy), 2 * r, 2 * r,
+                      theta1=theta_deg[0], theta2=theta_deg[1],
+                      edgecolor=color, linewidth=lw, linestyle=linestyle,
+                      fill=False)
+            (overlap_arcs if is_overlap else undefined_arcs).append(arc)
+
+        elif ctype in ('ellipse', 'ellipse_arc'):
+            cx, cy = seg['center']
+            a = float(seg['semi_a'])
+            b = float(seg['semi_b'])
+            angle_deg = np.degrees(float(seg.get('angle', 0.0)))
+            theta_deg = (np.degrees(t0), np.degrees(t1))
+            arc = Arc((cx, cy), 2 * a, 2 * b, angle=angle_deg,
+                      theta1=theta_deg[0], theta2=theta_deg[1],
+                      edgecolor=color, linewidth=lw, linestyle=linestyle,
+                      fill=False)
+            (overlap_arcs if is_overlap else undefined_arcs).append(arc)
+
+        elif ctype == 'parallel_lines':
+            # Two line segments sharing a direction.
+            dx, dy = seg['direction']
+            for key in ('point1', 'point2'):
+                px, py = seg[key]
+                p0 = (px + dx * t0, py + dy * t0)
+                p1 = (px + dx * t1, py + dy * t1)
+                (overlap_segs if is_overlap else undefined_segs).append((p0, p1))
+
+        elif ctype == 'polygon':
+            verts = seg.get('vertices', [])
+            closed = seg.get('closed', False)
+            n = len(verts)
+            if n < 2:
+                continue
+            edge_count = n if closed else n - 1
+            # t maps to parametric position along the polyline (edge index space).
+            ti = int(np.floor(t0))
+            tj = int(np.ceil(t1))
+            for k in range(max(ti, 0), min(tj, edge_count)):
+                v0 = verts[k]
+                v1 = verts[(k + 1) % n]
+                (overlap_segs if is_overlap else undefined_segs).append((v0, v1))
+
+    if overlap_segs:
+        lc = LineCollection(overlap_segs, colors=overlap_color,
+                            linewidths=lw, linestyles=linestyle)
+        ax.add_collection(lc)
+    if undefined_segs:
+        lc = LineCollection(undefined_segs, colors=undefined_color,
+                            linewidths=lw, linestyles=linestyle)
+        ax.add_collection(lc)
+    for arc in overlap_arcs:
+        ax.add_patch(arc)
+    for arc in undefined_arcs:
+        ax.add_patch(arc)
 
 
 # =============================================================================
@@ -1608,19 +1727,22 @@ def plot(model: 'Model',
     if axis == 'z':
         grid = model.slice.grid(axis="z", value=value, bounds=bounds, resolution=resolution,
                                 universe_depth=universe_depth,
-                                detect_errors=detect_errors)
+                                detect_errors=detect_errors,
+                                analytical_errors=detect_errors)
         xlabel, ylabel = 'X', 'Y'
         auto_title = f'Z = {value}'
     elif axis == 'y':
         grid = model.slice.grid(axis="y", value=value, bounds=bounds, resolution=resolution,
                                 universe_depth=universe_depth,
-                                detect_errors=detect_errors)
+                                detect_errors=detect_errors,
+                                analytical_errors=detect_errors)
         xlabel, ylabel = 'X', 'Z'
         auto_title = f'Y = {value}'
     elif axis == 'x':
         grid = model.slice.grid(axis="x", value=value, bounds=bounds, resolution=resolution,
                                 universe_depth=universe_depth,
-                                detect_errors=detect_errors)
+                                detect_errors=detect_errors,
+                                analytical_errors=detect_errors)
         xlabel, ylabel = 'Y', 'Z'
         auto_title = f'X = {value}'
     elif origin is not None and normal is not None:
@@ -1628,7 +1750,8 @@ def plot(model: 'Model',
             up = (0, 0, 1)
         grid = model.slice.grid(origin=origin, normal=normal, up=up, bounds=bounds, resolution=resolution,
                                 universe_depth=universe_depth,
-                                detect_errors=detect_errors)
+                                detect_errors=detect_errors,
+                                analytical_errors=detect_errors)
         xlabel, ylabel = 'U', 'V'
         auto_title = f'Plane at {origin}'
     else:
