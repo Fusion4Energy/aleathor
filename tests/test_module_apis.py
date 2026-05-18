@@ -83,7 +83,7 @@ class TestSlicingCheckGridOverlaps:
     def test_returns_list(self, simple_model, bounds_xy):
         from aleathor.slicing import check_grid_overlaps
         grid = simple_model.slice.grid(axis="z", value=0, bounds=bounds_xy, resolution=(10, 10),
-                                               detect_errors=True)
+                                               error_mode="fast")
         errors = check_grid_overlaps(simple_model, grid)
         assert isinstance(errors, list)
         assert len(errors) == 100
@@ -91,7 +91,7 @@ class TestSlicingCheckGridOverlaps:
     def test_matches_method(self, simple_model, bounds_xy):
         from aleathor.slicing import check_grid_overlaps
         grid = simple_model.slice.grid(axis="z", value=0, bounds=bounds_xy, resolution=(10, 10),
-                                               detect_errors=True)
+                                               error_mode="fast")
         r1 = check_grid_overlaps(simple_model, grid)
         r2 = simple_model.slice.check_overlaps(grid)
         assert r1 == r2

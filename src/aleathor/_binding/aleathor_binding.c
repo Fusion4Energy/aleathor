@@ -516,21 +516,23 @@ static PyMethodDef AleaTHORSystem_methods[] = {
 
     /* Grid cell queries (for matplotlib fills) */
     {"find_cells_grid_z", (PyCFunction)AleaTHORSystem_find_cells_grid_z, METH_VARARGS | METH_KEYWORDS,
-     "find_cells_grid_z(z, x_min, x_max, y_min, y_max, nx, ny, universe_depth=-1, detect_errors=False) -> dict\n\n"
+     "find_cells_grid_z(z, x_min, x_max, y_min, y_max, nx, ny, universe_depth=-1, error_mode='none') -> dict\n\n"
      "Find cells on a 2D grid (XY plane at z).\n\n"
      "Args:\n"
      "  universe_depth: Universe depth (-1=innermost, 0=root, N=depth N)\n"
-     "  detect_errors: Include error detection (overlaps, undefined)\n\n"
+     "  error_mode: 'none', 'fast', or 'full'\n\n"
      "Returns dict with:\n"
      "  'cell_ids': list of cell IDs (nx*ny, -1 for void)\n"
      "  'material_ids': list of material IDs\n"
-     "  'errors': list of error codes (if detect_errors=True): 0=ok, 1=overlap, 2=undefined\n"
+     "  'errors': list of error codes (if error_mode != 'none'): 0=ok, 1=overlap, 2=undefined\n"
+     "  'coverage', 'secondary_cell_ids', 'error_components': plot diagnostics (if error_mode != 'none')\n"
+     "  'error_lines': analytical error segments (if error_mode='full' and available)\n"
      "  'nx', 'ny': grid dimensions"},
     {"find_cells_grid_y", (PyCFunction)AleaTHORSystem_find_cells_grid_y, METH_VARARGS | METH_KEYWORDS,
-     "find_cells_grid_y(y, x_min, x_max, z_min, z_max, nx, nz, universe_depth=-1, detect_errors=False) -> dict\n\n"
+     "find_cells_grid_y(y, x_min, x_max, z_min, z_max, nx, nz, universe_depth=-1, error_mode='none') -> dict\n\n"
      "Find cells on XZ grid at y. Same optional args as find_cells_grid_z."},
     {"find_cells_grid_x", (PyCFunction)AleaTHORSystem_find_cells_grid_x, METH_VARARGS | METH_KEYWORDS,
-     "find_cells_grid_x(x, y_min, y_max, z_min, z_max, ny, nz, universe_depth=-1, detect_errors=False) -> dict\n\n"
+     "find_cells_grid_x(x, y_min, y_max, z_min, z_max, ny, nz, universe_depth=-1, error_mode='none') -> dict\n\n"
      "Find cells on YZ grid at x. Same optional args as find_cells_grid_z."},
 
     /* Arbitrary plane slice curves and grid */
@@ -547,7 +549,7 @@ static PyMethodDef AleaTHORSystem_methods[] = {
      "  'curves': list of curve dicts\n"
      "  'u_min', 'u_max', 'v_min', 'v_max': bounds"},
     {"find_cells_grid", (PyCFunction)AleaTHORSystem_find_cells_grid, METH_VARARGS | METH_KEYWORDS,
-     "find_cells_grid(origin, normal, up, u_min, u_max, v_min, v_max, nu, nv, universe_depth=-1, detect_errors=False) -> dict\n\n"
+     "find_cells_grid(origin, normal, up, u_min, u_max, v_min, v_max, nu, nv, universe_depth=-1, error_mode='none') -> dict\n\n"
      "Find cells on arbitrary slice plane grid.\n\n"
      "Args:\n"
      "  origin: Point on the plane as (x, y, z) tuple\n"
@@ -557,11 +559,13 @@ static PyMethodDef AleaTHORSystem_methods[] = {
      "  v_min, v_max: Vertical bounds in plane coordinates\n"
      "  nu, nv: Grid resolution\n"
      "  universe_depth: Universe depth (-1=innermost, 0=root, N=depth N)\n"
-     "  detect_errors: Include error detection (overlaps, undefined)\n\n"
+     "  error_mode: 'none', 'fast', or 'full'\n\n"
      "Returns dict with:\n"
      "  'cell_ids': list of cell IDs (nu*nv, -1 for void)\n"
      "  'material_ids': list of material IDs\n"
-     "  'errors': list of error codes (if detect_errors=True)\n"
+     "  'errors': list of error codes (if error_mode != 'none')\n"
+     "  'coverage', 'secondary_cell_ids', 'error_components': plot diagnostics (if error_mode != 'none')\n"
+     "  'error_lines': analytical error segments (if error_mode='full' and available)\n"
      "  'nu', 'nv': grid dimensions"},
 
     /* Label positioning */

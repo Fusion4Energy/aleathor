@@ -344,7 +344,7 @@ grid = model.slice.grid(
     value=0,
     bounds=(-10, 10, -10, 10),
     resolution=(200, 200),
-    detect_errors=True,
+    error_mode="fast",
 )
 
 errors = model.slice.check_overlaps(grid)

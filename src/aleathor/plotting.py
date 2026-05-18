@@ -797,7 +797,7 @@ def plot_slice_filled(grid_result: Dict[str, Any],
     than using analytical curves for contour display.
 
     Args:
-        grid_result: Result from model.find_cells_grid() (with detect_errors=True for error display)
+        grid_result: Result from model.find_cells_grid() with an error mode for error display
         ax: Matplotlib axes
         cmap: Colormap name for geometry fill
         color_by: Field used for geometry coloring. Supported values are
@@ -1000,9 +1000,6 @@ def plot_slice_filled(grid_result: Dict[str, Any],
                            show_errors, overlap_color, undefined_color,
                            error_contour_style)
 
-    # Draw analytical error lines (mc_plotter parity). These are exact
-    # curve segments flagged as overlap/gap by the C-side analytical pass,
-    # complementing the per-pixel error contours above.
     if show_errors and 'error_lines' in grid_result:
         _draw_error_lines(ax, grid_result['error_lines'],
                           overlap_color, undefined_color,
@@ -1139,23 +1136,16 @@ def _draw_grid_contours(ax, ids: np.ndarray, errors: Optional[np.ndarray],
 
 def _draw_error_lines(ax, error_lines, overlap_color: str, undefined_color: str,
                       contour_width: float, error_contour_style: str) -> None:
-    """Render analytical error line segments from check_slice_errors_grid.
-
-    Each segment describes an exact slice of a surface curve flagged as a
-    geometry error. Mirrors mc_plotter's draw_error_lines.
-    """
+    """Render analytical error line segments returned by the C slice checker."""
     from matplotlib.collections import LineCollection
     from matplotlib.patches import Arc
-    import matplotlib.lines as mlines
 
     linestyle = '--' if error_contour_style == 'dashed' else '-'
-    # Linewidth a bit thicker so analytical lines stand out from per-pixel ones.
     lw = max(contour_width * 1.4, 1.2)
 
     overlap_segs = []
     undefined_segs = []
-    overlap_arcs = []
-    undefined_arcs = []
+    arcs = []
 
     for seg in error_lines:
         is_overlap = seg.get('type') == 'overlap'
@@ -1170,40 +1160,29 @@ def _draw_error_lines(ax, error_lines, overlap_color: str, undefined_color: str,
             p0 = (px + dx * t0, py + dy * t0)
             p1 = (px + dx * t1, py + dy * t1)
             (overlap_segs if is_overlap else undefined_segs).append((p0, p1))
-
         elif ctype in ('circle', 'arc'):
             cx, cy = seg['center']
             r = float(seg['radius'])
-            # t is angle in radians for circles/arcs in libalea's curve API.
-            theta_deg = (np.degrees(t0), np.degrees(t1))
-            # Use a matplotlib Arc patch for accurate rendering.
-            arc = Arc((cx, cy), 2 * r, 2 * r,
-                      theta1=theta_deg[0], theta2=theta_deg[1],
-                      edgecolor=color, linewidth=lw, linestyle=linestyle,
-                      fill=False)
-            (overlap_arcs if is_overlap else undefined_arcs).append(arc)
-
+            arcs.append(Arc((cx, cy), 2 * r, 2 * r,
+                            theta1=np.degrees(t0), theta2=np.degrees(t1),
+                            edgecolor=color, linewidth=lw,
+                            linestyle=linestyle, fill=False))
         elif ctype in ('ellipse', 'ellipse_arc'):
             cx, cy = seg['center']
             a = float(seg['semi_a'])
             b = float(seg['semi_b'])
             angle_deg = np.degrees(float(seg.get('angle', 0.0)))
-            theta_deg = (np.degrees(t0), np.degrees(t1))
-            arc = Arc((cx, cy), 2 * a, 2 * b, angle=angle_deg,
-                      theta1=theta_deg[0], theta2=theta_deg[1],
-                      edgecolor=color, linewidth=lw, linestyle=linestyle,
-                      fill=False)
-            (overlap_arcs if is_overlap else undefined_arcs).append(arc)
-
+            arcs.append(Arc((cx, cy), 2 * a, 2 * b, angle=angle_deg,
+                            theta1=np.degrees(t0), theta2=np.degrees(t1),
+                            edgecolor=color, linewidth=lw,
+                            linestyle=linestyle, fill=False))
         elif ctype == 'parallel_lines':
-            # Two line segments sharing a direction.
             dx, dy = seg['direction']
             for key in ('point1', 'point2'):
                 px, py = seg[key]
                 p0 = (px + dx * t0, py + dy * t0)
                 p1 = (px + dx * t1, py + dy * t1)
                 (overlap_segs if is_overlap else undefined_segs).append((p0, p1))
-
         elif ctype == 'polygon':
             verts = seg.get('vertices', [])
             closed = seg.get('closed', False)
@@ -1211,25 +1190,19 @@ def _draw_error_lines(ax, error_lines, overlap_color: str, undefined_color: str,
             if n < 2:
                 continue
             edge_count = n if closed else n - 1
-            # t maps to parametric position along the polyline (edge index space).
-            ti = int(np.floor(t0))
-            tj = int(np.ceil(t1))
-            for k in range(max(ti, 0), min(tj, edge_count)):
+            for k in range(max(int(np.floor(t0)), 0),
+                           min(int(np.ceil(t1)), edge_count)):
                 v0 = verts[k]
                 v1 = verts[(k + 1) % n]
                 (overlap_segs if is_overlap else undefined_segs).append((v0, v1))
 
     if overlap_segs:
-        lc = LineCollection(overlap_segs, colors=overlap_color,
-                            linewidths=lw, linestyles=linestyle)
-        ax.add_collection(lc)
+        ax.add_collection(LineCollection(overlap_segs, colors=overlap_color,
+                                         linewidths=lw, linestyles=linestyle))
     if undefined_segs:
-        lc = LineCollection(undefined_segs, colors=undefined_color,
-                            linewidths=lw, linestyles=linestyle)
-        ax.add_collection(lc)
-    for arc in overlap_arcs:
-        ax.add_patch(arc)
-    for arc in undefined_arcs:
+        ax.add_collection(LineCollection(undefined_segs, colors=undefined_color,
+                                         linewidths=lw, linestyles=linestyle))
+    for arc in arcs:
         ax.add_patch(arc)
 
 
@@ -1242,7 +1215,7 @@ CELL_VOID = -1
 CELL_UNDEFINED = -2
 CELL_OVERLAP = -3
 
-# Grid error codes (from find_cells_grid with detect_errors=True)
+# Grid error codes (from find_cells_grid with error_mode != "none")
 GRID_ERROR_OK = 0          # No error - valid cell
 GRID_ERROR_OVERLAP = 1     # Multiple cells claim this point
 GRID_ERROR_UNDEFINED = 2   # No cell claims this point
@@ -1591,7 +1564,7 @@ def plot(model: 'Model',
          overlap_color: str = 'red',
          undefined_color: str = 'orange',
          error_contour_style: str = 'dashed',
-         detect_errors: bool = False,
+         error_mode: str = "none",
          universe_depth: int = -1,
          title: Optional[str] = None,
          save: Optional[str] = None,
@@ -1654,7 +1627,10 @@ def plot(model: 'Model',
             ``'orange'``).
         error_contour_style: Line style for error contours: ``'dashed'`` or
             ``'solid'``.
-        detect_errors: If True, detect geometry errors (overlaps, undefined)
+        error_mode: Geometry diagnostic mode: ``"none"`` disables diagnostics,
+            ``"fast"`` uses fast coverage/error arrays, and ``"full"`` uses
+            exact coverage plus boundary filtering, component classification,
+            and analytical error lines.
         universe_depth: Universe hierarchy depth. ``-1`` selects the
             innermost/deepest cell at each pixel; ``0`` selects the root cell;
             positive values select that depth, falling back to the deepest
@@ -1683,6 +1659,8 @@ def plot(model: 'Model',
 
     model._ensure_sys()
     color_by = _normalize_color_by(color_by)
+    if error_mode not in ("none", "fast", "full"):
+        raise ValueError("error_mode must be 'none', 'fast', or 'full'")
 
     # Default to z=0 if no plane specified
     has_axis = axis is not None or value is not None
@@ -1727,22 +1705,19 @@ def plot(model: 'Model',
     if axis == 'z':
         grid = model.slice.grid(axis="z", value=value, bounds=bounds, resolution=resolution,
                                 universe_depth=universe_depth,
-                                detect_errors=detect_errors,
-                                analytical_errors=detect_errors)
+                                error_mode=error_mode)
         xlabel, ylabel = 'X', 'Y'
         auto_title = f'Z = {value}'
     elif axis == 'y':
         grid = model.slice.grid(axis="y", value=value, bounds=bounds, resolution=resolution,
                                 universe_depth=universe_depth,
-                                detect_errors=detect_errors,
-                                analytical_errors=detect_errors)
+                                error_mode=error_mode)
         xlabel, ylabel = 'X', 'Z'
         auto_title = f'Y = {value}'
     elif axis == 'x':
         grid = model.slice.grid(axis="x", value=value, bounds=bounds, resolution=resolution,
                                 universe_depth=universe_depth,
-                                detect_errors=detect_errors,
-                                analytical_errors=detect_errors)
+                                error_mode=error_mode)
         xlabel, ylabel = 'Y', 'Z'
         auto_title = f'X = {value}'
     elif origin is not None and normal is not None:
@@ -1750,8 +1725,7 @@ def plot(model: 'Model',
             up = (0, 0, 1)
         grid = model.slice.grid(origin=origin, normal=normal, up=up, bounds=bounds, resolution=resolution,
                                 universe_depth=universe_depth,
-                                detect_errors=detect_errors,
-                                analytical_errors=detect_errors)
+                                error_mode=error_mode)
         xlabel, ylabel = 'U', 'V'
         auto_title = f'Plane at {origin}'
     else:
@@ -1780,7 +1754,7 @@ def plot(model: 'Model',
         overlap_color=overlap_color,
         undefined_color=undefined_color,
         error_contour_style=error_contour_style,
-        show_errors=detect_errors,
+        show_errors=error_mode != "none",
         title=auto_title if title is None else title,
         xlabel=xlabel,
         ylabel=ylabel,

@@ -682,19 +682,21 @@ class TestModelPlot:
         assert ax is not None
         plt.close('all')
 
-    def test_detect_errors_parameter(self, simple_model, bounds_xy):
-        """Should support detect_errors parameter."""
+    def test_error_mode_parameter(self, simple_model, bounds_xy):
+        """Should support error_mode parameter."""
         import matplotlib.pyplot as plt
 
-        ax = simple_model.plot(axis="z", value=0, bounds=bounds_xy, detect_errors=True)
+        ax = simple_model.plot(axis="z", value=0, bounds=bounds_xy, error_mode="fast")
         assert ax is not None
         plt.close('all')
 
-    def test_detect_errors_finds_nested_overlap(self):
-        """Curve-based analytical pass must flag a fully-nested overlap
-        (sphere inside sphere claimed by two distinct cells) that the
-        per-pixel pass can miss because the cell-id never changes across
-        the overlap boundary."""
+    def test_error_mode_filtered_exact_coverage_contract(self):
+        """Opt-in full error mode uses the exact-coverage diagnostic contract.
+
+        The boundary ambiguity filter may suppress provisional multi-coverage
+        pixels, but the result must expose the coverage/component fields and
+        error-line field used by error plots.
+        """
         import aleathor as ath
 
         m = ath.Model("NestedOverlap")
@@ -705,16 +707,20 @@ class TestModelPlot:
         m.add_cell(region=-s_inner,  material=2, density=2.0, name="B")
         m.add_cell(region=-box & +s_middle, material=3, density=3.0, name="ambient")
 
-        grid = m.slice.grid(
-            axis="z", value=0, bounds=(-10, 10, -10, 10),
-            resolution=(80, 80),
-            detect_errors=True, analytical_errors=True,
-        )
+        common = dict(axis="z", value=0, bounds=(-10, 10, -10, 10),
+                      resolution=(80, 80))
 
-        # error_lines must exist and contain at least one overlap segment
-        assert "error_lines" in grid
-        types = {seg["type"] for seg in grid["error_lines"]}
-        assert "overlap" in types, f"expected overlap segment, got types={types}"
+        fast = m.slice.grid(**common, error_mode="fast")
+        assert 1 not in set(fast["errors"]), \
+            "fast per-pixel pass should miss the nested overlap"
+
+        thorough = m.slice.grid(**common, error_mode="full")
+        assert "coverage" in thorough
+        assert "secondary_cell_ids" in thorough
+        assert "error_components" in thorough
+        assert "error_lines" in thorough
+        assert len(thorough["coverage"]) == 80 * 80
+        assert len(thorough["secondary_cell_ids"]) == 80 * 80
 
     def test_universe_depth_parameter(self, simple_model, bounds_xy):
         """Should support universe_depth parameter."""

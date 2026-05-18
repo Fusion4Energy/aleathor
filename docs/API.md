@@ -311,7 +311,7 @@ Return a dict with `'curves'` (list of curve dicts, each with `'type'`, `'surfac
 
 ```python
 model.slice.grid(axis="z", value=z, bounds=bounds, resolution=(100,100),
-                 universe_depth=-1, detect_errors=False) -> dict
+                 universe_depth=-1, error_mode="none") -> dict
 model.slice.grid(axis="y", value=y, bounds=bounds, ...) -> dict
 model.slice.grid(axis="x", value=x, bounds=bounds, ...) -> dict
 model.slice.grid(origin=origin, normal=normal, up=up, bounds=bounds, ...) -> dict
@@ -323,13 +323,17 @@ Sample cell/material IDs on a 2D pixel grid. Returns a dict with:
 |-----|------|-------------|
 | `cell_ids` | `list[int]` | Cell ID at each pixel (-1 = void) |
 | `material_ids` | `list[int]` | Material ID at each pixel (0 = void) |
-| `errors` | `list[int]` | Error flags (only if `detect_errors=True`) |
+| `errors` | `list[int]` | Error flags (only if `error_mode != "none"`) |
+| `coverage` | `list[int]` | Coverage classes (0=none, 1=one, 2=multi; only if `error_mode != "none"`) |
+| `secondary_cell_ids` | `list[int]` | Secondary cell IDs for multi-coverage pixels |
+| `error_components` | `list[dict]` | Connected error components |
+| `error_lines` | `list[dict]` | Analytical error segments (only if `error_mode="full"`) |
 | `nx`, `ny` (or `nu`, `nv`) | `int` | Grid dimensions |
 | `x_min`, `x_max`, ... | `float` | Viewport bounds |
 
 **`universe_depth`**: `-1` = innermost cell, `0` = root only, `N` = cells at depth N.
 
-**`detect_errors`**: when True, boundary pixels are rechecked for overlaps. Error values: 0=ok, 1=overlap, 2=undefined.
+**`error_mode`**: `"none"` disables diagnostics, `"fast"` adds fast coverage/error arrays, and `"full"` uses exact coverage, boundary ambiguity filtering, component classification, and analytical error lines. Error values: 0=ok, 1=overlap, 2=undefined.
 
 ### Label Positioning
 
@@ -388,7 +392,7 @@ model.plot(
     overlap_color: str = 'red',
     undefined_color: str = 'orange',
     error_contour_style: str = 'dashed',
-    detect_errors: bool = False,
+    error_mode: str = "none",
     universe_depth: int = -1,
     title: str = None,                 # None uses automatic slice title
     save: str = None,                  # Save to file

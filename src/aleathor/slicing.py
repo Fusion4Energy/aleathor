@@ -176,14 +176,14 @@ def check_grid_overlaps(
 ) -> List[int]:
     """Return per-pixel error flags from a grid result.
 
-    If the grid was computed with ``detect_errors=True``, the returned list
+    If the grid was computed with ``error_mode="fast"``, the returned list
     contains the error flag for each pixel (0 = OK, 1 = overlap,
     2 = undefined).  If error data is not available, every pixel is reported
     as OK (0).
 
     Args:
         model: The Model (unused currently, reserved for future use).
-        grid_result: Dict returned by ``model.slice.grid()`` with detect_errors=True.
+        grid_result: Dict returned by ``model.slice.grid()`` with error_mode="fast".
         universe_depth: Passed through if re-querying is needed (not used
             currently — the errors are taken from the grid_result directly).
 

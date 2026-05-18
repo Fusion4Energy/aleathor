@@ -80,7 +80,7 @@ class PlotParams:
     show_surface_labels: bool = False
     color_by: str = "material"  # Default: color by material
     show_ticks: bool = True  # Default: show ticks
-    detect_errors: bool = False
+    error_mode: str = "none"
     show_contours: bool = True
     cmap: str = 'tab20'  # Colormap name
 
@@ -231,7 +231,7 @@ def parse_batch_line(line: str) -> Optional[PlotParams]:
             elif opt == 'no-ticks':
                 params.show_ticks = False
             elif opt == 'errors':
-                params.detect_errors = True
+                params.error_mode = "fast"
             elif opt == 'no-contours':
                 params.show_contours = False
             elif opt.startswith('contour-color='):
@@ -284,23 +284,23 @@ def render_plot(model, params: PlotParams, verbose: bool = False) -> bool:
     # Get grid data (this is the only query needed - contours are derived from grid)
     if params.slice_type == 'Z':
         grid = model.slice.grid(axis="z", value=params.value, bounds=bounds, resolution=resolution,
-                                     detect_errors=params.detect_errors)
+                                     error_mode=params.error_mode)
         xlabel, ylabel = 'X', 'Y'
         title = f'Z = {params.value:.4g}'
     elif params.slice_type == 'Y':
         grid = model.slice.grid(axis="y", value=params.value, bounds=bounds, resolution=resolution,
-                                     detect_errors=params.detect_errors)
+                                     error_mode=params.error_mode)
         xlabel, ylabel = 'X', 'Z'
         title = f'Y = {params.value:.4g}'
     elif params.slice_type == 'X':
         grid = model.slice.grid(axis="x", value=params.value, bounds=bounds, resolution=resolution,
-                                     detect_errors=params.detect_errors)
+                                     error_mode=params.error_mode)
         xlabel, ylabel = 'Y', 'Z'
         title = f'X = {params.value:.4g}'
     elif params.slice_type == 'PLANE':
         grid = model.slice.grid(origin=params.origin, normal=params.normal, up=params.up,
                                 bounds=bounds, resolution=resolution,
-                                detect_errors=params.detect_errors)
+                                error_mode=params.error_mode)
         xlabel, ylabel = 'U', 'V'
         title = f'Plane at {params.origin}'
     else:
@@ -322,7 +322,7 @@ def render_plot(model, params: PlotParams, verbose: bool = False) -> bool:
         cmap=params.cmap,
         color_by=params.color_by,
         show_contours=params.show_contours,
-        show_errors=params.detect_errors,
+        show_errors=params.error_mode != "none",
         contour_color=params.contour_color,
         contour_width=params.contour_width,
         contour_style=params.contour_style,
@@ -638,7 +638,7 @@ Options (for command line use --option, in batch file use option without --):
     params.color_by = args.color.lower()
     params.cmap = args.cmap
     params.show_ticks = not args.no_ticks
-    params.detect_errors = args.errors
+    params.error_mode = "fast" if args.errors else "none"
     params.show_contours = not args.no_contours
     params.contour_color = args.contour_color
     params.contour_width = args.contour_width

@@ -335,14 +335,14 @@ class SliceApi:
              bounds: Optional[Tuple[float, float, float, float]] = None,
              resolution: Tuple[int, int] = (100, 100),
              universe_depth: int = -1,
-             detect_errors: bool = False,
-             analytical_errors: bool = False) -> Dict[str, Any]:
+             error_mode: str = "none") -> Dict[str, Any]:
         """Sample cells/materials on an axis-aligned or arbitrary slice grid.
 
-        When ``analytical_errors=True`` (requires ``detect_errors=True``), the
-        grid is post-processed with curve-based nested-overlap detection and
-        the result dict gains an ``'error_lines'`` key — a list of analytical
-        error segments along surface curves (overlap or gap regions).
+        ``error_mode`` controls geometry diagnostics: ``"none"`` returns only
+        cell/material IDs, ``"fast"`` adds fast coverage/error arrays, and
+        ``"full"`` uses exact coverage, boundary ambiguity filtering,
+        component classification, and analytical ``'error_lines'`` when
+        available.
         """
         model = self._model
         model._ensure_query_caches()
@@ -361,8 +361,7 @@ class SliceApi:
             return model._sys.find_cells_grid_z(
                 value, x_min, x_max, y_min, y_max, nx, ny,
                 universe_depth=universe_depth,
-                detect_errors=detect_errors,
-                analytical_errors=analytical_errors,
+                error_mode=error_mode,
             )
         if axis == "y":
             x_min, x_max, z_min, z_max = bounds
@@ -370,8 +369,7 @@ class SliceApi:
             return model._sys.find_cells_grid_y(
                 value, x_min, x_max, z_min, z_max, nx, nz,
                 universe_depth=universe_depth,
-                detect_errors=detect_errors,
-                analytical_errors=analytical_errors,
+                error_mode=error_mode,
             )
         if axis == "x":
             y_min, y_max, z_min, z_max = bounds
@@ -379,8 +377,7 @@ class SliceApi:
             return model._sys.find_cells_grid_x(
                 value, y_min, y_max, z_min, z_max, ny, nz,
                 universe_depth=universe_depth,
-                detect_errors=detect_errors,
-                analytical_errors=analytical_errors,
+                error_mode=error_mode,
             )
 
         if origin is None or normal is None:
@@ -392,8 +389,7 @@ class SliceApi:
         return model._sys.find_cells_grid(
             origin, normal, up, u_min, u_max, v_min, v_max, nu, nv,
             universe_depth=universe_depth,
-            detect_errors=detect_errors,
-            analytical_errors=analytical_errors,
+            error_mode=error_mode,
         )
 
     def labels(self, grid_result, min_pixels=100, label_by='cell'):
@@ -1743,7 +1739,7 @@ class Model:
              legend_ncol: Optional[int] = None,
              resolution: Union[int, Tuple[int, int]] = 100,
              show_contours: bool = True,
-             detect_errors: bool = False,
+             error_mode: str = "none",
              universe_depth: int = -1,
              title: Optional[str] = None,
              save: Optional[str] = None,
@@ -1794,7 +1790,8 @@ class Model:
                 (e.g. ``resolution=200`` is equivalent to ``(200, 200)``); a
                 tuple is passed through as ``(h, v)``.
             show_contours: Draw cell/material boundary contours.
-            detect_errors: Highlight overlap/undefined-region errors.
+            error_mode: Geometry diagnostic mode: ``"none"``, ``"fast"``, or
+                ``"full"``.
             universe_depth: Universe hierarchy depth. ``-1`` means innermost,
                 ``0`` means root only, positive values select that depth. If a
                 point has no cell exactly at the requested positive depth, the
@@ -1851,7 +1848,7 @@ class Model:
             legend_ncol=legend_ncol,
             resolution=resolution,
             show_contours=show_contours,
-            detect_errors=detect_errors,
+            error_mode=error_mode,
             universe_depth=universe_depth,
             title=title,
             save=save,
