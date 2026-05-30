@@ -107,13 +107,33 @@ static PyObject* geom_flag_names(uint32_t flags) {
     return names;
 }
 
+static const char* geom_source_name(alea_geom_event_source_t source) {
+    switch (source) {
+        case ALEA_GEOM_EVENT_SOURCE_RAY:           return "ray";
+        case ALEA_GEOM_EVENT_SOURCE_SLICE_CURVE:   return "slice_curve";
+        case ALEA_GEOM_EVENT_SOURCE_INITIAL_POINT: return "initial_point";
+        default:                                   return "unknown";
+    }
+}
+
+/* Set a dict item to a new reference, decrementing the value afterwards.
+ * Returns 0 on success, -1 on failure (caller should DECREF the dict). */
+static int dict_set_new(PyObject* d, const char* key, PyObject* value) {
+    if (!value) return -1;
+    int rc = PyDict_SetItemString(d, key, value);
+    Py_DECREF(value);
+    return rc;
+}
+
 static PyObject* build_error_dict(const alea_geom_error_t* e) {
     PyObject* flag_names = geom_flag_names(e->flags);
     if (!flag_names) return NULL;
     PyObject* d = Py_BuildValue(
-        "{s:s,s:i,s:i,s:i,s:i,s:i,s:i,s:i,s:i,s:i,s:N,s:N,s:N,s:d,s:d,s:k,s:N}",
+        "{s:s,s:i,s:s,s:i,s:i,s:i,s:i,s:i,s:i,s:i,s:i,s:i,s:N,s:N,s:N,s:d,s:d,s:I,s:N,s:k,s:N}",
         "type", alea_geom_error_type_name(e->type),
         "type_id", (int)e->type,
+        "source", geom_source_name(e->source),
+        "source_id", (int)e->source,
         "previous_cell_id", e->previous_cell_id,
         "found_cell_id", e->found_cell_id,
         "expected_neighbor_cell_id", e->expected_neighbor_cell_id,
@@ -127,8 +147,23 @@ static PyObject* build_error_dict(const alea_geom_error_t* e) {
         "direction", geom_vec3(e->direction),
         "t", e->t,
         "offset", e->offset,
+        "component_index", (unsigned)e->component_index,
+        "uv", Py_BuildValue("(dd)", e->uv[0], e->uv[1]),
         "flags", (unsigned long)e->flags,
         "flag_names", flag_names);
+    if (!d) return NULL;
+
+    /* Sentinel fields surface as None rather than huge magic numbers. */
+    PyObject* curve_index = (e->curve_index == (size_t)SIZE_MAX)
+        ? (Py_INCREF(Py_None), Py_None)
+        : PyLong_FromSize_t(e->curve_index);
+    if (dict_set_new(d, "curve_index", curve_index) < 0) { Py_DECREF(d); return NULL; }
+
+    PyObject* primitive_id = (e->primitive_id == ALEA_PRIMITIVE_ID_INVALID)
+        ? (Py_INCREF(Py_None), Py_None)
+        : PyLong_FromUnsignedLong(e->primitive_id);
+    if (dict_set_new(d, "primitive_id", primitive_id) < 0) { Py_DECREF(d); return NULL; }
+
     return d;
 }
 
@@ -254,15 +289,27 @@ static PyObject* AleaTHORSystem_validate_geometry_slice(AleaTHORSystemObject* se
     alea_geom_validator_options_t options;
     if (parse_validator_options(opts, &options) < 0) return NULL;
 
+    /* The validator now consumes caller-provided slice curves so it can carry
+     * curve_index/t/uv provenance back in each event. */
+    alea_slice_curves_t* curves = alea_get_slice_curves(self->sys, &view);
+
     alea_geom_validator_result_t result;
     alea_geom_validator_result_init(&result);
 
-    int rc;
-    sighandler_func old_sigint = install_sigint();
-    Py_BEGIN_ALLOW_THREADS
-    rc = alea_validate_geometry_slice(self->sys, &view, &options, &result);
-    Py_END_ALLOW_THREADS
-    if (restore_sigint(old_sigint)) { alea_geom_validator_result_free(&result); return NULL; }
+    int rc = 0;
+    if (curves) {
+        sighandler_func old_sigint = install_sigint();
+        Py_BEGIN_ALLOW_THREADS
+        rc = alea_validate_geometry_slice(self->sys, &view, curves, &options, &result);
+        Py_END_ALLOW_THREADS
+        if (restore_sigint(old_sigint)) {
+            alea_slice_curves_free(curves);
+            alea_geom_validator_result_free(&result);
+            return NULL;
+        }
+        alea_slice_curves_free(curves);
+    }
+    /* No curves: no boundaries on this plane, nothing to validate (empty result). */
 
     if (rc != 0) {
         alea_geom_validator_result_free(&result);

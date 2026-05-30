@@ -298,13 +298,20 @@ A Matplotlib-free wrapper over the raw validator dict (`result.data`):
 | `by_type()` | `{type: [errors]}`. |
 | `len(result)`, `bool(result)`, iteration | Number of errors / has-errors / iterate errors. |
 
-Each error dict contains: `type`, `type_id`, `previous_cell_id`,
-`found_cell_id`, `expected_neighbor_cell_id`, `secondary_cell_id`,
-`found_cell_count`, `surface_id`, `universe_id`, `universe_depth`,
-`crossing_point`, `sample_point`, `direction`, `t`, `offset`, `flags`,
-`flag_names`. Error `type` values are: `undefined_after_crossing`,
-`overlap_after_crossing`, `non_adjacent_transition`, `missing_neighbor`,
-`ambiguous_boundary`.
+Each error dict contains: `type`, `type_id`, `source`, `source_id`,
+`previous_cell_id`, `found_cell_id`, `expected_neighbor_cell_id`,
+`secondary_cell_id`, `found_cell_count`, `surface_id`, `primitive_id`,
+`universe_id`, `universe_depth`, `crossing_point`, `sample_point`, `direction`,
+`t`, `offset`, `curve_index`, `component_index`, `uv`, `flags`, `flag_names`.
+
+`source` is one of `ray`, `slice_curve`, `initial_point`, or `unknown`. For
+slice events, `t` is the curve parameter, `curve_index`/`component_index`
+identify the boundary curve, and `uv` is the slice-plane coordinate; for ray
+events `curve_index` is `None` and `t` is the ray distance. `primitive_id` is
+`None` when not applicable.
+
+Error `type` values are: `undefined_after_crossing`, `overlap_after_crossing`,
+`non_adjacent_transition`, `missing_neighbor`, `ambiguous_boundary`.
 
 ### Plotting validator results
 
@@ -319,6 +326,33 @@ draws per-type markers. The `model.plot` argument `error_layers`
 (`"auto"`/`"pixels"`/`"lines"`/`"both"`) controls whether pixel-grid error
 contours, analytical error lines, or both are drawn, avoiding the double-line
 effect in `error_mode="full"`.
+
+### Validator-sourced error lines
+
+The slice error-line overlay can be produced from the validator instead of the
+C grid checker, making the validator the single source of truth:
+
+```python
+# Reconstruct error-line segments from validator slice events:
+result = model.analysis.validate_slice(axis="z", value=0.0,
+                                       bounds=(-10, 10, -10, 10))
+lines = ath.validation_error_lines(result, axis="z", value=0.0)
+
+# Or let model.plot run the validator and draw them directly:
+model.plot(axis="z", value=0.0, bounds=(-10, 10, -10, 10),
+           error_mode="full", error_layers="lines", error_source="validator")
+```
+
+`error_source="grid"` (default) uses the C slice checker's analytical error
+lines; `error_source="validator"` runs `validate_slice` on the plane and
+reconstructs the error lines from its structured events: events are grouped by
+boundary curve (`curve_index`), ordered along the curve by its parameter `t`,
+and split into segments on parameter gaps. All undefined space is reported,
+including
+the outer boundary of a graveyard-less model. To suppress exterior exits for
+such a model, call `validate_slice(..., allow_exterior_void=True)` yourself and
+draw with `plot_validation_error_lines(ax, result, axis=..., value=...)`, the
+lower-level helper that renders reconstructed lines on existing axes.
 
 ---
 

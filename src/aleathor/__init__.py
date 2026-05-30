@@ -166,6 +166,8 @@ try:
         plot_curve,
         plot_ray_path,
         plot_validation_overlay,
+        plot_validation_error_lines,
+        validation_error_lines,
         count_surfaces,
         count_cells,
         count_materials,
@@ -254,6 +256,8 @@ __all__ = [
     'plot_curve',
     'plot_ray_path',
     'plot_validation_overlay',
+    'plot_validation_error_lines',
+    'validation_error_lines',
     # Counting functions
     'count_surfaces',
     'count_cells',

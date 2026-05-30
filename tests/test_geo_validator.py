@@ -85,6 +85,27 @@ def test_error_dict_fields(overlap_model):
 # Error-type detection
 # ---------------------------------------------------------------------------
 
+def test_slice_event_provenance(overlap_model):
+    res = overlap_model.analysis.validate_slice(
+        axis="z", value=0.0, bounds=(-10, 10, -10, 10), allow_exterior_void=True)
+    err = res.errors[0]
+    assert err["source"] == "slice_curve"
+    assert isinstance(err["curve_index"], int)
+    assert isinstance(err["component_index"], int)
+    assert isinstance(err["uv"], tuple) and len(err["uv"]) == 2
+    # The overlap boundary is the r=3 sphere circle: uv lies on radius 3.
+    import math
+    assert math.isclose(math.hypot(*err["uv"]), 3.0, abs_tol=0.05)
+
+
+def test_ray_event_provenance(overlap_model):
+    res = overlap_model.analysis.validate_ray(
+        (-20, 0, 0), (1, 0, 0), allow_exterior_void=True)
+    err = res.errors[0]
+    assert err["source"] == "ray"
+    assert err["curve_index"] is None  # SIZE_MAX sentinel -> None
+
+
 def test_clean_geometry_no_errors(clean_model):
     result = clean_model.analysis.validate_geometry(
         ray_count=2000, seed=3, allow_exterior_void=True)
@@ -254,4 +275,123 @@ def test_invalid_error_layers_rejected(clean_model):
     with pytest.raises(ValueError):
         clean_model.plot(axis="z", value=0.0, bounds=(-7, 7, -7, 7),
                          error_layers="nonsense", ax=ax)
+    plt.close(fig)
+
+
+# ---------------------------------------------------------------------------
+# Phase 5: error_lines reconstructed from validator events
+# ---------------------------------------------------------------------------
+
+def test_validation_error_lines_shape(overlap_model):
+    res = overlap_model.analysis.validate_slice(
+        axis="z", value=0.0, bounds=(-10, 10, -10, 10), allow_exterior_void=True)
+    lines = ath.validation_error_lines(res, axis="z", value=0.0)
+    assert len(lines) >= 1
+    for seg in lines:
+        assert seg["curve_type"] == "polygon"
+        assert seg["closed"] is False
+        assert seg["type"] in ("overlap", "gap")
+        assert len(seg["vertices"]) >= 2
+        assert seg["t_start"] == 0.0
+        assert seg["t_end"] == float(len(seg["vertices"]) - 1)
+
+
+def test_validation_error_lines_ordered_along_curve(overlap_model):
+    # With curve provenance, the overlap circle reconstructs as a single
+    # polyline whose vertices walk the curve in order (constant radius 3).
+    import math
+    import numpy as np
+    res = overlap_model.analysis.validate_slice(
+        axis="z", value=0.0, bounds=(-10, 10, -10, 10), allow_exterior_void=True)
+    lines = ath.validation_error_lines(res)
+    assert len(lines) == 1
+    verts = lines[0]["vertices"]
+    radii = [math.hypot(*v) for v in verts]
+    assert max(radii) - min(radii) < 0.1            # all on the same circle
+    # Angles advance roughly monotonically (ordered), not random.
+    angles = np.unwrap([math.atan2(v[1], v[0]) for v in verts])
+    diffs = np.diff(angles)
+    assert np.mean(diffs > 0) > 0.95                # nearly all steps forward
+
+
+def test_validation_error_lines_gap_three_circles(gap_model):
+    import math
+    res = gap_model.analysis.validate_slice(
+        axis="z", value=0.0, bounds=(-7, 7, -7, 7), allow_exterior_void=False)
+    lines = ath.validation_error_lines(res)
+    radii = sorted(round(sum(math.hypot(*v) for v in seg["vertices"])
+                         / len(seg["vertices"])) for seg in lines)
+    assert radii == [2, 4, 6]
+
+
+def test_validation_error_lines_carry_ids(gap_model):
+    res = gap_model.analysis.validate_slice(
+        axis="z", value=0.0, bounds=(-7, 7, -7, 7), allow_exterior_void=False)
+    lines = ath.validation_error_lines(res)
+    assert lines
+    for seg in lines:
+        assert "surface_id" in seg and isinstance(seg["surface_id"], int)
+        assert "primitive_id" in seg
+        assert "curve_index" in seg and isinstance(seg["curve_index"], int)
+    # Three boundary circles -> three distinct surfaces, and every tagged
+    # surface_id must correspond to an actual slice event.
+    line_surfaces = {seg["surface_id"] for seg in lines}
+    event_surfaces = {e["surface_id"] for e in res.errors}
+    assert len(line_surfaces) == 3
+    assert line_surfaces <= event_surfaces
+
+
+def test_validation_error_lines_overlap_kind(overlap_model):
+    res = overlap_model.analysis.validate_slice(
+        axis="z", value=0.0, bounds=(-10, 10, -10, 10), allow_exterior_void=True)
+    lines = ath.validation_error_lines(res, axis="z", value=0.0)
+    assert all(seg["type"] == "overlap" for seg in lines)
+
+
+def test_validation_error_lines_gap_kind(gap_model):
+    res = gap_model.analysis.validate_slice(
+        axis="z", value=0.0, bounds=(-7, 7, -7, 7), allow_exterior_void=False)
+    lines = ath.validation_error_lines(res, axis="z", value=0.0)
+    assert len(lines) >= 1
+    assert all(seg["type"] == "gap" for seg in lines)
+
+
+def test_validation_error_lines_empty(clean_model):
+    res = clean_model.analysis.validate_slice(
+        axis="z", value=0.0, bounds=(-8, 8, -8, 8), allow_exterior_void=True)
+    assert ath.validation_error_lines(res, axis="z", value=0.0) == []
+
+
+def test_validation_error_lines_accepts_raw_dict(overlap_model):
+    res = overlap_model.analysis.validate_slice(
+        axis="z", value=0.0, bounds=(-10, 10, -10, 10), allow_exterior_void=True)
+    lines = ath.validation_error_lines(res.data, axis="z", value=0.0)
+    assert len(lines) >= 1
+
+
+def test_plot_error_source_validator_draws_lines(overlap_model):
+    from matplotlib.collections import LineCollection
+    fig, ax = plt.subplots()
+    overlap_model.plot(axis="z", value=0.0, bounds=(-10, 10, -10, 10),
+                       error_mode="full", error_layers="lines",
+                       error_source="validator", ax=ax)
+    assert any(isinstance(c, LineCollection) for c in ax.collections)
+    plt.close(fig)
+
+
+def test_plot_invalid_error_source_rejected(clean_model):
+    fig, ax = plt.subplots()
+    with pytest.raises(ValueError):
+        clean_model.plot(axis="z", value=0.0, bounds=(-7, 7, -7, 7),
+                         error_source="nonsense", ax=ax)
+    plt.close(fig)
+
+
+def test_plot_validation_error_lines_helper(overlap_model):
+    from matplotlib.collections import LineCollection
+    res = overlap_model.analysis.validate_slice(
+        axis="z", value=0.0, bounds=(-10, 10, -10, 10), allow_exterior_void=True)
+    fig, ax = plt.subplots()
+    ath.plot_validation_error_lines(ax, res, axis="z", value=0.0)
+    assert any(isinstance(c, LineCollection) for c in ax.collections)
     plt.close(fig)

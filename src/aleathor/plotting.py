@@ -1318,6 +1318,260 @@ def plot_validation_overlay(ax, result, *, axis=None, value=None, origin=None,
     return ax
 
 
+# Map validator error types to the two error-line kinds understood by
+# _draw_error_lines ('overlap' -> overlap_color, anything else -> undefined).
+# Ambiguous boundaries are warnings, not definite errors, so they are excluded
+# unless explicitly requested.
+_VALIDATION_LINE_KIND = {
+    "overlap_after_crossing": "overlap",
+    "undefined_after_crossing": "gap",
+    "missing_neighbor": "gap",
+    "non_adjacent_transition": "gap",
+    "ambiguous_boundary": None,
+}
+
+
+def _median_nearest_neighbor(arr) -> Optional[float]:
+    """Median nearest-neighbor distance of an (N, 2) point array."""
+    n = len(arr)
+    if n < 2:
+        return None
+    nn = np.empty(n)
+    for i in range(n):
+        d = np.hypot(arr[:, 0] - arr[i, 0], arr[:, 1] - arr[i, 1])
+        d[i] = np.inf
+        nn[i] = d.min()
+    finite = nn[np.isfinite(nn)]
+    return float(np.median(finite)) if finite.size else None
+
+
+def _chain_points_to_polylines(points, threshold):
+    """Greedily order unordered boundary points into polylines.
+
+    Points sampled along a boundary curve come back unordered from the
+    validator. This grows a chain from each unused point to its nearest
+    unused neighbor (in both directions), starting a new polyline whenever the
+    nearest neighbor is farther than ``threshold``. Curve-type agnostic, so it
+    works for circles, arcs, ellipses, and polygons alike.
+    """
+    arr = np.asarray(points, dtype=float)
+    n = len(arr)
+    used = np.zeros(n, dtype=bool)
+    polylines = []
+
+    def nearest_unused(idx):
+        d = np.hypot(arr[:, 0] - arr[idx, 0], arr[:, 1] - arr[idx, 1])
+        d[used] = np.inf
+        j = int(np.argmin(d))
+        return (j, float(d[j])) if d[j] <= threshold else (-1, None)
+
+    for start in range(n):
+        if used[start]:
+            continue
+        used[start] = True
+        chain = [start]
+        # Grow forward.
+        cur = start
+        while True:
+            j, _ = nearest_unused(cur)
+            if j < 0:
+                break
+            used[j] = True
+            chain.append(j)
+            cur = j
+        # Grow backward from the seed.
+        cur = start
+        while True:
+            j, _ = nearest_unused(cur)
+            if j < 0:
+                break
+            used[j] = True
+            chain.insert(0, j)
+            cur = j
+        polylines.append([(float(arr[k, 0]), float(arr[k, 1])) for k in chain])
+    return polylines
+
+
+def _split_runs_by_t_gap(ts, pts, threshold, threshold_factor):
+    """Split parameter-sorted points into runs, breaking on large ``t`` gaps.
+
+    ``ts`` must be sorted ascending. A break is inserted whenever the gap to the
+    next parameter exceeds ``threshold`` (or, if ``threshold`` is None,
+    ``threshold_factor`` times the median consecutive gap — i.e. the sampling
+    step). Returns a list of vertex lists.
+    """
+    n = len(ts)
+    if n < 2:
+        return [pts] if pts else []
+    diffs = np.diff(ts)
+    thr = threshold
+    if thr is None:
+        positive = diffs[diffs > 0]
+        med = float(np.median(positive)) if positive.size else 0.0
+        thr = med * threshold_factor
+    if not (thr > 0):
+        return [pts]
+    runs = []
+    cur = [pts[0]]
+    for i in range(1, n):
+        if diffs[i - 1] > thr:
+            runs.append(cur)
+            cur = [pts[i]]
+        else:
+            cur.append(pts[i])
+    runs.append(cur)
+    return runs
+
+
+def validation_error_lines(result, *, axis=None, value=None, origin=None,
+                           normal=None, up=None, point="crossing",
+                           threshold=None, threshold_factor=3.0,
+                           include_ambiguous=False):
+    """Reconstruct slice ``error_lines`` from geometry-validator events.
+
+    Converts the point events from :meth:`AnalysisApi.validate_slice` into the
+    same segment dictionaries produced by the C slice checker, so they can be
+    drawn by the normal error-line renderer. This makes the validator the
+    single source of truth for slice error overlays instead of separate
+    plotting-specific logic.
+
+    Slice events carry curve provenance (``curve_index``, the curve parameter
+    ``t``, and the slice-plane coordinate ``uv``). When present, events are
+    grouped by curve, ordered along the curve by ``t``, and split into segments
+    on parameter gaps -- a robust, curve-type-agnostic reconstruction. For
+    results lacking that provenance (e.g. an older build), the function falls
+    back to projecting ``crossing_point`` and chaining nearest neighbours.
+
+    Args:
+        result: A :class:`ValidationResult` or raw validator dict, typically
+            from ``model.analysis.validate_slice(...)``.
+        axis, value / origin, normal, up: The slice plane. Only needed for the
+            fallback projection path; ignored when events carry ``uv``.
+        point: Which event point to use in the fallback path, ``"crossing"``
+            (default) or ``"sample"``.
+        threshold: Max parameter (or distance, in the fallback) gap joined into
+            one polyline. If ``None``, estimated from the sampling spacing.
+        threshold_factor: Multiplier applied to the estimated spacing.
+        include_ambiguous: Include ``ambiguous_boundary`` events as undefined
+            lines (off by default; they are warnings, not definite errors).
+
+    Returns:
+        A list of error-line dicts compatible with the slice ``error_lines``
+        format (``curve_type='polygon'``, open polylines). Each dict is also
+        tagged with ``surface_id``, ``primitive_id``, and ``curve_index`` for
+        traceability (``curve_index`` is ``None`` on the fallback path).
+    """
+    errors = result.errors if hasattr(result, "errors") else result.get("errors", [])
+
+    def kind_of(err):
+        k = _VALIDATION_LINE_KIND.get(err.get("type"), "gap")
+        if k is None:
+            return "gap" if include_ambiguous else None
+        return k
+
+    # Prefer the curve-provenance path when slice events carry curve_index/uv.
+    has_provenance = any(e.get("curve_index") is not None and e.get("uv") is not None
+                         for e in errors)
+
+    error_lines = []
+    if has_provenance:
+        # Group by (curve_index, component_index, kind); order by curve param t.
+        # curve_index maps 1:1 to a boundary curve, so surface_id/primitive_id
+        # are constant within a group and captured from the first event.
+        groups: Dict[Tuple[int, int, str], list] = {}
+        meta: Dict[int, Tuple[Any, Any]] = {}
+        for err in errors:
+            kind = kind_of(err)
+            if kind is None or err.get("curve_index") is None or err.get("uv") is None:
+                continue
+            ci = err["curve_index"]
+            key = (ci, err.get("component_index", 0), kind)
+            uv = err["uv"]
+            groups.setdefault(key, []).append((err.get("t", 0.0),
+                                               (float(uv[0]), float(uv[1]))))
+            meta.setdefault(ci, (err.get("surface_id"), err.get("primitive_id")))
+        for (ci, _comp, kind), items in groups.items():
+            items.sort(key=lambda it: it[0])
+            ts = [it[0] for it in items]
+            pts = [it[1] for it in items]
+            surface_id, primitive_id = meta.get(ci, (None, None))
+            for run in _split_runs_by_t_gap(ts, pts, threshold, threshold_factor):
+                if len(run) < 2:
+                    continue
+                error_lines.append({
+                    "type": "overlap" if kind == "overlap" else "gap",
+                    "curve_type": "polygon",
+                    "vertices": run,
+                    "closed": False,
+                    "t_start": 0.0,
+                    "t_end": float(len(run) - 1),
+                    "surface_id": surface_id,
+                    "primitive_id": primitive_id,
+                    "curve_index": ci,
+                })
+        return error_lines
+
+    # Fallback: project crossing/sample points and chain nearest neighbours.
+    # No curve provenance here, so group and tag by surface_id only.
+    key = "crossing_point" if point == "crossing" else "sample_point"
+    o, u_axis, v_axis = _validation_plane_basis(axis, value, origin, normal, up)
+    groups2: Dict[Tuple[int, str], list] = {}
+    prim2: Dict[int, Any] = {}
+    for err in errors:
+        kind = kind_of(err)
+        if kind is None:
+            continue
+        sid = err.get("surface_id", -1)
+        p = np.asarray(err.get(key), dtype=float) - o
+        uv = (float(np.dot(p, u_axis)), float(np.dot(p, v_axis)))
+        groups2.setdefault((sid, kind), []).append(uv)
+        prim2.setdefault(sid, err.get("primitive_id"))
+    for (surface_id, kind), pts in groups2.items():
+        if len(pts) < 2:
+            continue
+        thr = threshold
+        if thr is None:
+            spacing = _median_nearest_neighbor(np.asarray(pts))
+            thr = (spacing or 0.0) * threshold_factor
+        if not (thr > 0):
+            continue
+        for poly in _chain_points_to_polylines(pts, thr):
+            if len(poly) < 2:
+                continue
+            error_lines.append({
+                "type": "overlap" if kind == "overlap" else "gap",
+                "curve_type": "polygon",
+                "vertices": poly,
+                "closed": False,
+                "t_start": 0.0,
+                "t_end": float(len(poly) - 1),
+                "surface_id": surface_id,
+                "primitive_id": prim2.get(surface_id),
+                "curve_index": None,
+            })
+    return error_lines
+
+
+def plot_validation_error_lines(ax, result, *, axis=None, value=None,
+                                origin=None, normal=None, up=None,
+                                overlap_color="red", undefined_color="orange",
+                                contour_width=0.5, error_contour_style="solid",
+                                **kwargs):
+    """Draw validator-derived slice error lines on existing axes.
+
+    Convenience wrapper that runs :func:`validation_error_lines` and renders
+    the result with the standard error-line renderer. Extra keyword arguments
+    are forwarded to :func:`validation_error_lines`.
+    """
+    if not HAS_MATPLOTLIB:
+        raise ImportError("matplotlib is required for plotting")
+    lines = validation_error_lines(result, axis=axis, value=value, origin=origin,
+                                   normal=normal, up=up, **kwargs)
+    _draw_error_lines(ax, lines, overlap_color, undefined_color,
+                      contour_width, error_contour_style)
+    return ax
+
+
 # =============================================================================
 # Error constants
 # =============================================================================
@@ -1678,6 +1932,7 @@ def plot(model: 'Model',
          error_contour_style: str = 'dashed',
          error_mode: str = "none",
          error_layers: str = "auto",
+         error_source: str = "grid",
          universe_depth: int = -1,
          title: Optional[str] = None,
          save: Optional[str] = None,
@@ -1750,6 +2005,15 @@ def plot(model: 'Model',
             analytical/validator error lines in ``"full"`` mode. ``"pixels"``
             forces the pixel-grid error contours, ``"lines"`` forces the
             analytical error lines, and ``"both"`` draws both (debugging).
+        error_source: Source for the error *lines* layer: ``"grid"`` (default)
+            uses the C slice checker's analytical error lines; ``"validator"``
+            runs the transport-style geometry validator on the slice plane and
+            reconstructs the error lines from its structured events. Only
+            affects the lines layer (``error_layers`` selects which layers
+            draw); the pixel layer is unaffected. All undefined space (interior
+            gaps and exterior exits alike) is reported; to suppress exterior
+            exits for a graveyard-less model, call ``validate_slice`` directly
+            with ``allow_exterior_void=True`` and ``plot_validation_error_lines``.
         universe_depth: Universe hierarchy depth. ``-1`` selects the
             innermost/deepest cell at each pixel; ``0`` selects the root cell;
             positive values select that depth, falling back to the deepest
@@ -1782,6 +2046,8 @@ def plot(model: 'Model',
         raise ValueError("error_mode must be 'none', 'fast', or 'full'")
     if error_layers not in ("auto", "pixels", "lines", "both"):
         raise ValueError("error_layers must be 'auto', 'pixels', 'lines', or 'both'")
+    if error_source not in ("grid", "validator"):
+        raise ValueError("error_source must be 'grid' or 'validator'")
 
     # Decide which error layer(s) to render. "auto" prefers pixel contours in
     # fast mode and analytical error lines in full mode, so the two layers are
@@ -1795,6 +2061,13 @@ def plot(model: 'Model',
         show_error_pixels, show_error_lines = False, True
     else:  # "both"
         show_error_pixels, show_error_lines = True, True
+
+    # When the lines come from the validator, suppress the grid checker's
+    # analytical lines (drawn inside plot_slice_filled) and draw the
+    # validator-reconstructed lines afterwards instead.
+    draw_grid_lines = show_error_lines and error_source == "grid"
+    draw_validator_lines = (show_error_lines and error_source == "validator"
+                            and error_mode != "none")
 
     # Default to z=0 if no plane specified
     has_axis = axis is not None or value is not None
@@ -1890,7 +2163,7 @@ def plot(model: 'Model',
         error_contour_style=error_contour_style,
         show_errors=error_mode != "none",
         show_error_pixels=show_error_pixels,
-        show_error_lines=show_error_lines,
+        show_error_lines=draw_grid_lines,
         title=auto_title if title is None else title,
         xlabel=xlabel,
         ylabel=ylabel,
@@ -1905,6 +2178,26 @@ def plot(model: 'Model',
         contour_by=contour_by,
         **kwargs
     )
+
+    # Validator-sourced error lines: run the geometry validator on this slice
+    # plane and reconstruct error lines from its structured events.
+    if draw_validator_lines:
+        if axis is not None:
+            val_result = model.analysis.validate_slice(
+                axis=axis, value=value, bounds=bounds)
+            plot_validation_error_lines(
+                ax, val_result, axis=axis, value=value,
+                overlap_color=overlap_color, undefined_color=undefined_color,
+                contour_width=contour_width,
+                error_contour_style=error_contour_style)
+        else:
+            val_result = model.analysis.validate_slice(
+                origin=origin, normal=normal, up=up, bounds=bounds)
+            plot_validation_error_lines(
+                ax, val_result, origin=origin, normal=normal, up=up,
+                overlap_color=overlap_color, undefined_color=undefined_color,
+                contour_width=contour_width,
+                error_contour_style=error_contour_style)
 
     if show_cell_labels or show_material_labels or show_surface_labels:
         if 'nx' in grid and 'ny' in grid:
