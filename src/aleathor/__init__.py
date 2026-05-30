@@ -70,6 +70,7 @@ from .model import (
     Material,
     Universe,
     SpatialMode,
+    ValidationResult,
 )
 
 from .io import (
@@ -164,6 +165,7 @@ try:
         plot_slice_filled,
         plot_curve,
         plot_ray_path,
+        plot_validation_overlay,
         count_surfaces,
         count_cells,
         count_materials,
@@ -219,6 +221,7 @@ __all__ = [
     'Material',
     'Universe',
     'SpatialMode',
+    'ValidationResult',
     # I/O
     'load',
     'read_mcnp',
@@ -250,6 +253,7 @@ __all__ = [
     'plot_slice_filled',
     'plot_curve',
     'plot_ray_path',
+    'plot_validation_overlay',
     # Counting functions
     'count_surfaces',
     'count_cells',

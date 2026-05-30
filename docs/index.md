@@ -17,6 +17,7 @@ It focuses on inspecting existing MCNP and OpenMC-style geometry models, finding
 - [Concepts](CONCEPTS.md): user-facing geometry and API mental model.
 - [API Reference](API.md): find public classes, functions, and methods grouped by task.
 - [Architecture](ARCHITECTURE.md): contributor-facing internals and C/Python design.
+- [Geometry Validator Plan](GEOMETRY_VALIDATOR_PLAN.md): developer plan for MCNP-like transport-style geometry diagnostics in libalea.
 
 ## Installation
 

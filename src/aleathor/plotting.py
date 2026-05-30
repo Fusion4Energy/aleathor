@@ -775,6 +775,8 @@ def plot_slice_filled(grid_result: Dict[str, Any],
                       contour_width: float = 0.5,
                       contour_style: str = 'solid',
                       show_errors: bool = True,
+                      show_error_pixels: bool = True,
+                      show_error_lines: bool = True,
                       overlap_color: str = 'red',
                       undefined_color: str = 'orange',
                       error_contour_style: str = 'dashed',
@@ -997,10 +999,11 @@ def plot_slice_filled(grid_result: Dict[str, Any],
         _draw_grid_contours(ax, contour_ids, errors, n_horiz, n_vert,
                            h_min, h_max, v_min, v_max,
                            contour_color, contour_width, contour_style,
-                           show_errors, overlap_color, undefined_color,
+                           show_errors and show_error_pixels,
+                           overlap_color, undefined_color,
                            error_contour_style)
 
-    if show_errors and 'error_lines' in grid_result:
+    if show_errors and show_error_lines and 'error_lines' in grid_result:
         _draw_error_lines(ax, grid_result['error_lines'],
                           overlap_color, undefined_color,
                           contour_width, error_contour_style)
@@ -1204,6 +1207,115 @@ def _draw_error_lines(ax, error_lines, overlap_color: str, undefined_color: str,
                                          linewidths=lw, linestyles=linestyle))
     for arc in arcs:
         ax.add_patch(arc)
+
+
+# =============================================================================
+# Validator-result overlay
+# =============================================================================
+
+# Per-error-type marker styling for validator overlays. Gaps are red, overlaps
+# orange, non-adjacent transitions a distinct magenta, and ambiguous boundaries
+# a low-emphasis warning style (not a definite error).
+_VALIDATION_STYLES = {
+    "undefined_after_crossing": dict(marker="x", color="red", label="undefined"),
+    "overlap_after_crossing":   dict(marker="o", color="darkorange",
+                                     facecolors="none", label="overlap"),
+    "non_adjacent_transition":  dict(marker="^", color="magenta", label="non-adjacent"),
+    "missing_neighbor":         dict(marker="+", color="crimson", label="missing neighbor"),
+    "ambiguous_boundary":       dict(marker="s", color="gray", alpha=0.5,
+                                     facecolors="none", label="ambiguous"),
+}
+
+
+def _validation_plane_basis(axis, value, origin, normal, up):
+    """Return (origin, u_axis, v_axis) for projecting 3D error points to 2D.
+
+    Mirrors the C slice-plane convention (alea_slice_plane_init / _init_axis):
+    v_axis is `up` orthogonalized to the normal and u_axis = v_axis x normal.
+    """
+    if axis is not None:
+        axis = str(axis).lower()
+        # (origin, u_axis, v_axis) matching alea_slice_plane_init_axis.
+        if axis == "z":
+            return np.array([0.0, 0.0, value]), np.array([1.0, 0, 0]), np.array([0, 1.0, 0])
+        if axis == "y":
+            return np.array([0.0, value, 0.0]), np.array([1.0, 0, 0]), np.array([0, 0, 1.0])
+        return np.array([value, 0.0, 0.0]), np.array([0, 1.0, 0]), np.array([0, 0, 1.0])
+
+    if origin is None or normal is None:
+        raise ValueError("Specify axis+value or origin+normal for the overlay")
+    if up is None:
+        up = (0.0, 0.0, 1.0)
+    o = np.asarray(origin, dtype=float)
+    n = np.asarray(normal, dtype=float)
+    n = n / np.linalg.norm(n)
+    upv = np.asarray(up, dtype=float)
+    v_axis = upv - np.dot(upv, n) * n
+    v_axis = v_axis / np.linalg.norm(v_axis)
+    u_axis = np.cross(v_axis, n)
+    u_axis = u_axis / np.linalg.norm(u_axis)
+    return o, u_axis, v_axis
+
+
+def plot_validation_overlay(ax, result, *, axis=None, value=None, origin=None,
+                            normal=None, up=None, point="sample",
+                            types=None, size=40, legend=False):
+    """Overlay geometry-validator errors as markers on an existing slice axes.
+
+    Projects each error point onto the slice plane and draws one marker per
+    error, styled by error type (gaps red, overlaps orange, non-adjacent
+    transitions magenta, ambiguous boundaries a low-emphasis warning style).
+    The plane must match the slice drawn on ``ax``.
+
+    Args:
+        ax: Matplotlib axes already showing the slice.
+        result: A :class:`ValidationResult` or the raw validator dict.
+        axis, value: Axis-aligned slice plane (alternative to origin+normal).
+        origin, normal, up: Arbitrary slice plane.
+        point: Which error point to plot: ``"sample"`` (post-crossing,
+            default) or ``"crossing"``.
+        types: Optional iterable of error-type names to restrict the overlay.
+        size: Marker size.
+        legend: If True, add a legend for the error types drawn.
+
+    Returns:
+        The axes.
+    """
+    if not HAS_MATPLOTLIB:
+        raise ImportError("matplotlib is required for plotting")
+
+    errors = result.errors if hasattr(result, "errors") else result.get("errors", [])
+    if point not in ("sample", "crossing"):
+        raise ValueError("point must be 'sample' or 'crossing'")
+    key = "sample_point" if point == "sample" else "crossing_point"
+
+    o, u_axis, v_axis = _validation_plane_basis(axis, value, origin, normal, up)
+
+    allowed = set(types) if types is not None else None
+    grouped: Dict[str, list] = {}
+    for err in errors:
+        etype = err.get("type", "unknown")
+        if allowed is not None and etype not in allowed:
+            continue
+        p = np.asarray(err.get(key), dtype=float) - o
+        grouped.setdefault(etype, []).append((float(np.dot(p, u_axis)),
+                                              float(np.dot(p, v_axis))))
+
+    drawn = False
+    for etype, pts in grouped.items():
+        if not pts:
+            continue
+        style = dict(_VALIDATION_STYLES.get(
+            etype, dict(marker=".", color="black", label=etype)))
+        label = style.pop("label", etype)
+        us = [p[0] for p in pts]
+        vs = [p[1] for p in pts]
+        ax.scatter(us, vs, s=size, label=label, zorder=5, **style)
+        drawn = True
+
+    if legend and drawn:
+        ax.legend(loc="upper right", fontsize=8)
+    return ax
 
 
 # =============================================================================
@@ -1565,6 +1677,7 @@ def plot(model: 'Model',
          undefined_color: str = 'orange',
          error_contour_style: str = 'dashed',
          error_mode: str = "none",
+         error_layers: str = "auto",
          universe_depth: int = -1,
          title: Optional[str] = None,
          save: Optional[str] = None,
@@ -1631,6 +1744,12 @@ def plot(model: 'Model',
             ``"fast"`` uses fast coverage/error arrays, and ``"full"`` uses
             exact coverage plus boundary filtering, component classification,
             and analytical error lines.
+        error_layers: Which error layer(s) to draw, to avoid the double-line
+            effect of rendering both pixel and analytical errors. ``"auto"``
+            (default) draws pixel-error contours in ``"fast"`` mode and the
+            analytical/validator error lines in ``"full"`` mode. ``"pixels"``
+            forces the pixel-grid error contours, ``"lines"`` forces the
+            analytical error lines, and ``"both"`` draws both (debugging).
         universe_depth: Universe hierarchy depth. ``-1`` selects the
             innermost/deepest cell at each pixel; ``0`` selects the root cell;
             positive values select that depth, falling back to the deepest
@@ -1661,6 +1780,21 @@ def plot(model: 'Model',
     color_by = _normalize_color_by(color_by)
     if error_mode not in ("none", "fast", "full"):
         raise ValueError("error_mode must be 'none', 'fast', or 'full'")
+    if error_layers not in ("auto", "pixels", "lines", "both"):
+        raise ValueError("error_layers must be 'auto', 'pixels', 'lines', or 'both'")
+
+    # Decide which error layer(s) to render. "auto" prefers pixel contours in
+    # fast mode and analytical error lines in full mode, so the two layers are
+    # not drawn on top of each other by default.
+    if error_layers == "auto":
+        show_error_pixels = error_mode == "fast"
+        show_error_lines = error_mode != "fast"
+    elif error_layers == "pixels":
+        show_error_pixels, show_error_lines = True, False
+    elif error_layers == "lines":
+        show_error_pixels, show_error_lines = False, True
+    else:  # "both"
+        show_error_pixels, show_error_lines = True, True
 
     # Default to z=0 if no plane specified
     has_axis = axis is not None or value is not None
@@ -1755,6 +1889,8 @@ def plot(model: 'Model',
         undefined_color=undefined_color,
         error_contour_style=error_contour_style,
         show_errors=error_mode != "none",
+        show_error_pixels=show_error_pixels,
+        show_error_lines=show_error_lines,
         title=auto_title if title is None else title,
         xlabel=xlabel,
         ylabel=ylabel,

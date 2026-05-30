@@ -575,11 +575,208 @@ class VoidApi:
         return voids._c_result.add_graveyard()
 
 
+class ValidationResult:
+    """Structured result of a geometry validation run.
+
+    Thin, Matplotlib-free wrapper over the raw dict returned by the C
+    validator. The raw dict is preserved on :attr:`data`; the wrapper only
+    adds convenience accessors. Error entries are plain dicts with keys such as
+    ``type``, ``previous_cell_id``, ``found_cell_id``,
+    ``expected_neighbor_cell_id``, ``surface_id``, ``crossing_point``,
+    ``sample_point``, ``direction`` and ``universe_depth``.
+    """
+
+    #: Error type names emitted by the validator, in enum order.
+    ERROR_TYPES = (
+        "undefined_after_crossing",
+        "overlap_after_crossing",
+        "non_adjacent_transition",
+        "missing_neighbor",
+        "ambiguous_boundary",
+    )
+
+    def __init__(self, data: Dict[str, Any]):
+        self.data = data
+
+    @property
+    def errors(self) -> List[Dict[str, Any]]:
+        """List of error dicts."""
+        return self.data.get("errors", [])
+
+    @property
+    def truncated(self) -> bool:
+        """True if collection stopped at ``max_errors`` before completion."""
+        return bool(self.data.get("truncated", False))
+
+    @property
+    def stats(self) -> Dict[str, Any]:
+        """Run counters (crossings checked, adjacency hits, exact queries, ...)."""
+        return {k: v for k, v in self.data.items() if k != "errors"}
+
+    @property
+    def summary(self) -> Dict[str, int]:
+        """Count of errors per type plus a ``total`` entry."""
+        out: Dict[str, int] = {}
+        for err in self.errors:
+            name = err.get("type", "unknown")
+            out[name] = out.get(name, 0) + 1
+        out["total"] = len(self.errors)
+        return out
+
+    def filter(self, type: Optional[str] = None) -> List[Dict[str, Any]]:
+        """Return errors, optionally restricted to a single ``type`` name."""
+        if type is None:
+            return list(self.errors)
+        return [e for e in self.errors if e.get("type") == type]
+
+    def by_type(self) -> Dict[str, List[Dict[str, Any]]]:
+        """Group errors into ``{type_name: [errors]}``."""
+        out: Dict[str, List[Dict[str, Any]]] = {}
+        for err in self.errors:
+            out.setdefault(err.get("type", "unknown"), []).append(err)
+        return out
+
+    def __len__(self) -> int:
+        return len(self.errors)
+
+    def __bool__(self) -> bool:
+        return len(self.errors) > 0
+
+    def __iter__(self):
+        return iter(self.errors)
+
+    def __repr__(self) -> str:
+        parts = [f"{name}={count}" for name, count in self.summary.items()
+                 if name != "total" and count]
+        body = ", ".join(parts) if parts else "no errors"
+        suffix = ", truncated" if self.truncated else ""
+        return f"<ValidationResult {len(self.errors)} errors ({body}){suffix}>"
+
+
 class AnalysisApi:
     """Diagnostics and analysis operations for a model."""
 
     def __init__(self, model: 'Model'):
         self._model = model
+
+    def _validator_options(self, *, ray_count, seed, universe_depth, strict,
+                           allow_exterior_void, hierarchical, max_errors,
+                           max_crossings, sample_offset, t_max) -> Dict[str, Any]:
+        return {
+            "ray_count": ray_count,
+            "seed": seed,
+            "universe_depth": universe_depth,
+            "strict": strict,
+            "allow_exterior_void": allow_exterior_void,
+            "hierarchical": hierarchical,
+            "max_errors": max_errors,
+            "max_crossings": max_crossings,
+            "sample_offset": sample_offset,
+            "t_max": t_max,
+        }
+
+    def validate_geometry(self, *, ray_count: int = 10000, seed: int = 0,
+                          universe_depth: int = -1, strict: bool = True,
+                          allow_exterior_void: bool = False,
+                          hierarchical: bool = False, max_errors: int = 10000,
+                          max_crossings: int = 0, sample_offset: float = 0.0,
+                          t_max: float = 0.0) -> ValidationResult:
+        """Transport-style geometry validation with auto-generated rays.
+
+        Casts ``ray_count`` deterministic rays (seeded by ``seed``) through the
+        model and classifies every surface crossing, reporting gaps, overlaps,
+        non-adjacent transitions, missing neighbors and ambiguous boundaries.
+        Results are reproducible for a fixed seed and ray count.
+        """
+        model = self._model
+        model._ensure_query_caches()
+        opts = self._validator_options(
+            ray_count=ray_count, seed=seed, universe_depth=universe_depth,
+            strict=strict, allow_exterior_void=allow_exterior_void,
+            hierarchical=hierarchical, max_errors=max_errors,
+            max_crossings=max_crossings, sample_offset=sample_offset, t_max=t_max)
+        return ValidationResult(model._sys.validate_geometry(options=opts))
+
+    def validate_ray(self, origin: Tuple[float, float, float],
+                     direction: Tuple[float, float, float], *,
+                     t_max: float = 0.0, universe_depth: int = -1,
+                     strict: bool = True, allow_exterior_void: bool = False,
+                     hierarchical: bool = False, max_errors: int = 10000,
+                     max_crossings: int = 0,
+                     sample_offset: float = 0.0) -> ValidationResult:
+        """Validate geometry along a single ray from ``origin`` in ``direction``."""
+        model = self._model
+        model._ensure_query_caches()
+        opts = self._validator_options(
+            ray_count=0, seed=0, universe_depth=universe_depth, strict=strict,
+            allow_exterior_void=allow_exterior_void, hierarchical=hierarchical,
+            max_errors=max_errors, max_crossings=max_crossings,
+            sample_offset=sample_offset, t_max=t_max)
+        ox, oy, oz = origin
+        dx, dy, dz = direction
+        return ValidationResult(model._sys.validate_geometry_ray(
+            ox, oy, oz, dx, dy, dz, t_max, options=opts))
+
+    def validate_slice(self, *, axis: Optional[str] = None,
+                       value: Optional[float] = None,
+                       origin: Optional[Tuple[float, float, float]] = None,
+                       normal: Optional[Tuple[float, float, float]] = None,
+                       up: Optional[Tuple[float, float, float]] = None,
+                       bounds: Optional[Tuple[float, float, float, float]] = None,
+                       universe_depth: int = -1, strict: bool = True,
+                       allow_exterior_void: bool = False,
+                       hierarchical: bool = False, max_errors: int = 10000,
+                       sample_offset: float = 0.0) -> ValidationResult:
+        """Validate geometry by sampling boundary curves on a slice plane.
+
+        Accepts the same plane specification as :meth:`SliceApi.curves`: either
+        ``axis`` + ``value`` for an axis-aligned slice, or ``origin`` +
+        ``normal`` (+ optional ``up``) for an arbitrary plane. ``bounds`` is
+        required. Catches hidden nested overlaps that random rays can miss.
+        """
+        model = self._model
+        model._ensure_query_caches()
+        if bounds is None:
+            raise ValueError("bounds is required")
+
+        axis, value = SliceApi._axis_value(axis, value)
+        has_axis = axis is not None
+        has_plane = origin is not None or normal is not None
+        if int(has_axis) + int(has_plane) != 1:
+            raise ValueError("Specify either axis+value or origin+normal")
+
+        if has_axis:
+            origin, normal, up = self._axis_plane(axis, value)
+        elif up is None:
+            up = (0.0, 0.0, 1.0)
+
+        opts = self._validator_options(
+            ray_count=0, seed=0, universe_depth=universe_depth, strict=strict,
+            allow_exterior_void=allow_exterior_void, hierarchical=hierarchical,
+            max_errors=max_errors, max_crossings=0, sample_offset=sample_offset,
+            t_max=0.0)
+        u_min, u_max, v_min, v_max = bounds
+        return ValidationResult(model._sys.validate_geometry_slice(
+            origin, normal, up, u_min, u_max, v_min, v_max, options=opts))
+
+    @staticmethod
+    def _axis_plane(axis: str, value: float):
+        """Convert an axis-aligned slice to (origin, normal, up).
+
+        Mirrors the bounds convention of :meth:`SliceApi.curves`: for axis 'z'
+        bounds are (x_min, x_max, y_min, y_max), so the in-plane axes are
+        (x, y); for 'y' they are (x, z); for 'x' they are (y, z).
+        """
+        # The C slice plane derives v_axis from `up` and u_axis = v_axis x normal
+        # (right-handed). These choices reproduce the axis-aligned convention of
+        # alea_slice_plane_init_axis: z -> (u=x, v=y), y -> (u=x, v=z),
+        # x -> (u=y, v=z). The y normal is flipped so the cross product keeps
+        # u pointing along +x rather than -x.
+        if axis == "z":
+            return (0.0, 0.0, value), (0.0, 0.0, 1.0), (0.0, 1.0, 0.0)
+        if axis == "y":
+            return (0.0, value, 0.0), (0.0, -1.0, 0.0), (0.0, 0.0, 1.0)
+        return (value, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0)
 
     def find_overlaps(self, max_pairs: int = 100) -> List[Tuple[Cell, Cell]]:
         model = self._model

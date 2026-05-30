@@ -241,6 +241,7 @@ static int ensure_query_acceleration(AleaTHORSystemObject* self) {
 #include "_bind_slice.c"
 #include "_bind_inspect.c"
 #include "_bind_mesh.c"
+#include "_bind_geo_validator.c"
 
 /* ============================================================================
  * AleaTHORSystem Getters/Setters Table
@@ -717,6 +718,23 @@ static PyMethodDef AleaTHORSystem_methods[] = {
      METH_VARARGS | METH_KEYWORDS,
      "raycast_cell_aware(ox, oy, oz, dx, dy, dz, t_max=0) -> list of segments\n\n"
      "Cell-aware raycast using per-cell surface index. More efficient than global raycast."},
+
+    /* Geometry validator */
+    {"validate_geometry", (PyCFunction)AleaTHORSystem_validate_geometry,
+     METH_VARARGS | METH_KEYWORDS,
+     "validate_geometry(options=None) -> dict\n\n"
+     "Transport-style geometry validation with auto-generated rays.\n"
+     "options is a dict: ray_count, seed, universe_depth, max_errors, max_crossings,\n"
+     "sample_offset, t_max, strict, allow_exterior_void, hierarchical.\n"
+     "Returns {errors, crossings_checked, adjacency_hits, exact_queries, ambiguous_crossings, truncated}."},
+    {"validate_geometry_ray", (PyCFunction)AleaTHORSystem_validate_geometry_ray,
+     METH_VARARGS | METH_KEYWORDS,
+     "validate_geometry_ray(ox, oy, oz, dx, dy, dz, t_max=0, options=None) -> dict\n\n"
+     "Validate geometry along a single ray."},
+    {"validate_geometry_slice", (PyCFunction)AleaTHORSystem_validate_geometry_slice,
+     METH_VARARGS | METH_KEYWORDS,
+     "validate_geometry_slice(origin, normal, up, u_min, u_max, v_min, v_max, options=None) -> dict\n\n"
+     "Validate geometry by sampling the analytical boundary curves on a slice plane."},
 
     /* Grid overlap check */
     {"check_grid_overlaps", (PyCFunction)AleaTHORSystem_check_grid_overlaps,

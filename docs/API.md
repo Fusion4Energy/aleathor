@@ -231,6 +231,97 @@ Find overlapping cell pairs by statistical sampling.
 
 ---
 
+## Geometry Validation
+
+Transport-style geometry validation casts rays (or samples a slice plane) and
+classifies every surface crossing, catching the same class of errors a particle
+transport code exposes during tracking: gaps, overlaps, and invalid transitions.
+It is opt-in and does not affect ordinary queries or plotting.
+
+### model.analysis.validate_geometry
+
+```python
+model.analysis.validate_geometry(
+    *,
+    ray_count: int = 10000,
+    seed: int = 0,
+    universe_depth: int = -1,
+    strict: bool = True,
+    allow_exterior_void: bool = False,
+    hierarchical: bool = False,
+    max_errors: int = 10000,
+    max_crossings: int = 0,
+    sample_offset: float = 0.0,
+    t_max: float = 0.0,
+) -> ValidationResult
+```
+
+Cast `ray_count` deterministic rays (seeded by `seed`) and validate every
+crossing. Results are reproducible for a fixed seed and ray count. Set
+`allow_exterior_void=True` for models without a graveyard so rays leaving the
+geometry are not reported as undefined space.
+
+### model.analysis.validate_ray
+
+```python
+model.analysis.validate_ray(origin, direction, *, t_max=0.0, **options) -> ValidationResult
+```
+
+Validate geometry along a single ray. Accepts the same keyword options as
+`validate_geometry` (except `ray_count`/`seed`).
+
+### model.analysis.validate_slice
+
+```python
+model.analysis.validate_slice(
+    *, axis=None, value=None, origin=None, normal=None, up=None,
+    bounds=None, **options,
+) -> ValidationResult
+```
+
+Validate by sampling the analytical boundary curves on a slice plane. Accepts
+the same plane specification as `model.slice.curves` (`axis`+`value` or
+`origin`+`normal`); `bounds` is required. Catches hidden nested overlaps that
+random rays can miss.
+
+### ValidationResult
+
+A Matplotlib-free wrapper over the raw validator dict (`result.data`):
+
+| Member | Description |
+| --- | --- |
+| `errors` | List of error dicts. |
+| `summary` | `{error_type: count, "total": n}`. |
+| `stats` | Run counters: `crossings_checked`, `adjacency_hits`, `exact_queries`, `ambiguous_crossings`, `truncated`. |
+| `truncated` | `True` if collection stopped at `max_errors`. |
+| `filter(type=...)` | Errors, optionally restricted to one type. |
+| `by_type()` | `{type: [errors]}`. |
+| `len(result)`, `bool(result)`, iteration | Number of errors / has-errors / iterate errors. |
+
+Each error dict contains: `type`, `type_id`, `previous_cell_id`,
+`found_cell_id`, `expected_neighbor_cell_id`, `secondary_cell_id`,
+`found_cell_count`, `surface_id`, `universe_id`, `universe_depth`,
+`crossing_point`, `sample_point`, `direction`, `t`, `offset`, `flags`,
+`flag_names`. Error `type` values are: `undefined_after_crossing`,
+`overlap_after_crossing`, `non_adjacent_transition`, `missing_neighbor`,
+`ambiguous_boundary`.
+
+### Plotting validator results
+
+```python
+ax = model.plot(axis="z", value=0.0, bounds=(-10, 10, -10, 10))
+result = model.analysis.validate_geometry(ray_count=5000)
+ath.plot_validation_overlay(ax, result, axis="z", value=0.0, legend=True)
+```
+
+`plot_validation_overlay` projects each error point onto the slice plane and
+draws per-type markers. The `model.plot` argument `error_layers`
+(`"auto"`/`"pixels"`/`"lines"`/`"both"`) controls whether pixel-grid error
+contours, analytical error lines, or both are drawn, avoiding the double-line
+effect in `error_mode="full"`.
+
+---
+
 ## Ray Tracing
 
 ### model.trace
