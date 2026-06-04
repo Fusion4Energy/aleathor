@@ -50,6 +50,23 @@ def _is_inline_backend() -> bool:
     return 'inline' in backend or 'nbagg' in backend or 'ipympl' in backend
 
 
+def _finish_own_figure(fig, own_fig: bool, save: Optional[str]) -> None:
+    """Display/save a figure a plot function created itself.
+
+    Only acts when ``own_fig`` is True (the caller did not pass their own Axes).
+    On an inline backend the figure is closed so that the returned ``Figure``
+    is rendered by the notebook exactly once, instead of being auto-displayed
+    at cell end *and* again as the cell's return value (the "plotted twice" bug).
+    """
+    if save:
+        fig.savefig(save, dpi=150, bbox_inches='tight')
+    elif own_fig:
+        if _is_inline_backend():
+            plt.close(fig)
+        else:
+            plt.show()
+
+
 def _material_palette(n: int):
     """Return ``n`` distinct colors for material legends.
 
@@ -2291,4 +2308,212 @@ def plot_views(model: 'Model',
     elif not _is_inline_backend():
         plt.show()
 
+    return fig
+
+
+# =============================================================================
+# Nuclide cross-section plotting
+# =============================================================================
+
+# Common ENDF MT numbers -> human-readable labels (for integer reactions).
+_MT_LABELS = {
+    1: "total", 2: "elastic", 16: "(n,2n)", 17: "(n,3n)", 18: "fission",
+    27: "absorption", 101: "disappearance", 102: "(n,γ)", 103: "(n,p)",
+    107: "(n,α)",
+}
+
+# Named reactions -> either a Nuclide method name or an MT number.
+# All entries are true cross sections (barns) so they share one y-axis.
+_NAMED_REACTIONS = {
+    "total":      ("xs_total", None),
+    "elastic":    ("xs_elastic", None),
+    "absorption": ("xs_absorption", None),
+    "fission":    (None, 18),
+    "capture":    (None, 102),
+}
+
+
+def _eval_nuclide_reaction(nuclide, reaction, grid):
+    """Return ``(label, [xs...])`` for one reaction over an energy grid.
+
+    ``reaction`` is a named reaction (see ``_NAMED_REACTIONS``) or an int
+    ENDF MT number (evaluated via ``nuclide.xs_reaction``).
+    """
+    if isinstance(reaction, bool):
+        raise TypeError("reaction must be a name or MT integer, not bool")
+    if isinstance(reaction, int):
+        label = _MT_LABELS.get(reaction, f"MT={reaction}")
+        return label, [nuclide.xs_reaction(reaction, e) for e in grid]
+
+    key = str(reaction).lower()
+    if key not in _NAMED_REACTIONS:
+        allowed = ", ".join(sorted(_NAMED_REACTIONS))
+        raise ValueError(
+            f"unknown reaction {reaction!r}; use an MT integer or one of: {allowed}"
+        )
+    method_name, mt = _NAMED_REACTIONS[key]
+    if mt is not None:
+        return key, [nuclide.xs_reaction(mt, e) for e in grid]
+    method = getattr(nuclide, method_name)
+    return key, [method(e) for e in grid]
+
+
+def plot_nuclide_xs(nuclide,
+                    reactions=None,
+                    *,
+                    ax: Optional['Axes'] = None,
+                    energy_range: Optional[Tuple[float, float]] = None,
+                    loglog: bool = True,
+                    save: Optional[str] = None,
+                    title: Optional[str] = None,
+                    **kwargs):
+    """Plot a nuclide's microscopic cross sections (barns) vs energy (MeV).
+
+    Args:
+        nuclide: A ``Nuclide`` (anything exposing ``energy_grid()`` and the
+            ``xs_*`` query methods).
+        reactions: Reaction name(s) or ENDF MT number(s) to plot. Names:
+            ``"total"``, ``"elastic"``, ``"absorption"``, ``"fission"``,
+            ``"capture"``. Integers are treated as MT numbers. A single
+            value or a list is accepted. Defaults to total/elastic/absorption
+            (plus fission when the nuclide is fissile).
+        ax: Existing Axes to draw on; a new figure is created if omitted.
+        energy_range: Optional ``(emin, emax)`` in MeV restricting the grid.
+        loglog: Use log-log axes (default True).
+        save: Save the figure to this path instead of showing it.
+        title: Plot title (defaults to the nuclide's ZAID).
+        **kwargs: Forwarded to ``Axes.plot`` for every reaction line.
+
+    Returns:
+        The matplotlib ``Figure``.
+    """
+    if not HAS_MATPLOTLIB:
+        raise ImportError("matplotlib is required for plotting")
+
+    if reactions is None:
+        reactions = ["total", "elastic", "absorption"]
+        if getattr(nuclide, "is_fissile", False):
+            reactions.append("fission")
+    elif isinstance(reactions, (str, int)):
+        reactions = [reactions]
+
+    grid = nuclide.energy_grid()
+    if energy_range is not None:
+        emin, emax = energy_range
+        grid = [e for e in grid if emin <= e <= emax]
+    if not grid:
+        raise ValueError("no energy grid points in the requested range")
+
+    own_fig = ax is None
+    if own_fig:
+        fig, ax = plt.subplots(figsize=(8, 6))
+    else:
+        fig = ax.figure
+
+    for reaction in reactions:
+        label, ys = _eval_nuclide_reaction(nuclide, reaction, grid)
+        ax.plot(grid, ys, label=label, **kwargs)
+
+    if loglog:
+        ax.set_xscale("log")
+        ax.set_yscale("log")
+    ax.set_xlabel("Energy (MeV)")
+    ax.set_ylabel("Cross section (barns)")
+    zaid = getattr(nuclide, "zaid", "nuclide")
+    ax.set_title(title if title is not None else f"{zaid} cross sections")
+    ax.legend()
+    ax.grid(True, which="both", alpha=0.3)
+
+    _finish_own_figure(fig, own_fig, save)
+    return fig
+
+
+def plot_material_xs(material,
+                     xsdir,
+                     reactions=None,
+                     *,
+                     density: Optional[float] = None,
+                     density_unit: Optional[str] = None,
+                     default_library: Optional[str] = None,
+                     ax: Optional['Axes'] = None,
+                     energy_range: Optional[Tuple[float, float]] = None,
+                     loglog: bool = True,
+                     save: Optional[str] = None,
+                     title: Optional[str] = None,
+                     **kwargs):
+    """Plot a material's macroscopic cross sections (cm⁻¹) vs energy (MeV).
+
+    The material's composition and density are converted to per-nuclide number
+    densities (atoms/barn-cm), and each macroscopic cross section is summed as
+    Σᵢ Nᵢ·σᵢ(E) over the union of the nuclides' energy grids.
+
+    Args:
+        material: A geometry ``Material``.
+        xsdir: An ``XsDir`` (or a path string) providing the ACE data.
+        reactions: Reaction name(s) or ENDF MT number(s) — same vocabulary as
+            :func:`plot_nuclide_xs`. Defaults to total/elastic/absorption
+            (plus fission when any constituent nuclide is fissile).
+        density: Density magnitude; defaults to the material's stored density.
+        density_unit: ``"g/cm3"`` or ``"atoms/b-cm"`` (see
+            :func:`aleathor.nucdata.material_number_densities`).
+        default_library: Library suffix for entries that lack one.
+        ax: Existing Axes to draw on; a new figure is created if omitted.
+        energy_range: Optional ``(emin, emax)`` in MeV restricting the grid.
+        loglog: Use log-log axes (default True).
+        save: Save the figure to this path instead of showing it.
+        title: Plot title (defaults to the material's name/id).
+        **kwargs: Forwarded to ``Axes.plot`` for every reaction line.
+
+    Returns:
+        The matplotlib ``Figure``.
+    """
+    if not HAS_MATPLOTLIB:
+        raise ImportError("matplotlib is required for plotting")
+
+    from .nucdata import material_number_densities
+    components = material_number_densities(
+        material, xsdir, density=density, density_unit=density_unit,
+        default_library=default_library,
+    )
+
+    if reactions is None:
+        reactions = ["total", "elastic", "absorption"]
+        if any(getattr(nuc, "is_fissile", False) for nuc, _ in components):
+            reactions.append("fission")
+    elif isinstance(reactions, (str, int)):
+        reactions = [reactions]
+
+    grid = sorted(set().union(*(nuc.energy_grid() for nuc, _ in components)))
+    if energy_range is not None:
+        emin, emax = energy_range
+        grid = [e for e in grid if emin <= e <= emax]
+    if not grid:
+        raise ValueError("no energy grid points in the requested range")
+
+    own_fig = ax is None
+    if own_fig:
+        fig, ax = plt.subplots(figsize=(8, 6))
+    else:
+        fig = ax.figure
+
+    for reaction in reactions:
+        macro = [0.0] * len(grid)
+        label = None
+        for nuc, number_density in components:
+            label, micro = _eval_nuclide_reaction(nuc, reaction, grid)
+            for k, sigma in enumerate(micro):
+                macro[k] += number_density * sigma
+        ax.plot(grid, macro, label=label, **kwargs)
+
+    if loglog:
+        ax.set_xscale("log")
+        ax.set_yscale("log")
+    ax.set_xlabel("Energy (MeV)")
+    ax.set_ylabel("Macroscopic cross section (cm$^{-1}$)")
+    name = getattr(material, "name", None) or f"material {getattr(material, 'id', '')}"
+    ax.set_title(title if title is not None else f"{name} macroscopic cross sections")
+    ax.legend()
+    ax.grid(True, which="both", alpha=0.3)
+
+    _finish_own_figure(fig, own_fig, save)
     return fig

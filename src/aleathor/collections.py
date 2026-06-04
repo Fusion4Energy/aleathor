@@ -26,6 +26,35 @@ except ImportError:
     _alea = None
 
 
+def _coerce_universe_id(value) -> Optional[int]:
+    """Coerce a universe-like value to a positive universe ID, or ``None``.
+
+    Accepts an int ID, ``None`` (meaning "no fill"), or any object exposing
+    an integer ``.id`` (a ``Universe`` or ``UniverseView``). This mirrors the
+    way ``Material`` objects are accepted wherever a material is expected, so
+    you can fill a cell with a universe object instead of juggling raw IDs.
+
+    Raises:
+        TypeError: if ``value`` is neither an int, ``None``, nor an object
+            with an ``.id`` attribute.
+        ValueError: if the resolved ID is not a positive integer.
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise TypeError("fill universe must be an int ID or Universe, not bool")
+    if not isinstance(value, int) and hasattr(value, 'id'):
+        value = value.id
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise TypeError(
+            "fill must be a universe ID (int) or Universe object, "
+            f"got {type(value).__name__}"
+        )
+    if value <= 0:
+        raise ValueError("fill universe must be a positive integer, or None")
+    return value
+
+
 @dataclass
 class Cell:
     """Mutable view of a cell in the model.
@@ -114,11 +143,12 @@ class Cell:
         return fill if fill > 0 else None
 
     @fill.setter
-    def fill(self, value: Optional[int]) -> None:
-        if value is not None and value <= 0:
-            raise ValueError("fill universe must be a positive integer, or None")
-        fill_id = value if value is not None else 0
-        self._model._sys.set_fill(self._index, fill_id, 0)
+    def fill(self, value) -> None:
+        """Set the fill. Accepts a universe ID, a Universe/UniverseView object,
+        or ``None`` to remove the fill — mirroring how ``material`` accepts a
+        Material object."""
+        fill_id = _coerce_universe_id(value)
+        self._model._sys.set_fill(self._index, fill_id if fill_id is not None else 0, 0)
         self._invalidate_cache()
 
     @property
@@ -264,16 +294,8 @@ class Cell:
             universe: Universe object or universe ID (int).
             transform: Transform ID to apply (default 0 = identity).
         """
-        from .model import Universe
-        if isinstance(universe, Universe):
-            fill_id = universe.id
-        elif isinstance(universe, int):
-            fill_id = universe
-        else:
-            raise TypeError(
-                f"Expected Universe or int, got {type(universe).__name__}"
-            )
-        if fill_id <= 0:
+        fill_id = _coerce_universe_id(universe)
+        if fill_id is None:
             raise ValueError("fill universe must be a positive integer")
 
         self._model._sys.set_fill(self._index, fill_id, transform)

@@ -32,7 +32,11 @@ Example:
 """
 
 from __future__ import annotations
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Tuple
+
+# Physical constants for mass-density -> number-density conversion.
+AVOGADRO = 6.02214076e23          # 1/mol
+NEUTRON_MASS_AMU = 1.00866491588  # atomic mass of the neutron (amu); AWR * this = nuclide mass
 
 try:
     import _alea
@@ -239,6 +243,37 @@ class Nuclide:
         """Get neutron yield for reaction MT at energy (MeV)."""
         return self._nuc.reaction_yield(mt, energy)
 
+    def plot_xs(self, reactions=None, *, ax=None, energy_range=None,
+                loglog: bool = True, save: Optional[str] = None,
+                title: Optional[str] = None, **kwargs):
+        """Plot this nuclide's microscopic cross sections (barns) vs energy (MeV).
+
+        Args:
+            reactions: Reaction name(s) or ENDF MT number(s) to plot. Names:
+                ``"total"``, ``"elastic"``, ``"absorption"``, ``"fission"``,
+                ``"capture"``. Integers are treated as MT numbers (via
+                :meth:`xs_reaction`). A single value or a list is accepted.
+                Defaults to total/elastic/absorption (plus fission if fissile).
+            ax: Existing matplotlib Axes to draw on (a new figure is created
+                if omitted).
+            energy_range: Optional ``(emin, emax)`` in MeV to restrict the grid.
+            loglog: Use log-log axes (default True).
+            save: Save the figure to this path instead of showing it.
+            title: Plot title (defaults to the ZAID).
+            **kwargs: Forwarded to ``Axes.plot`` for each reaction line.
+
+        Returns:
+            The matplotlib ``Figure``.
+
+        Example:
+            u235 = Nuclide(xsdir, "92235.80c")
+            u235.plot_xs()
+            u235.plot_xs(["total", "fission", 102])
+        """
+        from .plotting import plot_nuclide_xs
+        return plot_nuclide_xs(self, reactions, ax=ax, energy_range=energy_range,
+                               loglog=loglog, save=save, title=title, **kwargs)
+
     def __repr__(self) -> str:
         return f"Nuclide('{self.zaid}', Z={self.Z}, A={self.A})"
 
@@ -444,3 +479,108 @@ def reaction_classify(mt: int) -> str:
     if _alea is None:
         raise RuntimeError("Native extension not available")
     return _alea.reaction_classify(mt)
+
+
+def material_number_densities(
+    material,
+    xsdir,
+    *,
+    density: Optional[float] = None,
+    density_unit: Optional[str] = None,
+    default_library: Optional[str] = None,
+) -> List[Tuple['Nuclide', float]]:
+    """Resolve a geometry ``Material`` into per-nuclide number densities.
+
+    Converts the material's composition (atom or weight fractions) plus a mass
+    or atom density into ``(Nuclide, number_density)`` pairs, where the number
+    density is in atoms/barn-cm — exactly what :class:`NucMaterial` and
+    macroscopic cross-section sums expect.
+
+    Args:
+        material: A geometry ``Material`` (exposes ``nuclides``, ``elements``,
+            ``weight_fractions``, ``density``; element entries are expanded to
+            nuclides in place if present).
+        xsdir: An :class:`XsDir`, or a path string to load one.
+        density: Density magnitude. Defaults to the material's stored standard
+            density. The unit is taken from ``density_unit`` (or inferred from
+            the stored value's sign: positive = g/cm³, negative = atoms/b-cm).
+        density_unit: ``"g/cm3"`` (mass) or ``"atoms/b-cm"`` (atom). Defaults to
+            ``"g/cm3"`` when ``density`` is passed explicitly.
+        default_library: Library suffix (e.g. ``".32c"``) for composition
+            entries that carry none. Required only if some entry lacks one.
+
+    Returns:
+        List of ``(Nuclide, number_density_atoms_per_barn_cm)``.
+    """
+    if isinstance(xsdir, str):
+        xsdir = XsDir(xsdir)
+
+    # Resolve density magnitude + unit.
+    if density is None:
+        stored = material.density  # signed standard density (>0 g/cm³, <0 atoms/b-cm)
+        if stored is None:
+            raise ValueError(
+                "material has no density; pass density=... "
+                "(with density_unit='g/cm3' or 'atoms/b-cm')"
+            )
+        if density_unit is None:
+            density_unit = "g/cm3" if stored > 0 else "atoms/b-cm"
+        density = abs(stored)
+    else:
+        if density_unit is None:
+            density_unit = "g/cm3"
+        density = abs(density)
+    if density_unit not in ("g/cm3", "atoms/b-cm"):
+        raise ValueError(
+            f"density_unit must be 'g/cm3' or 'atoms/b-cm', got {density_unit!r}"
+        )
+
+    # Elements must be explicit nuclides for cross-section lookup.
+    if getattr(material, "elements", None):
+        material.expand_elements()
+    entries = material.nuclides
+    if not entries:
+        raise ValueError("material has no nuclides to resolve")
+
+    nuclides: List['Nuclide'] = []
+    fractions: List[float] = []
+    masses: List[float] = []  # amu
+    for entry in entries:
+        lib = entry.get("library") or default_library
+        if not lib:
+            raise ValueError(
+                f"nuclide {entry['zaid']} has no library suffix; "
+                "pass default_library=... (e.g. '.32c')"
+            )
+        nuc = Nuclide(xsdir, f"{entry['zaid']}{lib}")
+        nuclides.append(nuc)
+        fractions.append(abs(entry["fraction"]))
+        masses.append(nuc.awr * NEUTRON_MASS_AMU)
+
+    total = sum(fractions)
+    if total <= 0:
+        raise ValueError("material fractions sum to zero")
+    fractions = [f / total for f in fractions]  # normalized, same kind as given
+
+    is_mass = density_unit == "g/cm3"
+    if material.weight_fractions:
+        if is_mass:
+            # N_i = rho * w_i * N_A / M_i, then cm^-3 -> barn^-1 cm^-1 (x1e-24)
+            densities = [
+                density * w * AVOGADRO / M * 1e-24
+                for w, M in zip(fractions, masses)
+            ]
+        else:
+            # weight -> atom fractions, then split the total atom density
+            atom_unnorm = [w / M for w, M in zip(fractions, masses)]
+            s = sum(atom_unnorm)
+            densities = [(a / s) * density for a in atom_unnorm]
+    else:
+        if is_mass:
+            m_avg = sum(a * M for a, M in zip(fractions, masses))
+            n_total = density * AVOGADRO / m_avg * 1e-24
+            densities = [a * n_total for a in fractions]
+        else:
+            densities = [a * density for a in fractions]
+
+    return list(zip(nuclides, densities))

@@ -230,3 +230,157 @@ class TestMultigroup:
     def test_repr(self):
         mg = Multigroup([20.0, 1.0, 1e-5])
         assert "2" in repr(mg)
+
+
+class _StubNuclide:
+    """Minimal Nuclide stand-in so plot_xs logic is testable without ACE data."""
+
+    zaid = "92235.80c"
+    is_fissile = True
+
+    def energy_grid(self):
+        return [1e-9, 1e-6, 1e-3, 1.0, 20.0]
+
+    def xs_total(self, e):
+        return 10.0 / e ** 0.5
+
+    def xs_elastic(self, e):
+        return 5.0
+
+    def xs_absorption(self, e):
+        return 2.0 / e ** 0.5
+
+    def xs_reaction(self, mt, e):
+        return float(mt) * 0.01 / e ** 0.5
+
+
+class TestPlotXs:
+    """plot_xs is exercised with a stub so it runs without nuclear data."""
+
+    @pytest.fixture(autouse=True)
+    def _agg_backend(self):
+        mpl = pytest.importorskip("matplotlib")
+        mpl.use("Agg")
+
+    def test_default_reactions(self):
+        from aleathor.plotting import plot_nuclide_xs
+        fig = plot_nuclide_xs(_StubNuclide())
+        ax = fig.axes[0]
+        # total/elastic/absorption + fission (stub is fissile)
+        labels = [line.get_label() for line in ax.get_lines()]
+        assert labels == ["total", "elastic", "absorption", "fission"]
+        assert ax.get_xscale() == "log" and ax.get_yscale() == "log"
+
+    def test_named_and_mt_reactions(self):
+        from aleathor.plotting import plot_nuclide_xs
+        fig = plot_nuclide_xs(_StubNuclide(), ["total", 102])
+        labels = [line.get_label() for line in fig.axes[0].get_lines()]
+        assert labels == ["total", "(n,γ)"]
+
+    def test_single_reaction_and_range(self):
+        from aleathor.plotting import plot_nuclide_xs
+        fig = plot_nuclide_xs(_StubNuclide(), "elastic",
+                              energy_range=(1e-6, 1.0), loglog=False)
+        ax = fig.axes[0]
+        assert [l.get_label() for l in ax.get_lines()] == ["elastic"]
+        # range clips the 5-point grid to the 3 points within [1e-6, 1.0]
+        assert len(ax.get_lines()[0].get_xdata()) == 3
+        assert ax.get_xscale() == "linear"
+
+    def test_method_delegates(self):
+        # Nuclide.plot_xs should forward to plot_nuclide_xs.
+        fig = Nuclide.plot_xs(_StubNuclide(), ["total"])
+        assert [l.get_label() for l in fig.axes[0].get_lines()] == ["total"]
+
+    def test_unknown_reaction_raises(self):
+        from aleathor.plotting import plot_nuclide_xs
+        with pytest.raises(ValueError):
+            plot_nuclide_xs(_StubNuclide(), "bogus")
+
+    def test_empty_range_raises(self):
+        from aleathor.plotting import plot_nuclide_xs
+        with pytest.raises(ValueError):
+            plot_nuclide_xs(_StubNuclide(), "total", energy_range=(100.0, 200.0))
+
+
+class _StubNuclide2(_StubNuclide):
+    """Second stub with a different grid, for material-sum tests."""
+
+    zaid = "8016.80c"
+    is_fissile = False
+
+    def energy_grid(self):
+        return [1e-6, 1e-3, 1.0]  # subset/overlap of _StubNuclide's grid
+
+    def xs_total(self, e):
+        return 3.0
+
+
+class TestMaterialPlotXs:
+    """Macroscopic plot summation is tested with stubs (no ACE data needed)."""
+
+    @pytest.fixture(autouse=True)
+    def _agg_backend(self):
+        mpl = pytest.importorskip("matplotlib")
+        mpl.use("Agg")
+
+    def test_macroscopic_sum(self, monkeypatch):
+        import aleathor.nucdata as nucdata
+        from aleathor.plotting import plot_material_xs
+
+        n1, n2 = _StubNuclide(), _StubNuclide2()
+        components = [(n1, 2.0), (n2, 0.5)]   # number densities
+        monkeypatch.setattr(nucdata, "material_number_densities",
+                            lambda *a, **k: components)
+
+        fig = plot_material_xs(object(), xsdir=None, reactions="total")
+        ax = fig.axes[0]
+        line = ax.get_lines()[0]
+        grid = list(line.get_xdata())
+        ys = list(line.get_ydata())
+        # grid is the union of both nuclides' grids
+        assert grid == sorted(set(n1.energy_grid()) | set(n2.energy_grid()))
+        # each point is N1*sigma1 + N2*sigma2 (cm^-1)
+        for e, y in zip(grid, ys):
+            expected = 2.0 * n1.xs_total(e) + 0.5 * n2.xs_total(e)
+            assert y == pytest.approx(expected)
+        assert ax.get_ylabel().startswith("Macroscopic")
+
+    def test_default_adds_fission_when_fissile(self, monkeypatch):
+        import aleathor.nucdata as nucdata
+        from aleathor.plotting import plot_material_xs
+        monkeypatch.setattr(nucdata, "material_number_densities",
+                            lambda *a, **k: [(_StubNuclide(), 1.0)])
+        fig = plot_material_xs(object(), xsdir=None)
+        labels = [l.get_label() for l in fig.axes[0].get_lines()]
+        assert labels == ["total", "elastic", "absorption", "fission"]
+
+
+class TestMaterialNumberDensities:
+    """Data-backed number-density conversion (skips without nuclear data)."""
+
+    @pytest.fixture
+    def xsdir_path(self):
+        import os
+        path = os.environ.get("DATAPATH", "")
+        if not path or not os.path.exists(path):
+            pytest.skip("No xsdir file found (set DATAPATH env var)")
+        return path
+
+    def test_water_number_densities(self, xsdir_path):
+        from aleathor.nucdata import material_number_densities, XsDir
+        xsdir = XsDir(xsdir_path)
+        m = ath.Model()
+        water = m.add_material(1, name="Water")
+        water.add_element(1, 2.0)
+        water.add_element(8, 1.0)
+        water.density = 1.0
+        try:
+            comps = material_number_densities(water, xsdir, default_library=".32c")
+        except Exception:
+            pytest.skip("water nuclides not available in this xsdir/library")
+        n_h = sum(N for nuc, N in comps if nuc.zaid.startswith("1001"))
+        n_tot = sum(N for _, N in comps)
+        # Water at 1 g/cm^3: ~0.0668 H, ~0.1003 total atoms/b-cm.
+        assert n_h == pytest.approx(0.0668, rel=0.02)
+        assert n_tot == pytest.approx(0.1003, rel=0.02)

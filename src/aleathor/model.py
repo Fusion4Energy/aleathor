@@ -43,7 +43,10 @@ except ImportError:
     _alea = None
 
 # Import collection classes
-from .collections import CellCollection, Cell, TraceResult, TraceSegment, VoidResult
+from .collections import (
+    CellCollection, Cell, TraceResult, TraceSegment, VoidResult,
+    _coerce_universe_id,
+)
 
 
 _ELEMENT_SYMBOLS = (
@@ -200,6 +203,48 @@ class Material:
             entries = shown
 
         return "[" + ", ".join(entries) + "]"
+
+    def plot_xs(self, xsdir, reactions=None, *, density=None,
+                density_unit=None, default_library=None, ax=None,
+                energy_range=None, loglog: bool = True,
+                save: Optional[str] = None, title: Optional[str] = None,
+                **kwargs):
+        """Plot this material's macroscopic cross sections (cm⁻¹) vs energy (MeV).
+
+        The composition and density are converted to per-nuclide number
+        densities (atoms/barn-cm) and summed as Σᵢ Nᵢ·σᵢ(E).
+
+        Args:
+            xsdir: An ``XsDir`` (or path string) providing the ACE data.
+            reactions: Reaction name(s) or ENDF MT number(s) — same vocabulary
+                as :meth:`Nuclide.plot_xs`. Defaults to total/elastic/absorption
+                (plus fission when any constituent nuclide is fissile).
+            density: Density magnitude; defaults to the material's stored
+                density. Unit comes from ``density_unit`` (or, for the stored
+                value, its sign: positive = g/cm³, negative = atoms/b-cm).
+            density_unit: ``"g/cm3"`` or ``"atoms/b-cm"``.
+            default_library: Library suffix (e.g. ``".32c"``) for composition
+                entries that carry none.
+            ax: Existing matplotlib Axes to draw on (new figure if omitted).
+            energy_range: Optional ``(emin, emax)`` in MeV to restrict the grid.
+            loglog: Use log-log axes (default True).
+            save: Save the figure to this path instead of showing it.
+            title: Plot title (defaults to the material's name/id).
+            **kwargs: Forwarded to ``Axes.plot`` for each reaction line.
+
+        Returns:
+            The matplotlib ``Figure``.
+
+        Example:
+            water = model.add_material(1, name="Water")
+            water.add_element(1, 2); water.add_element(8, 1); water.density = 1.0
+            water.plot_xs("/path/to/xsdir", default_library=".32c")
+        """
+        from .plotting import plot_material_xs
+        return plot_material_xs(
+            self, xsdir, reactions, density=density, density_unit=density_unit,
+            default_library=default_library, ax=ax, energy_range=energy_range,
+            loglog=loglog, save=save, title=title, **kwargs)
 
     def __repr__(self) -> str:
         fields = [f"id={self._id}"]
@@ -1133,7 +1178,8 @@ class Model:
                  material: Union[int, Material] = 0, density: float = 0.0,
                  density_unit: str = "g/cm3",
                  name: Optional[str] = None, universe: int = 0,
-                 fill: Optional[int] = None, importance: float = 1.0) -> Cell:
+                 fill: Optional[Union[int, Universe]] = None,
+                 importance: float = 1.0) -> Cell:
         """Add a cell to the model.
 
         Pushes the cell to the C backend immediately.
@@ -1147,7 +1193,8 @@ class Model:
                 ``"atoms/b-cm"``.
             name: Optional cell name.
             universe: Universe this cell belongs to.
-            fill: Universe to fill this cell with.
+            fill: Universe object or universe ID to fill this cell with
+                (or None for no fill).
             importance: Particle importance.
 
         Returns:
@@ -1157,8 +1204,8 @@ class Model:
             raise ValueError(
                 f"density_unit must be 'g/cm3' or 'atoms/b-cm', got {density_unit!r}"
             )
-        if fill is not None and fill <= 0:
-            raise ValueError("fill universe must be a positive integer, or None")
+        # Accept a Universe object or universe ID (like material below)
+        fill = _coerce_universe_id(fill)
 
         # Accept Material object or int
         if isinstance(material, Material):
