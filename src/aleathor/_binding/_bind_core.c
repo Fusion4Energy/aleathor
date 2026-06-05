@@ -42,6 +42,7 @@ static int AleaTHORSystem_init(AleaTHORSystemObject* self, PyObject* args, PyObj
         return -1;
     }
     self->owns_sys = 1;
+    apply_default_spatial_mode(self->sys);
     return 0;
 }
 
@@ -76,17 +77,18 @@ static PyObject* AleaTHORSystem_get_universe_count(AleaTHORSystemObject* self, v
     return PyLong_FromSize_t(alea_universe_count(self->sys));
 }
 
-static PyObject* AleaTHORSystem_get_spatial_index_instance_count(AleaTHORSystemObject* self, void* closure) {
+static PyObject* AleaTHORSystem_get_volume_path_count(AleaTHORSystemObject* self, void* closure) {
     (void)closure;
     if (!self->sys) {
         return PyLong_FromLong(0);
     }
-    if (alea_spatial_mode_is_hierarchical(self->sys)) {
-        PyErr_SetString(PyExc_RuntimeError,
-                        "spatial_index_instance_count is flat-only; not available in hierarchical spatial mode");
-        return NULL;
+    /* Concrete hierarchical volume paths replace the deprecated flat instance
+     * count. There are no paths in flat mode, so report 0 there. */
+    if (!alea_spatial_mode_is_hierarchical(self->sys)) {
+        return PyLong_FromLong(0);
     }
-    return PyLong_FromSize_t(alea_spatial_index_instance_count(self->sys));
+    if (ensure_query_acceleration(self) < 0) return NULL;
+    return PyLong_FromSize_t(alea_volume_path_count(self->sys));
 }
 
 static PyObject* AleaTHORSystem_get_is_hierarchical(AleaTHORSystemObject* self, void* closure) {
@@ -368,6 +370,43 @@ static PyObject* AleaTHORSystem_build_spatial_index(AleaTHORSystemObject* self, 
 static PyObject* AleaTHORSystem_prepare_query_acceleration(AleaTHORSystemObject* self, PyObject* Py_UNUSED(ignored)) {
     if (ensure_query_acceleration(self) < 0) return NULL;
     Py_RETURN_NONE;
+}
+
+static PyObject* AleaTHORSystem_query_acceleration_stats(AleaTHORSystemObject* self, PyObject* Py_UNUSED(ignored)) {
+    if (ensure_query_acceleration(self) < 0) return NULL;
+
+    alea_query_acceleration_stats_t s;
+    if (alea_query_acceleration_stats(self->sys, &s) < 0) {
+        PyErr_SetString(PyExc_RuntimeError, alea_error());
+        return NULL;
+    }
+
+    return Py_BuildValue(
+        "{s:i,s:i,s:O,"
+        "s:n,"
+        "s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,"
+        "s:i,s:i,s:i,s:n,s:n}",
+        "configured_mode", (int)s.configured_mode,
+        "resolved_mode", (int)s.resolved_mode,
+        "built", s.built ? Py_True : Py_False,
+        "flat_instance_count", (Py_ssize_t)s.flat_instance_count,
+        "hier_universe_count", (Py_ssize_t)s.hier_universe_count,
+        "hier_blas_count", (Py_ssize_t)s.hier_blas_count,
+        "hier_linear_universe_count", (Py_ssize_t)s.hier_linear_universe_count,
+        "hier_blas_cell_count", (Py_ssize_t)s.hier_blas_cell_count,
+        "hier_blas_node_count", (Py_ssize_t)s.hier_blas_node_count,
+        "hier_fill_cell_count", (Py_ssize_t)s.hier_fill_cell_count,
+        "hier_lattice_cell_count", (Py_ssize_t)s.hier_lattice_cell_count,
+        "hier_transform_count", (Py_ssize_t)s.hier_transform_count,
+        "hier_placement_count", (Py_ssize_t)s.hier_placement_count,
+        "hier_root_placement_count", (Py_ssize_t)s.hier_root_placement_count,
+        "hier_fill_placement_count", (Py_ssize_t)s.hier_fill_placement_count,
+        "hier_lattice_placement_count", (Py_ssize_t)s.hier_lattice_placement_count,
+        "hier_max_placement_depth", s.hier_max_placement_depth,
+        "hier_max_universe_cells", s.hier_max_universe_cells,
+        "hier_largest_universe_id", s.hier_largest_universe_id,
+        "memory_bytes", (Py_ssize_t)s.memory_bytes,
+        "point_queries", (Py_ssize_t)s.point_queries);
 }
 
 static PyObject* AleaTHORSystem_get_universe(AleaTHORSystemObject* self, PyObject* args) {

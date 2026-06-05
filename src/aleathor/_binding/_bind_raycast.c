@@ -160,8 +160,15 @@ static PyObject* AleaTHORSystem_estimate_cell_volumes(AleaTHORSystemObject* self
                                      &ox, &oy, &oz, &radius, &n_rays)) return NULL;
     if (!self->sys) { PyErr_SetString(PyExc_RuntimeError, "System not initialized"); return NULL; }
     if (alea_spatial_mode_is_hierarchical(self->sys)) {
+        /* Per-cell-definition volume is only meaningful for a flat geometry,
+         * where each cell appears once. In a hierarchical geometry a cell
+         * definition is instantiated at many placements, so a per-definition
+         * volume has no physical meaning; use estimate_path_volumes for
+         * per-placement volumes (or flatten the geometry first). */
         PyErr_SetString(PyExc_RuntimeError,
-                        "estimate_cell_volumes is flat-only; switch spatial_mode to FLAT to use it");
+                        "estimate_cell_volumes applies to flat geometries only; this model "
+                        "resolved to hierarchical mode. Use estimate_path_volumes for "
+                        "per-placement volumes, or flatten the geometry first.");
         return NULL;
     }
 
@@ -202,56 +209,143 @@ static PyObject* AleaTHORSystem_estimate_cell_volumes(AleaTHORSystemObject* self
     return Py_BuildValue("{s:N, s:N}", "volumes", vol_list, "rel_errors", err_list);
 }
 
-static PyObject* AleaTHORSystem_estimate_instance_volumes(AleaTHORSystemObject* self, PyObject* args) {
+/* Convert a concrete hierarchical volume path to a Python dict describing its
+ * identity and placement. */
+static PyObject* volume_path_to_dict(const alea_volume_path_t* p) {
+    PyObject* ancestor_cells = PyList_New(p->ancestor_count);
+    PyObject* ancestor_universes = PyList_New(p->ancestor_count);
+    if (!ancestor_cells || !ancestor_universes) {
+        Py_XDECREF(ancestor_cells); Py_XDECREF(ancestor_universes);
+        return NULL;
+    }
+    for (int i = 0; i < p->ancestor_count; i++) {
+        PyList_SET_ITEM(ancestor_cells, i, PyLong_FromLong(p->ancestor_cell_indices[i]));
+        PyList_SET_ITEM(ancestor_universes, i, PyLong_FromLong(p->ancestor_universe_ids[i]));
+    }
+
+    PyObject* lattice_steps = PyList_New(p->lattice_step_count);
+    if (!lattice_steps) {
+        Py_DECREF(ancestor_cells); Py_DECREF(ancestor_universes);
+        return NULL;
+    }
+    for (int i = 0; i < p->lattice_step_count; i++) {
+        const alea_volume_lattice_step_t* s = &p->lattice_steps[i];
+        PyObject* step = Py_BuildValue("{s:i,s:i,s:(iii),s:i}",
+            "lattice_cell_index", s->lattice_cell_index,
+            "fill_universe", s->fill_universe,
+            "ijk", s->i, s->j, s->k,
+            "linear_index", s->linear_index);
+        if (!step) {
+            Py_DECREF(ancestor_cells); Py_DECREF(ancestor_universes); Py_DECREF(lattice_steps);
+            return NULL;
+        }
+        PyList_SET_ITEM(lattice_steps, i, step);
+    }
+
+    return Py_BuildValue(
+        "{s:K,s:i,s:i,s:i,s:i,s:i,s:O,s:N,s:N,s:N}",
+        "path_id", (unsigned long long)p->path_id,
+        "cell_index", p->terminal_cell_index,
+        "cell_id", p->terminal_cell_id,
+        "material_id", p->material_id,
+        "universe_id", p->universe_id,
+        "depth", p->depth,
+        "truncated", p->truncated ? Py_True : Py_False,
+        "ancestor_cell_indices", ancestor_cells,
+        "ancestor_universe_ids", ancestor_universes,
+        "lattice_steps", lattice_steps);
+}
+
+static PyObject* AleaTHORSystem_estimate_path_volumes(AleaTHORSystemObject* self, PyObject* args) {
     int n_rays;
     if (!PyArg_ParseTuple(args, "i", &n_rays)) return NULL;
     if (!self->sys) { PyErr_SetString(PyExc_RuntimeError, "System not initialized"); return NULL; }
-    if (alea_spatial_mode_is_hierarchical(self->sys)) {
+    if (ensure_query_acceleration(self) < 0) return NULL;
+    if (!alea_spatial_mode_is_hierarchical(self->sys)) {
         PyErr_SetString(PyExc_RuntimeError,
-                        "estimate_instance_volumes is flat-only; switch spatial_mode to FLAT to use it");
+                        "estimate_path_volumes requires hierarchical spatial mode; "
+                        "set spatial_mode to HIER or AUTO (a small model may resolve to FLAT)");
         return NULL;
     }
-    if (ensure_query_acceleration(self) < 0) return NULL;
 
-    size_t count = alea_spatial_index_instance_count(self->sys);
+    size_t count = alea_volume_path_count(self->sys);
     if (count == 0) {
-        PyErr_SetString(PyExc_RuntimeError, "No spatial index built or no instances");
+        PyErr_SetString(PyExc_RuntimeError, "No hierarchical volume paths available");
         return NULL;
     }
 
     double* volumes = calloc(count, sizeof(double));
     double* rel_errors = calloc(count, sizeof(double));
-    if (!volumes || !rel_errors) {
-        free(volumes); free(rel_errors);
+    alea_volume_path_t* paths = calloc(count, sizeof(alea_volume_path_t));
+    if (!volumes || !rel_errors || !paths) {
+        free(volumes); free(rel_errors); free(paths);
         return PyErr_NoMemory();
     }
 
     int result;
     sighandler_func old_sigint = install_sigint();
     Py_BEGIN_ALLOW_THREADS
-    result = alea_estimate_instance_volumes(self->sys, n_rays, volumes, rel_errors);
+    result = alea_estimate_path_volumes(self->sys, n_rays, volumes, rel_errors);
     Py_END_ALLOW_THREADS
     if (restore_sigint(old_sigint)) {
-        free(volumes); free(rel_errors);
+        free(volumes); free(rel_errors); free(paths);
         return NULL;
     }
 
     if (result < 0) {
-        free(volumes); free(rel_errors);
+        free(volumes); free(rel_errors); free(paths);
         PyErr_SetString(PyExc_RuntimeError, alea_error());
         return NULL;
     }
 
+    /* Enumerate the matching path identities so callers can map each volume to a
+     * concrete placement. The count is stable until geometry/config mutation. */
+    size_t got = alea_volume_paths_get(self->sys, paths, count);
+    if (got > count) got = count;
+
     PyObject* vol_list = PyList_New(count);
     PyObject* err_list = PyList_New(count);
+    PyObject* path_list = PyList_New(count);
+    if (!vol_list || !err_list || !path_list) {
+        Py_XDECREF(vol_list); Py_XDECREF(err_list); Py_XDECREF(path_list);
+        free(volumes); free(rel_errors); free(paths);
+        return NULL;
+    }
     for (size_t i = 0; i < count; i++) {
         PyList_SET_ITEM(vol_list, i, PyFloat_FromDouble(volumes[i]));
         PyList_SET_ITEM(err_list, i, PyFloat_FromDouble(rel_errors[i]));
+        PyObject* pd = (i < got) ? volume_path_to_dict(&paths[i]) : (Py_INCREF(Py_None), Py_None);
+        if (!pd) {
+            Py_DECREF(vol_list); Py_DECREF(err_list); Py_DECREF(path_list);
+            free(volumes); free(rel_errors); free(paths);
+            return NULL;
+        }
+        PyList_SET_ITEM(path_list, i, pd);
     }
     free(volumes);
     free(rel_errors);
+    free(paths);
 
-    return Py_BuildValue("{s:N, s:N}", "volumes", vol_list, "rel_errors", err_list);
+    return Py_BuildValue("{s:N, s:N, s:N}",
+                         "volumes", vol_list, "rel_errors", err_list, "paths", path_list);
+}
+
+static PyObject* AleaTHORSystem_volume_path_at_point(AleaTHORSystemObject* self, PyObject* args) {
+    double x, y, z;
+    if (!PyArg_ParseTuple(args, "ddd", &x, &y, &z)) return NULL;
+    if (!self->sys) { PyErr_SetString(PyExc_RuntimeError, "System not initialized"); return NULL; }
+    if (ensure_query_acceleration(self) < 0) return NULL;
+    if (!alea_spatial_mode_is_hierarchical(self->sys)) {
+        PyErr_SetString(PyExc_RuntimeError,
+                        "volume_path_at_point requires hierarchical spatial mode; "
+                        "set spatial_mode to HIER or AUTO (a small model may resolve to FLAT)");
+        return NULL;
+    }
+
+    alea_volume_path_t path;
+    int rc = alea_volume_path_at_point(self->sys, x, y, z, &path);
+    if (rc < 0) Py_RETURN_NONE;
+    return volume_path_to_dict(&path);
 }
 
 static PyObject* AleaTHORSystem_remove_cells_by_volume(AleaTHORSystemObject* self, PyObject* args) {

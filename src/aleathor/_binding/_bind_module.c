@@ -47,6 +47,7 @@ static PyObject* mod_load_mcnp(PyObject* self, PyObject* args) {
 
     obj->sys = sys;
     obj->owns_sys = 1;
+    apply_default_spatial_mode(obj->sys);
     return (PyObject*)obj;
 }
 
@@ -83,6 +84,7 @@ static PyObject* mod_load_openmc(PyObject* self, PyObject* args) {
 
     obj->sys = sys;
     obj->owns_sys = 1;
+    apply_default_spatial_mode(obj->sys);
     return (PyObject*)obj;
 }
 
@@ -121,6 +123,7 @@ static PyObject* mod_load_mcnp_string(PyObject* self, PyObject* args) {
 
     obj->sys = sys;
     obj->owns_sys = 1;
+    apply_default_spatial_mode(obj->sys);
     return (PyObject*)obj;
 }
 
@@ -159,6 +162,7 @@ static PyObject* mod_load_openmc_string(PyObject* self, PyObject* args) {
 
     obj->sys = sys;
     obj->owns_sys = 1;
+    apply_default_spatial_mode(obj->sys);
     return (PyObject*)obj;
 }
 

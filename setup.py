@@ -10,41 +10,60 @@ import os
 import sys
 
 
+IS_WINDOWS = sys.platform == "win32"
+IS_MACOS = sys.platform == "darwin"
+USE_OPENMP = os.environ.get("USE_OPENMP", "").strip() == "1"
+
+# Combined full library (core + all format modules). Same base name across
+# toolchains: libalea_full.a from the GNU Makefile, libalea_full.lib from
+# Makefile.msvc.
+LIB_NAME = "libalea_full.lib" if IS_WINDOWS else "libalea_full.a"
+
+
 class BuildExtWithLibrary(build_ext):
     """Custom build_ext that compiles the C library first."""
 
     def run(self):
-        # Force MinGW compiler on Windows (MSVC cannot build this project)
-        if sys.platform == "win32":
-            self.compiler = "mingw32"
-        # Build the C library using its Makefile
+        # Build the C library using its Makefile (GNU make) or Makefile.msvc.
         self._build_c_library()
-        # Then build the Python extension
+        # Then build the Python extension (MSVC on Windows, the default
+        # CPython toolchain elsewhere).
         super().run()
 
     def _build_c_library(self):
-        """Build libalea using make."""
+        """Build libalea (core + modules + combined full library)."""
         print("Building libalea C library...")
 
-        # Get absolute path to vendor directory for make
+        # Get absolute path to vendor directory.
         root = Path(__file__).parent.resolve()
         vendor = root / "csrc/libalea"
 
-        # Build command: always RELEASE=1, optionally USE_OPENMP=1
-        make_args = ["make", "full", "RELEASE=1"]
+        if IS_WINDOWS:
+            # build-msvc.ps1 locates Visual Studio (vswhere), enters the x64
+            # dev environment (vcvarsall), and runs `nmake /f Makefile.msvc`.
+            # It is the single supported MSVC entry point and self-bootstraps
+            # vcvars so it works outside a VS dev prompt.
+            args = [
+                "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                "-File", str(vendor / "build-msvc.ps1"),
+                "full", "RELEASE=1",
+            ]
+            if USE_OPENMP:
+                args.append("USE_OPENMP=1")
+                print("OpenMP support enabled")
+        else:
+            # Build command: always RELEASE=1, optionally USE_OPENMP=1.
+            args = ["make", "full", "RELEASE=1"]
+            # Default to portable builds (safe for pip installs); users who
+            # want -march=native can set PORTABLE=0.
+            if os.environ.get("PORTABLE", "1").strip() != "0":
+                args.append("PORTABLE=1")
+            if USE_OPENMP:
+                args.append("USE_OPENMP=1")
+                print("OpenMP support enabled")
 
-        # Default to portable builds (safe for pip installs);
-        # users who want -march=native can set PORTABLE=0
-        if os.environ.get("PORTABLE", "1").strip() != "0":
-            make_args.append("PORTABLE=1")
-
-        if os.environ.get("USE_OPENMP", "").strip() == "1":
-            make_args.append("USE_OPENMP=1")
-            print("OpenMP support enabled")
-
-        # Run make lib (builds core + modules + full library)
         result = subprocess.run(
-            make_args,
+            args,
             cwd=str(vendor),
             capture_output=True,
             text=True,
@@ -61,42 +80,43 @@ class BuildExtWithLibrary(build_ext):
 def get_extension():
     """Create extension with paths resolved at setup time."""
     root = Path(__file__).parent.resolve()
-    lib_path = str(root / "csrc" / "libalea" / "bin" / "libalea_full.a")
+    lib_path = str(root / "csrc" / "libalea" / "bin" / LIB_NAME)
 
-    compile_args = ["-std=c11", "-O2"]
-
-    # macOS uses Apple ld64 which doesn't support --whole-archive
-    if sys.platform == "darwin":
+    # The full archive must be pulled in WHOLE so the linker overrides weak
+    # stubs with the strong module implementations.
+    if IS_WINDOWS:
+        # MSVC: /std:c11 + /O2, and /WHOLEARCHIVE to force-include every object.
+        compile_args = ["/std:c11", "/O2"]
+        link_args = [f"/WHOLEARCHIVE:{lib_path}"]
+        libraries = []  # math is in the MSVC CRT; no -lm
+        if USE_OPENMP:
+            # LLVM OpenMP runtime (matches Makefile.msvc's /openmp:llvm).
+            compile_args.append("/openmp:llvm")
+    elif IS_MACOS:
+        # Apple ld64 does not support --whole-archive; use -force_load.
+        compile_args = ["-std=c11", "-O2"]
         link_args = [f"-Wl,-force_load,{lib_path}"]
+        libraries = ["m"]
+        if USE_OPENMP:
+            compile_args.append("-fopenmp")
+            link_args.append("-fopenmp")
     else:
+        compile_args = ["-std=c11", "-O2"]
         link_args = [
             "-Wl,--whole-archive",
             lib_path,
             "-Wl,--no-whole-archive",
         ]
-
-    if os.environ.get("USE_OPENMP", "").strip() == "1":
-        compile_args.append("-fopenmp")
-        link_args.append("-fopenmp")
-
-    if sys.platform == "win32":
-        # -lm is not needed on Windows (math functions are in the standard library)
-        libraries = []
-        # Statically link the MinGW runtime so the .pyd is self-contained.
-        # Python 3.8+ ignores PATH for DLL search, so without this the
-        # extension would fail to import with missing libgcc_s_seh-1.dll.
-        link_args.append("-static")
-    else:
         libraries = ["m"]
+        if USE_OPENMP:
+            compile_args.append("-fopenmp")
+            link_args.append("-fopenmp")
 
     return Extension(
         name="_alea",
         sources=["src/aleathor/_binding/aleathor_binding.c"],
         include_dirs=["csrc/libalea/include", "csrc/libalea/src/core"],
         library_dirs=["csrc/libalea/bin"],
-        # Use the combined full library (core + all modules).
-        # --whole-archive / -force_load is needed so the linker pulls in ALL
-        # objects, overriding weak stubs with strong module implementations.
         libraries=libraries,
         extra_compile_args=compile_args,
         extra_link_args=link_args,

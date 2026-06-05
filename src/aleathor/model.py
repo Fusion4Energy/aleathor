@@ -19,13 +19,14 @@ class SpatialMode(IntEnum):
 
     Mirrors libalea's ``alea_spatial_mode_t``.
 
-    - ``FLAT``: legacy flat instance index. Required by some flat-only APIs
-      (``estimate_cell_volumes``, ``estimate_instance_volumes``,
-      ``spatial_index_instance_count``).
-    - ``HIER``: hierarchical TLAS/BLAS index. Recommended for large models.
+    - ``FLAT``: legacy flat instance index. Required by the flat-only
+      ``estimate_cell_volumes`` API.
+    - ``HIER``: hierarchical TLAS/BLAS index. Powers the path-based APIs
+      (``estimate_path_volumes``, ``volume_path_at_point``,
+      ``volume_path_count``).
     - ``AUTO``: pick automatically based on model size (HIER above the
       ``ALEA_SPATIAL_AUTO_CELL_THRESHOLD`` cell-count threshold,
-      default 100000).
+      default 100000). aleathor's default for newly created models.
     """
 
     FLAT = 0
@@ -834,6 +835,15 @@ class AnalysisApi:
         return self._model._sys.compute_bounding_sphere(tolerance)
 
     def estimate_cell_volumes(self, n_rays=100000, center=None, radius=None):
+        """Estimate the volume of each cell in a flat geometry.
+
+        Per-cell volume is only meaningful when every cell appears once, i.e. a
+        flat geometry (no fills/lattices, or flattened). It requires flat
+        spatial mode and errors in hierarchical mode -- in a hierarchy a cell
+        definition is placed at many locations, so a per-definition volume has
+        no physical meaning; use :meth:`estimate_path_volumes` for per-placement
+        volumes instead.
+        """
         model = self._model
         model._ensure_query_caches()
         if center is None or radius is None:
@@ -845,9 +855,24 @@ class AnalysisApi:
         ox, oy, oz = center
         return model._sys.estimate_cell_volumes(ox, oy, oz, radius, n_rays)
 
-    def estimate_instance_volumes(self, n_rays=100000):
+    def estimate_path_volumes(self, n_rays=100000):
+        """Estimate volumes per concrete hierarchical placement (volume path).
+
+        Requires hierarchical spatial mode (set ``backend.spatial_mode`` to
+        ``HIER`` or ``AUTO``; small models under ``AUTO`` may resolve to flat).
+        Returns a dict with ``volumes``, ``rel_errors`` and ``paths`` (one
+        path-identity dict per entry).
+        """
         self._model._ensure_query_caches()
-        return self._model._sys.estimate_instance_volumes(n_rays)
+        return self._model._sys.estimate_path_volumes(n_rays)
+
+    def volume_path_at_point(self, x, y, z):
+        """Resolve a world-space point to its concrete volume path, or None.
+
+        Requires hierarchical spatial mode.
+        """
+        self._model._ensure_query_caches()
+        return self._model._sys.volume_path_at_point(x, y, z)
 
     def remove_cells_by_volume(self, volumes, threshold):
         self._model._ensure_sys()
@@ -880,16 +905,24 @@ class BackendApi:
         return self._model
 
     @property
-    def spatial_index_instance_count(self) -> int:
+    def volume_path_count(self) -> int:
+        """Number of concrete hierarchical volume paths (0 in flat mode)."""
         if self._model._sys is None:
             return 0
         try:
-            return self._model._sys.spatial_index_instance_count
-        except AttributeError:
+            return self._model._sys.volume_path_count
+        except (AttributeError, RuntimeError):
             return 0
-        except RuntimeError:
-            # Flat-only API: returns 0 in hierarchical spatial mode.
-            return 0
+
+    def query_acceleration_stats(self) -> Dict[str, Any]:
+        """Inspect the built query-acceleration structure (mode-agnostic).
+
+        Returns a dict with the configured/resolved spatial mode, the flat
+        instance count, and the hierarchical placement/BLAS/transform/memory
+        counts. Builds query acceleration if needed.
+        """
+        self._model._ensure_query_caches()
+        return self._model._sys.query_acceleration_stats()
 
     @property
     def spatial_mode(self) -> SpatialMode:
