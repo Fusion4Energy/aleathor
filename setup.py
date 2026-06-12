@@ -115,7 +115,7 @@ def get_extension():
     return Extension(
         name="_alea",
         sources=["src/aleathor/_binding/aleathor_binding.c"],
-        include_dirs=["csrc/libalea/include", "csrc/libalea/src/core"],
+        include_dirs=["csrc/libalea/include", "csrc/libalea/src", "csrc/libalea/src/core"],
         library_dirs=["csrc/libalea/bin"],
         libraries=libraries,
         extra_compile_args=compile_args,

@@ -8,30 +8,10 @@ Model, Cell, Material, and Universe classes for geometry definition.
 
 from __future__ import annotations
 from dataclasses import dataclass, field
-from enum import IntEnum
 from typing import Any, Dict, List, Optional, Tuple, Set, Union, TYPE_CHECKING, overload
 from pathlib import Path
 import math
 
-
-class SpatialMode(IntEnum):
-    """Spatial-index mode used by query acceleration.
-
-    Mirrors libalea's ``alea_spatial_mode_t``.
-
-    - ``FLAT``: legacy flat instance index. Required by the flat-only
-      ``estimate_cell_volumes`` API.
-    - ``HIER``: hierarchical TLAS/BLAS index. Powers the path-based APIs
-      (``estimate_path_volumes``, ``volume_path_at_point``,
-      ``volume_path_count``).
-    - ``AUTO``: pick automatically based on model size (HIER above the
-      ``ALEA_SPATIAL_AUTO_CELL_THRESHOLD`` cell-count threshold,
-      default 100000). aleathor's default for newly created models.
-    """
-
-    FLAT = 0
-    HIER = 1
-    AUTO = 2
 
 if TYPE_CHECKING:
     from .geometry import Region
@@ -835,14 +815,13 @@ class AnalysisApi:
         return self._model._sys.compute_bounding_sphere(tolerance)
 
     def estimate_cell_volumes(self, n_rays=100000, center=None, radius=None):
-        """Estimate the volume of each cell in a flat geometry.
+        """Estimate the volume of each cell definition.
 
         Per-cell volume is only meaningful when every cell appears once, i.e. a
-        flat geometry (no fills/lattices, or flattened). It requires flat
-        spatial mode and errors in hierarchical mode -- in a hierarchy a cell
-        definition is placed at many locations, so a per-definition volume has
-        no physical meaning; use :meth:`estimate_path_volumes` for per-placement
-        volumes instead.
+        geometry without fills/lattices (or one that has been flattened). When a
+        cell definition is placed at many locations its per-definition total has
+        no single physical meaning; use :meth:`estimate_path_volumes` for
+        per-placement volumes instead.
         """
         model = self._model
         model._ensure_query_caches()
@@ -858,8 +837,6 @@ class AnalysisApi:
     def estimate_path_volumes(self, n_rays=100000):
         """Estimate volumes per concrete hierarchical placement (volume path).
 
-        Requires hierarchical spatial mode (set ``backend.spatial_mode`` to
-        ``HIER`` or ``AUTO``; small models under ``AUTO`` may resolve to flat).
         Returns a dict with ``volumes``, ``rel_errors`` and ``paths`` (one
         path-identity dict per entry).
         """
@@ -867,10 +844,7 @@ class AnalysisApi:
         return self._model._sys.estimate_path_volumes(n_rays)
 
     def volume_path_at_point(self, x, y, z):
-        """Resolve a world-space point to its concrete volume path, or None.
-
-        Requires hierarchical spatial mode.
-        """
+        """Resolve a world-space point to its concrete volume path, or None."""
         self._model._ensure_query_caches()
         return self._model._sys.volume_path_at_point(x, y, z)
 
@@ -906,7 +880,7 @@ class BackendApi:
 
     @property
     def volume_path_count(self) -> int:
-        """Number of concrete hierarchical volume paths (0 in flat mode)."""
+        """Number of concrete hierarchical volume paths."""
         if self._model._sys is None:
             return 0
         try:
@@ -915,31 +889,13 @@ class BackendApi:
             return 0
 
     def query_acceleration_stats(self) -> Dict[str, Any]:
-        """Inspect the built query-acceleration structure (mode-agnostic).
+        """Inspect the built query-acceleration structure.
 
-        Returns a dict with the configured/resolved spatial mode, the flat
-        instance count, and the hierarchical placement/BLAS/transform/memory
+        Returns a dict with the hierarchical placement/BLAS/transform/memory
         counts. Builds query acceleration if needed.
         """
         self._model._ensure_query_caches()
         return self._model._sys.query_acceleration_stats()
-
-    @property
-    def spatial_mode(self) -> SpatialMode:
-        self._model._ensure_sys()
-        return SpatialMode(self._model._sys.get_config().get("spatial_mode", 0))
-
-    @spatial_mode.setter
-    def spatial_mode(self, mode: Union[SpatialMode, int]) -> None:
-        self._model._ensure_sys()
-        self._model._sys.set_config({"spatial_mode": int(mode)})
-
-    @property
-    def is_hierarchical(self) -> bool:
-        """True if the active spatial mode resolves to hierarchical (TLAS/BLAS)."""
-        if self._model._sys is None:
-            return False
-        return bool(self._model._sys.is_hierarchical)
 
 
 @dataclass
@@ -1888,7 +1844,8 @@ class Model:
               start: Optional[Tuple[float, float, float]] = None,
               end: Optional[Tuple[float, float, float]] = None,
               max_distance: float = 0,
-              cell_aware: bool = False) -> TraceResult:
+              cell_aware: bool = False,
+              global_pipeline: bool = False) -> TraceResult:
         """Trace a ray through the geometry.
 
         Can be called in two ways:
@@ -1901,8 +1858,13 @@ class Model:
             start: Start point for point-to-point trace
             end: End point for point-to-point trace
             max_distance: Maximum trace distance (0 = infinite)
-            cell_aware: If True, use cell-aware raycast (more efficient,
-                tests only surfaces belonging to each cell).
+            cell_aware: Deprecated/no-op. Tracing now always uses the fast
+                hierarchical pipeline, which already tests only the surfaces of
+                cells along the ray. Pass ``global_pipeline=True`` to force the
+                legacy global surface-BVH raycast instead.
+            global_pipeline: If True, use the legacy global surface-BVH raycast
+                (``alea_raycast``). Much slower on large models; kept only for
+                comparison/compatibility.
 
         Returns:
             TraceResult containing segments along the ray
@@ -1950,11 +1912,13 @@ class Model:
 
         self._ensure_query_caches()
 
-        # Call C raycast
-        if cell_aware:
-            segments = self._sys.raycast_cell_aware(ox, oy, oz, dx, dy, dz, t_max=max_distance)
-        else:
+        # Call C raycast. The fast hierarchical pipeline tests only surfaces of
+        # cells along the ray and is the default; the global surface-BVH path is
+        # available behind global_pipeline for comparison/compatibility.
+        if global_pipeline:
             segments = self._sys.raycast(ox, oy, oz, dx, dy, dz, max_distance)
+        else:
+            segments = self._sys.raycast_hier_fast(ox, oy, oz, dx, dy, dz, t_max=max_distance)
         return TraceResult(self, segments,
                            origin=(ox, oy, oz), direction=(dx, dy, dz))
 

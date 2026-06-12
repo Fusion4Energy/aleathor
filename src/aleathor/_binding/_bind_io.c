@@ -287,7 +287,6 @@ static PyObject* AleaTHORSystem_extract_universe(AleaTHORSystemObject* self, PyO
 
     new_obj->sys = new_sys;
     new_obj->owns_sys = 1;
-    apply_default_spatial_mode(new_obj->sys);
 
     return (PyObject*)new_obj;
 }
@@ -318,7 +317,6 @@ static PyObject* AleaTHORSystem_extract_region(AleaTHORSystemObject* self, PyObj
 
     new_obj->sys = new_sys;
     new_obj->owns_sys = 1;
-    apply_default_spatial_mode(new_obj->sys);
 
     return (PyObject*)new_obj;
 }

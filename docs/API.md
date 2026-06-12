@@ -78,7 +78,7 @@ model.surfaces      # Dict[int, Surface]: all surfaces by ID
 model.materials     # List[Material]: all materials
 model.universes     # List[Universe]: all universes
 model.backend.config        # Dict[str, Any]: system configuration (getter/setter)
-model.backend.volume_path_count  # int: concrete hierarchical volume paths (0 in flat mode)
+model.backend.volume_path_count  # int: concrete hierarchical volume paths
 ```
 
 ---
@@ -845,7 +845,7 @@ Estimate cell volumes using random ray tracing (Cauchy-Crofton method). Returns 
 
 If `center` or `radius` are not given, a bounding sphere is computed automatically.
 
-Per-cell volume is only meaningful for a **flat** geometry, where each cell appears once. This API requires flat spatial mode and errors in hierarchical mode — a cell definition in a hierarchy is instantiated at many placements, so a per-definition volume has no physical meaning. For hierarchical models use [`estimate_path_volumes`](#modelanalysisestimate_path_volumes) (per-placement volumes), or flatten the geometry first. Under the default `AUTO` mode a small/flat model resolves to flat automatically, so this just works.
+Per-cell volume is only meaningful when every cell appears once, i.e. a geometry **without fills/lattices** (or one that has been flattened). When a cell definition is instantiated at many placements its per-definition total has no single physical meaning; for such models use [`estimate_path_volumes`](#modelanalysisestimate_path_volumes) (per-placement volumes), or flatten the geometry first.
 
 ### model.analysis.estimate_path_volumes
 
@@ -853,7 +853,7 @@ Per-cell volume is only meaningful for a **flat** geometry, where each cell appe
 model.analysis.estimate_path_volumes(n_rays: int = 100000) -> dict
 ```
 
-Estimate volumes per concrete hierarchical placement (volume path). Requires hierarchical spatial mode (set `model.backend.spatial_mode` to `HIER` or `AUTO`; small models under `AUTO` may resolve to flat). Query acceleration is prepared automatically if needed. Returns `{'volumes': list, 'rel_errors': list, 'paths': list}`, where each `paths` entry is a dict describing that placement (`path_id`, `cell_id`, `material_id`, `universe_id`, `depth`, `ancestor_cell_indices`, `ancestor_universe_ids`, `lattice_steps`, ...).
+Estimate volumes per concrete hierarchical placement (volume path). Query acceleration is prepared automatically if needed. Returns `{'volumes': list, 'rel_errors': list, 'paths': list}`, where each `paths` entry is a dict describing that placement (`path_id`, `cell_id`, `material_id`, `universe_id`, `depth`, `ancestor_cell_indices`, `ancestor_universe_ids`, `lattice_steps`, ...).
 
 ### model.analysis.volume_path_at_point
 
@@ -861,7 +861,7 @@ Estimate volumes per concrete hierarchical placement (volume path). Requires hie
 model.analysis.volume_path_at_point(x: float, y: float, z: float) -> dict | None
 ```
 
-Resolve a world-space point to its concrete volume path (same identity as `estimate_path_volumes`), or `None` if no cell contains the point. Hierarchical spatial mode only.
+Resolve a world-space point to its concrete volume path (same identity as `estimate_path_volumes`), or `None` if no cell contains the point.
 
 ### model.analysis.remove_cells_by_volume
 
@@ -924,15 +924,7 @@ Query methods (`cell_at`, `trace`, `slice.grid`, `get_cells_in_bbox`, `estimate_
 model.backend.build_spatial_index() -> Model
 ```
 
-Build only the spatial index over cell instances. Returns `self` for chaining. Rarely needed in user code; query methods handle this automatically.
-
-### model.backend.spatial_mode
-
-```python
-model.backend.spatial_mode  # SpatialMode getter/setter
-```
-
-Spatial-index mode (`SpatialMode.FLAT`, `HIER`, or `AUTO`). aleathor defaults newly created models to `AUTO`, so large models use the hierarchical TLAS/BLAS index while small ones resolve to flat. Set to `FLAT` to force the legacy flat instance index (required by `estimate_cell_volumes`) or `HIER` to force hierarchical.
+Build the hierarchical spatial index and query caches. Returns `self` for chaining. Rarely needed in user code; query methods handle this automatically.
 
 ### model.backend.query_acceleration_stats
 
@@ -940,7 +932,7 @@ Spatial-index mode (`SpatialMode.FLAT`, `HIER`, or `AUTO`). aleathor defaults ne
 model.backend.query_acceleration_stats() -> dict
 ```
 
-Inspect the built query-acceleration structure (mode-agnostic). Returns the configured/resolved spatial mode, the flat `flat_instance_count`, and hierarchical placement/BLAS/transform/memory counts. Builds query acceleration if needed.
+Inspect the built query-acceleration structure. Returns the hierarchical placement/BLAS/transform/memory counts. Builds query acceleration if needed.
 
 ### model.repair.flatten_universe
 

@@ -47,7 +47,6 @@ static PyObject* mod_load_mcnp(PyObject* self, PyObject* args) {
 
     obj->sys = sys;
     obj->owns_sys = 1;
-    apply_default_spatial_mode(obj->sys);
     return (PyObject*)obj;
 }
 
@@ -84,7 +83,6 @@ static PyObject* mod_load_openmc(PyObject* self, PyObject* args) {
 
     obj->sys = sys;
     obj->owns_sys = 1;
-    apply_default_spatial_mode(obj->sys);
     return (PyObject*)obj;
 }
 
@@ -123,7 +121,6 @@ static PyObject* mod_load_mcnp_string(PyObject* self, PyObject* args) {
 
     obj->sys = sys;
     obj->owns_sys = 1;
-    apply_default_spatial_mode(obj->sys);
     return (PyObject*)obj;
 }
 
@@ -162,7 +159,6 @@ static PyObject* mod_load_openmc_string(PyObject* self, PyObject* args) {
 
     obj->sys = sys;
     obj->owns_sys = 1;
-    apply_default_spatial_mode(obj->sys);
     return (PyObject*)obj;
 }
 
@@ -254,8 +250,11 @@ static int init_logging(void) {
         return -1;
     }
 
-    /* Set C library to emit ALL messages - Python logging handles filtering */
-    alea_log_set_level(ALEA_LOG_LEVEL_TRACE);
+    /* Gate at the C level so sub-threshold messages never pay the cost of the
+     * Python callback (GIL re-acquire + string alloc + logging call). Default
+     * to WARN to match Python's default logger; mod_set_log_level keeps the C
+     * level in sync when callers change it. */
+    alea_log_set_level(ALEA_LOG_LEVEL_WARN);
 
     /* Set the C library callback to route to Python */
     alea_log_set_callback(python_log_callback, NULL);
@@ -303,6 +302,12 @@ static PyObject* mod_set_log_level(PyObject* self, PyObject* args) {
         PyErr_SetString(PyExc_ValueError, "Invalid log level (must be 0-5)");
         return NULL;
     }
+
+    /* Gate at the C level too: messages below this never invoke the Python
+     * callback, which is essential for performance on large models (the
+     * callback re-acquires the GIL and calls into the logging module per
+     * message). Keep the C level and the Python logger level in lockstep. */
+    alea_log_set_level((alea_log_level_t)level);
 
     if (g_logger) {
         int py_level = to_python_log_level(level);

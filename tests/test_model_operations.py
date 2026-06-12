@@ -147,72 +147,32 @@ class TestSpatialIndexing:
         assert result is simple_model
 
     def test_volume_path_count(self, simple_model):
-        """Should report a path count in hierarchical mode."""
-        from aleathor import SpatialMode
-
-        simple_model.backend.spatial_mode = SpatialMode.HIER
+        """Should report a hierarchical path count."""
         simple_model.backend.build_spatial_index()
         count = simple_model.backend.volume_path_count
 
         assert isinstance(count, int)
         assert count >= 0
 
-    def test_volume_path_count_flat_is_zero(self, simple_model):
-        """Flat mode has no concrete paths; should report 0."""
-        from aleathor import SpatialMode
 
-        simple_model.backend.spatial_mode = SpatialMode.FLAT
-        count = simple_model.backend.volume_path_count
+class TestHierarchicalQueries:
+    """Smoke tests for the hierarchical (TLAS/BLAS) query acceleration."""
 
-        assert count == 0
-
-
-class TestHierarchicalSpatialMode:
-    """Smoke tests for hierarchical (TLAS/BLAS) spatial mode."""
-
-    def test_default_mode_is_auto(self, simple_model):
-        from aleathor import SpatialMode
-
-        # aleathor defaults newly created models to AUTO; a small model still
-        # resolves to flat (below the auto hierarchical threshold).
-        assert simple_model.backend.spatial_mode == SpatialMode.AUTO
-        assert simple_model.backend.is_hierarchical is False
-
-    def test_switch_to_hier_and_query(self, simple_model):
-        from aleathor import SpatialMode
-
-        simple_model.backend.spatial_mode = SpatialMode.HIER
-        assert simple_model.backend.spatial_mode == SpatialMode.HIER
-
-        # Build mode-aware acceleration and run a point query.
+    def test_build_index_and_query(self, simple_model):
+        # Build query acceleration and run a point query.
         simple_model.backend.build_spatial_index()
-        assert simple_model.backend.is_hierarchical is True
 
         cell = simple_model.cell_at(0.0, 0.0, 0.0)
         assert cell is not None
 
-    def test_estimate_cell_volumes_flat_only(self, simple_model):
-        import pytest
-        from aleathor import SpatialMode
+    def test_estimate_cell_volumes(self, simple_model):
+        # Per-cell volumes are available for a fill-free geometry.
+        result = simple_model.analysis.estimate_cell_volumes(n_rays=100)
 
-        simple_model.backend.spatial_mode = SpatialMode.HIER
-        simple_model.backend.build_spatial_index()
+        assert set(result) >= {"volumes", "rel_errors"}
+        assert len(result["volumes"]) == len(result["rel_errors"])
 
-        with pytest.raises(RuntimeError, match="flat geometries only"):
-            simple_model.analysis.estimate_cell_volumes(n_rays=100)
-
-    def test_path_volumes_require_hier_mode(self, simple_model):
-        import pytest
-        from aleathor import SpatialMode
-
-        simple_model.backend.spatial_mode = SpatialMode.FLAT
-        with pytest.raises(RuntimeError, match="hierarchical"):
-            simple_model.analysis.estimate_path_volumes(n_rays=100)
-
-    def test_estimate_path_volumes_in_hier_mode(self, simple_model):
-        from aleathor import SpatialMode
-
-        simple_model.backend.spatial_mode = SpatialMode.HIER
+    def test_estimate_path_volumes(self, simple_model):
         result = simple_model.analysis.estimate_path_volumes(n_rays=200)
 
         assert set(result) >= {"volumes", "rel_errors", "paths"}

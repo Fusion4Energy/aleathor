@@ -69,7 +69,6 @@ from .model import (
     Model,
     Material,
     Universe,
-    SpatialMode,
     ValidationResult,
 )
 
@@ -222,7 +221,6 @@ __all__ = [
     'Cell',
     'Material',
     'Universe',
-    'SpatialMode',
     'ValidationResult',
     # I/O
     'load',

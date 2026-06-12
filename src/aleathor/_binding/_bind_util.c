@@ -147,7 +147,6 @@ static PyObject* AleaTHORSystem_get_config(AleaTHORSystemObject* self, PyObject*
     PyDict_SetItemString(dict, "merge_use_greedy", PyBool_FromLong(cfg.merge_use_greedy));
     PyDict_SetItemString(dict, "void_consolidate", PyLong_FromLong(cfg.void_consolidate));
     PyDict_SetItemString(dict, "flatten_max_depth", PyLong_FromLong(cfg.flatten_max_depth));
-    PyDict_SetItemString(dict, "spatial_mode", PyLong_FromLong((long)cfg.spatial_mode));
     return dict;
 }
 
@@ -182,18 +181,6 @@ static PyObject* AleaTHORSystem_set_config(AleaTHORSystemObject* self, PyObject*
     SET_BOOL(merge_use_greedy);
     SET_INT(void_consolidate);
     SET_INT(flatten_max_depth);
-
-    if ((val = PyDict_GetItemString(dict, "spatial_mode"))) {
-        long mode = PyLong_AsLong(val);
-        if (mode != ALEA_SPATIAL_MODE_FLAT &&
-            mode != ALEA_SPATIAL_MODE_HIER &&
-            mode != ALEA_SPATIAL_MODE_AUTO) {
-            PyErr_SetString(PyExc_ValueError,
-                            "spatial_mode must be 0 (FLAT), 1 (HIER), or 2 (AUTO)");
-            return NULL;
-        }
-        cfg.spatial_mode = (alea_spatial_mode_t)mode;
-    }
 
 #undef SET_INT
 #undef SET_DOUBLE

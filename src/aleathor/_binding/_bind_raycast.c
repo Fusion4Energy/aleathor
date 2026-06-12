@@ -159,19 +159,12 @@ static PyObject* AleaTHORSystem_estimate_cell_volumes(AleaTHORSystemObject* self
     if (!PyArg_ParseTupleAndKeywords(args, kwds, "ddddi", kwlist,
                                      &ox, &oy, &oz, &radius, &n_rays)) return NULL;
     if (!self->sys) { PyErr_SetString(PyExc_RuntimeError, "System not initialized"); return NULL; }
-    if (alea_spatial_mode_is_hierarchical(self->sys)) {
-        /* Per-cell-definition volume is only meaningful for a flat geometry,
-         * where each cell appears once. In a hierarchical geometry a cell
-         * definition is instantiated at many placements, so a per-definition
-         * volume has no physical meaning; use estimate_path_volumes for
-         * per-placement volumes (or flatten the geometry first). */
-        PyErr_SetString(PyExc_RuntimeError,
-                        "estimate_cell_volumes applies to flat geometries only; this model "
-                        "resolved to hierarchical mode. Use estimate_path_volumes for "
-                        "per-placement volumes, or flatten the geometry first.");
-        return NULL;
-    }
 
+    /* Per-cell-definition volume is only meaningful when every cell appears
+     * once (a geometry without fills/lattices, or one that has been flattened).
+     * When a cell definition is placed at many locations the per-definition
+     * total has no single physical meaning; use estimate_path_volumes for
+     * per-placement volumes instead. */
     size_t count = alea_cell_count(self->sys);
     double* volumes = calloc(count, sizeof(double));
     double* rel_errors = calloc(count, sizeof(double));
@@ -261,12 +254,6 @@ static PyObject* AleaTHORSystem_estimate_path_volumes(AleaTHORSystemObject* self
     if (!PyArg_ParseTuple(args, "i", &n_rays)) return NULL;
     if (!self->sys) { PyErr_SetString(PyExc_RuntimeError, "System not initialized"); return NULL; }
     if (ensure_query_acceleration(self) < 0) return NULL;
-    if (!alea_spatial_mode_is_hierarchical(self->sys)) {
-        PyErr_SetString(PyExc_RuntimeError,
-                        "estimate_path_volumes requires hierarchical spatial mode; "
-                        "set spatial_mode to HIER or AUTO (a small model may resolve to FLAT)");
-        return NULL;
-    }
 
     size_t count = alea_volume_path_count(self->sys);
     if (count == 0) {
@@ -335,12 +322,6 @@ static PyObject* AleaTHORSystem_volume_path_at_point(AleaTHORSystemObject* self,
     if (!PyArg_ParseTuple(args, "ddd", &x, &y, &z)) return NULL;
     if (!self->sys) { PyErr_SetString(PyExc_RuntimeError, "System not initialized"); return NULL; }
     if (ensure_query_acceleration(self) < 0) return NULL;
-    if (!alea_spatial_mode_is_hierarchical(self->sys)) {
-        PyErr_SetString(PyExc_RuntimeError,
-                        "volume_path_at_point requires hierarchical spatial mode; "
-                        "set spatial_mode to HIER or AUTO (a small model may resolve to FLAT)");
-        return NULL;
-    }
 
     alea_volume_path_t path;
     int rc = alea_volume_path_at_point(self->sys, x, y, z, &path);
@@ -400,6 +381,58 @@ static PyObject* AleaTHORSystem_raycast_cell_aware(AleaTHORSystemObject* self, P
     if (rc < 0) {
         alea_raycast_result_free(result);
         PyErr_SetString(PyExc_RuntimeError, "Cell-aware raycast failed");
+        return NULL;
+    }
+
+    size_t count = alea_raycast_segment_count(result);
+    PyObject* segments = PyList_New(count);
+    for (size_t i = 0; i < count; i++) {
+        double t_enter, t_exit, density;
+        int cell_id, material_id, enter_surface_id, exit_surface_id;
+        alea_raycast_segment_get(
+            result, i, &t_enter, &t_exit, &cell_id, &material_id, &density,
+            &enter_surface_id, &exit_surface_id);
+        PyObject* item = Py_BuildValue("{s:d,s:d,s:i,s:i,s:d,s:i,s:i}",
+            "t_enter", t_enter, "t_exit", t_exit,
+            "cell_id", cell_id, "material_id", material_id,
+            "density", density,
+            "enter_surface_id", enter_surface_id,
+            "exit_surface_id", exit_surface_id);
+        PyList_SET_ITEM(segments, i, item);
+    }
+    alea_raycast_result_free(result);
+    return segments;
+}
+
+/* Fast hierarchical segment tracer. Walks the hierarchical spatial index and
+ * tests only the surfaces of cells actually along the ray, instead of the
+ * global surface BVH used by alea_raycast(). This is dramatically faster on
+ * large models (hundreds of thousands of surfaces). It produces segments
+ * (with boundary surface IDs where available) but not a full global hit list,
+ * which the Python layer does not expose anyway. */
+static PyObject* AleaTHORSystem_raycast_hier_fast(AleaTHORSystemObject* self, PyObject* args, PyObject* kwds) {
+    double ox, oy, oz, dx, dy, dz;
+    double t_max = 0.0;
+    static char* kwlist[] = {"ox", "oy", "oz", "dx", "dy", "dz", "t_max", NULL};
+
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "dddddd|d", kwlist,
+                                     &ox, &oy, &oz, &dx, &dy, &dz, &t_max)) return NULL;
+    if (!self->sys) { PyErr_SetString(PyExc_RuntimeError, "System not initialized"); return NULL; }
+    if (ensure_query_acceleration(self) < 0) return NULL;
+
+    alea_raycast_result_t* result = alea_raycast_result_create();
+    if (!result) { PyErr_SetString(PyExc_MemoryError, "Failed to allocate raycast result"); return NULL; }
+
+    int rc;
+    sighandler_func old_sigint = install_sigint();
+    Py_BEGIN_ALLOW_THREADS
+    rc = alea_raycast_hier_fast_segments(self->sys, ox, oy, oz, dx, dy, dz, t_max, result);
+    Py_END_ALLOW_THREADS
+    if (restore_sigint(old_sigint)) { alea_raycast_result_free(result); return NULL; }
+
+    if (rc < 0) {
+        alea_raycast_result_free(result);
+        PyErr_SetString(PyExc_RuntimeError, alea_error());
         return NULL;
     }
 

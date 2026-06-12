@@ -42,7 +42,6 @@ static int AleaTHORSystem_init(AleaTHORSystemObject* self, PyObject* args, PyObj
         return -1;
     }
     self->owns_sys = 1;
-    apply_default_spatial_mode(self->sys);
     return 0;
 }
 
@@ -82,21 +81,8 @@ static PyObject* AleaTHORSystem_get_volume_path_count(AleaTHORSystemObject* self
     if (!self->sys) {
         return PyLong_FromLong(0);
     }
-    /* Concrete hierarchical volume paths replace the deprecated flat instance
-     * count. There are no paths in flat mode, so report 0 there. */
-    if (!alea_spatial_mode_is_hierarchical(self->sys)) {
-        return PyLong_FromLong(0);
-    }
     if (ensure_query_acceleration(self) < 0) return NULL;
     return PyLong_FromSize_t(alea_volume_path_count(self->sys));
-}
-
-static PyObject* AleaTHORSystem_get_is_hierarchical(AleaTHORSystemObject* self, void* closure) {
-    (void)closure;
-    if (!self->sys) {
-        Py_RETURN_FALSE;
-    }
-    return PyBool_FromLong(alea_spatial_mode_is_hierarchical(self->sys));
 }
 
 /* ============================================================================
@@ -382,14 +368,10 @@ static PyObject* AleaTHORSystem_query_acceleration_stats(AleaTHORSystemObject* s
     }
 
     return Py_BuildValue(
-        "{s:i,s:i,s:O,"
-        "s:n,"
+        "{s:O,"
         "s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,"
         "s:i,s:i,s:i,s:n,s:n}",
-        "configured_mode", (int)s.configured_mode,
-        "resolved_mode", (int)s.resolved_mode,
         "built", s.built ? Py_True : Py_False,
-        "flat_instance_count", (Py_ssize_t)s.flat_instance_count,
         "hier_universe_count", (Py_ssize_t)s.hier_universe_count,
         "hier_blas_count", (Py_ssize_t)s.hier_blas_count,
         "hier_linear_universe_count", (Py_ssize_t)s.hier_linear_universe_count,

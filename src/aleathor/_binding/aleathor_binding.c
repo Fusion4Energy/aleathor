@@ -229,22 +229,6 @@ static int ensure_query_acceleration(AleaTHORSystemObject* self) {
     return 0;
 }
 
-/* aleathor defaults newly created systems to AUTO spatial mode. libalea's
- * ALEA_CONFIG_DEFAULT keeps FLAT for C-API back-compat, which materializes a
- * flat expanded-instance index even for large hierarchical models. AUTO lets
- * libalea pick the hierarchical TLAS/BLAS index for large models while still
- * resolving to flat for small ones. Only a default FLAT config is upgraded, so
- * a model loaded with an explicit mode (or AUTO already) is left untouched; a
- * user can still force FLAT later via backend.spatial_mode. */
-static void apply_default_spatial_mode(alea_system_t* sys) {
-    if (!sys) return;
-    alea_config_t cfg = alea_get_config(sys);
-    if (cfg.spatial_mode == ALEA_SPATIAL_MODE_FLAT) {
-        cfg.spatial_mode = ALEA_SPATIAL_MODE_AUTO;
-        alea_set_config(sys, &cfg);
-    }
-}
-
 /* ============================================================================
  * Implementation Files
  * ============================================================================ */
@@ -267,8 +251,7 @@ static PyGetSetDef AleaTHORSystem_getsetters[] = {
     {"cell_count", (getter)AleaTHORSystem_get_cell_count, NULL, "Number of cells", NULL},
     {"surface_count", (getter)AleaTHORSystem_get_surface_count, NULL, "Number of surfaces", NULL},
     {"universe_count", (getter)AleaTHORSystem_get_universe_count, NULL, "Number of universes", NULL},
-    {"volume_path_count", (getter)AleaTHORSystem_get_volume_path_count, NULL, "Number of concrete hierarchical volume paths (0 in flat mode)", NULL},
-    {"is_hierarchical", (getter)AleaTHORSystem_get_is_hierarchical, NULL, "True if the active spatial mode resolves to hierarchical (TLAS/BLAS)", NULL},
+    {"volume_path_count", (getter)AleaTHORSystem_get_volume_path_count, NULL, "Number of concrete hierarchical volume paths", NULL},
     {NULL}
 };
 
@@ -317,7 +300,7 @@ static PyMethodDef AleaTHORSystem_methods[] = {
     {"flatten_universe", (PyCFunction)AleaTHORSystem_flatten_universe, METH_VARARGS,
      "flatten_universe(universe_id=0) -> int\n\nFlatten universe hierarchy."},
     {"build_spatial_index", (PyCFunction)AleaTHORSystem_build_spatial_index, METH_NOARGS,
-     "build_spatial_index()\n\nBuild spatial index for fast queries (no flattening needed)."},
+     "build_spatial_index()\n\nBuild the hierarchical spatial index / query caches for fast queries."},
     {"prepare_query_acceleration", (PyCFunction)AleaTHORSystem_prepare_query_acceleration, METH_NOARGS,
      "prepare_query_acceleration()\n\nBuild all query caches used by point queries, grids, and raycasts."},
     {"get_universe", (PyCFunction)AleaTHORSystem_get_universe, METH_VARARGS,
@@ -715,17 +698,15 @@ static PyMethodDef AleaTHORSystem_methods[] = {
     {"estimate_path_volumes", (PyCFunction)AleaTHORSystem_estimate_path_volumes, METH_VARARGS,
      "estimate_path_volumes(n_rays) -> dict\n\n"
      "Estimate volumes per concrete hierarchical placement (volume path).\n"
-     "Hierarchical spatial mode only. Returns dict with 'volumes', 'rel_errors'\n"
+     "Returns dict with 'volumes', 'rel_errors'\n"
      "and 'paths' (one path-identity dict per entry)."},
     {"volume_path_at_point", (PyCFunction)AleaTHORSystem_volume_path_at_point, METH_VARARGS,
      "volume_path_at_point(x, y, z) -> dict or None\n\n"
-     "Resolve a world-space point to its concrete hierarchical volume path.\n"
-     "Hierarchical spatial mode only."},
+     "Resolve a world-space point to its concrete hierarchical volume path."},
     {"query_acceleration_stats", (PyCFunction)AleaTHORSystem_query_acceleration_stats, METH_NOARGS,
      "query_acceleration_stats() -> dict\n\n"
-     "Inspect the built query-acceleration structure (mode-agnostic).\n"
-     "Includes configured/resolved mode, flat instance count, and hierarchical\n"
-     "placement/BLAS/transform/memory counts."},
+     "Inspect the built query-acceleration structure.\n"
+     "Includes hierarchical placement/BLAS/transform/memory counts."},
     {"remove_cells_by_volume", (PyCFunction)AleaTHORSystem_remove_cells_by_volume, METH_VARARGS,
      "remove_cells_by_volume(volumes, threshold) -> int\n\n"
      "Remove cells whose estimated volume is below threshold.\n"
@@ -744,6 +725,12 @@ static PyMethodDef AleaTHORSystem_methods[] = {
      METH_VARARGS | METH_KEYWORDS,
      "raycast_cell_aware(ox, oy, oz, dx, dy, dz, t_max=0) -> list of segments\n\n"
      "Cell-aware raycast using per-cell surface index. More efficient than global raycast."},
+    {"raycast_hier_fast", (PyCFunction)AleaTHORSystem_raycast_hier_fast,
+     METH_VARARGS | METH_KEYWORDS,
+     "raycast_hier_fast(ox, oy, oz, dx, dy, dz, t_max=0) -> list of segments\n\n"
+     "Fast hierarchical segment tracer. Walks the hierarchical spatial index and\n"
+     "tests only surfaces of cells along the ray (not the global surface BVH).\n"
+     "Dramatically faster on large models; the default path used by Model.trace()."},
 
     /* Geometry validator */
     {"validate_geometry", (PyCFunction)AleaTHORSystem_validate_geometry,
