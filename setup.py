@@ -72,7 +72,7 @@ class BuildExtWithLibrary(build_ext):
                 args.extend([
                     "/f", "Makefile.msvc",
                     "CONDA_CLANG=1",
-                    "full", "RELEASE=1",
+                    "RELEASE=1",
                 ])
             else:
                 # build-msvc.ps1 locates Visual Studio (vswhere), enters the x64
@@ -81,14 +81,15 @@ class BuildExtWithLibrary(build_ext):
                 args = [
                     "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
                     "-File", str(vendor / "build-msvc.ps1"),
-                    "full", "RELEASE=1",
+                    "RELEASE=1",
                 ]
             if USE_OPENMP:
                 args.append("USE_OPENMP=1")
                 print("OpenMP support enabled")
+            args.append("full")
         else:
             # Build command: always RELEASE=1, optionally USE_OPENMP=1.
-            args = ["make", "full", "RELEASE=1"]
+            args = ["make", "RELEASE=1"]
             # Default to portable builds (safe for pip installs); users who
             # want -march=native can set PORTABLE=0.
             if os.environ.get("PORTABLE", "1").strip() != "0":
@@ -98,10 +99,25 @@ class BuildExtWithLibrary(build_ext):
                 if LIBOMP_PREFIX and "LIBOMP_PREFIX" not in os.environ:
                     args.append(f"LIBOMP_PREFIX={LIBOMP_PREFIX}")
                 print("OpenMP support enabled")
+            args.append("full")
 
         build_env = os.environ.copy()
         if not USE_OPENMP:
             build_env.pop("USE_OPENMP", None)
+
+        print("libalea build command:", " ".join(args))
+        clean_args = args[:-1] + ["clean"]
+        clean_result = subprocess.run(
+            clean_args,
+            cwd=str(vendor),
+            env=build_env,
+            capture_output=True,
+            text=True,
+        )
+        if clean_result.returncode != 0:
+            print("STDOUT:", clean_result.stdout)
+            print("STDERR:", clean_result.stderr)
+            raise RuntimeError(f"Failed to clean C library: {clean_result.stderr}")
 
         result = subprocess.run(
             args,
@@ -116,7 +132,45 @@ class BuildExtWithLibrary(build_ext):
             print("STDERR:", result.stderr)
             raise RuntimeError(f"Failed to build C library: {result.stderr}")
 
+        if USE_OPENMP:
+            output = f"{result.stdout}\n{result.stderr}"
+            expected_flag = "/openmp:llvm" if IS_WINDOWS else "-fopenmp"
+            if expected_flag not in output:
+                print("STDOUT:", result.stdout)
+                print("STDERR:", result.stderr)
+                raise RuntimeError(
+                    f"OpenMP requested, but libalea build output did not contain {expected_flag}"
+                )
+            self._verify_openmp_archive(root / "csrc" / "libalea" / "bin" / LIB_NAME)
+
         print("C library built successfully")
+
+    def _verify_openmp_archive(self, archive):
+        """Best-effort check that the static archive contains OpenMP references."""
+        nm = shutil.which("llvm-nm")
+        objdump = shutil.which("llvm-objdump")
+        if nm:
+            inspect_args = [nm, str(archive)]
+        elif objdump:
+            inspect_args = [objdump, "-t", str(archive)]
+        else:
+            print("llvm-nm/llvm-objdump not found; skipping static archive OpenMP symbol check")
+            return
+        result = subprocess.run(
+            inspect_args,
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0:
+            print("STDOUT:", result.stdout)
+            print("STDERR:", result.stderr)
+            raise RuntimeError(f"Failed to inspect {archive} with {' '.join(inspect_args[:2])}")
+        symbols = f"{result.stdout}\n{result.stderr}"
+        if "__kmpc_" not in symbols and "omp_" not in symbols:
+            raise RuntimeError(
+                f"OpenMP requested, but {archive} does not contain OpenMP symbol references"
+            )
+        print("libalea OpenMP symbol check passed")
 
 
 def get_extension():
@@ -138,6 +192,7 @@ def get_extension():
             compile_args.append("/openmp:llvm")
             if LIBOMP_PREFIX:
                 omp_prefix = Path(LIBOMP_PREFIX)
+                omp_import_lib = None
                 omp_includes = [
                     omp_prefix / "Library" / "include",
                     omp_prefix / "include",
@@ -163,11 +218,22 @@ def get_extension():
                     for import_lib in import_libs:
                         if import_lib.exists():
                             link_args.append(str(import_lib))
+                            omp_import_lib = import_lib
                             break
                     else:
+                        if CONDA_CLANG:
+                            raise RuntimeError(
+                                f"OpenMP requested, but no libomp import library was found in {library_dirs[-1]}"
+                            )
                         libraries.append("libomp")
                 else:
+                    if CONDA_CLANG:
+                        raise RuntimeError(
+                            f"OpenMP requested, but no OpenMP library directory was found under {omp_prefix}"
+                        )
                     libraries.append("libomp")
+                if omp_import_lib:
+                    print(f"Windows OpenMP import library: {omp_import_lib}")
     elif IS_MACOS:
         # Apple ld64 does not support --whole-archive; use -force_load.
         compile_args = ["-std=c11", "-O2"]

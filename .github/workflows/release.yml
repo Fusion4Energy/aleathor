@@ -254,6 +254,20 @@ jobs:
           if ("${{ matrix.openmp }}" -eq "1") {
             $env:USE_OPENMP = "1"
           }
+          conda run -n aleathor-build python -c "import os; print('USE_OPENMP=' + str(os.environ.get('USE_OPENMP'))); print('CONDA_CLANG=' + str(os.environ.get('CONDA_CLANG'))); print('CONDA_PREFIX=' + str(os.environ.get('CONDA_PREFIX')))"
+          if ("${{ matrix.openmp }}" -eq "1") {
+            $condaPrefix = (conda run -n aleathor-build python -c "import os; print(os.environ['CONDA_PREFIX'])").Trim().Split("`n")[-1].Trim()
+            $ompLib = "$condaPrefix\Library\lib\libomp.lib"
+            $ompDll = "$condaPrefix\Library\bin\libomp.dll"
+            if (-not (Test-Path $ompLib)) {
+              throw "OpenMP conda build requested, but $ompLib was not found"
+            }
+            if (-not (Test-Path $ompDll)) {
+              throw "OpenMP conda build requested, but $ompDll was not found"
+            }
+            Write-Host "OpenMP import library: $ompLib"
+            Write-Host "OpenMP runtime DLL: $ompDll"
+          }
           conda run -n aleathor-build python -m build --wheel
           if ("${{ matrix.build-tag }}" -ne "") {
             Get-ChildItem dist/*.whl | ForEach-Object {
@@ -264,11 +278,13 @@ jobs:
           conda run -n aleathor-build python -m pip install --force-reinstall (Get-ChildItem dist/*.whl).FullName
           $extPath = (conda run -n aleathor-build python -c "import _alea; print(_alea.__file__)").Trim().Split("`n")[-1].Trim()
           Write-Host "Extension path: $extPath"
+          $deps = (conda run -n aleathor-build llvm-objdump -p "$extPath") -join "`n"
+          Write-Host "Extension DLL dependencies:"
+          ($deps -split "`n" | Where-Object { $_ -match "DLL Name:" }) | ForEach-Object { Write-Host $_ }
           if ("${{ matrix.openmp }}" -eq "1") {
-            $deps = (conda run -n aleathor-build llvm-objdump -p "$extPath") -join "`n"
-            if ($deps -notmatch "libomp") {
+            if ($deps -notmatch "DLL Name:\s+libomp\.dll") {
               Write-Host $deps
-              throw "OpenMP conda wheel does not depend on libomp"
+              throw "OpenMP conda wheel does not depend on libomp.dll"
             }
           }
           conda run -n aleathor-build python -m pytest tests -x
