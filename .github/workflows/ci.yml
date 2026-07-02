@@ -133,10 +133,8 @@ jobs:
         env:
           CONDA_CLANG: ${{ matrix.conda-clang }}
         run: |
-          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%i"
-          call "%VSINSTALL%\VC\Auxiliary\Build\vcvars64.bat"
-          call "%CONDA%\Scripts\activate.bat" aleathor-build
           if "${{ matrix.openmp }}"=="1" set USE_OPENMP=1
+          where python
           where clang-cl
           where llvm-lib
           where lld-link
