@@ -99,9 +99,14 @@ class BuildExtWithLibrary(build_ext):
                     args.append(f"LIBOMP_PREFIX={LIBOMP_PREFIX}")
                 print("OpenMP support enabled")
 
+        build_env = os.environ.copy()
+        if not USE_OPENMP:
+            build_env.pop("USE_OPENMP", None)
+
         result = subprocess.run(
             args,
             cwd=str(vendor),
+            env=build_env,
             capture_output=True,
             text=True,
         )

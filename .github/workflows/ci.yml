@@ -115,15 +115,32 @@ jobs:
           environment-file: ${{ matrix.environment-file }}
           activate-environment: aleathor-build
           auto-activate-base: false
-      - uses: ilammy/msvc-dev-cmd@v1
-        if: matrix.platform == 'windows'
-        with:
-          arch: x64
       - name: Install and test
+        if: matrix.platform != 'windows'
         shell: bash -el {0}
         env:
-          USE_OPENMP: ${{ matrix.openmp }}
           CONDA_CLANG: ${{ matrix.conda-clang }}
         run: |
+          if [ "${{ matrix.openmp }}" = "1" ]; then
+            export USE_OPENMP=1
+          fi
           python -m pip install -e ".[test]"
+          python -c "import _alea; print(_alea.__file__)"
+          python -m pytest tests -v
+      - name: Install and test
+        if: matrix.platform == 'windows'
+        shell: cmd /C CALL {0}
+        env:
+          CONDA_CLANG: ${{ matrix.conda-clang }}
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%i"
+          call "%VSINSTALL%\VC\Auxiliary\Build\vcvars64.bat"
+          call "%CONDA%\Scripts\activate.bat" aleathor-build
+          if "${{ matrix.openmp }}"=="1" set USE_OPENMP=1
+          where clang-cl
+          where llvm-lib
+          where lld-link
+          where jom
+          python -m pip install -e ".[test]"
+          python -c "import _alea; print(_alea.__file__)"
           python -m pytest tests -v
