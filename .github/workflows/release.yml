@@ -264,15 +264,17 @@ jobs:
         if: matrix.platform != 'windows'
         run: |
           conda create -y -n aleathor-build -c conda-forge \
-            python=${{ matrix.python-version }} pip setuptools wheel build \
+            python=${{ matrix.python-version }} pip setuptools wheel \
             numpy matplotlib pytest ${{ matrix.packages }}
+          conda run -n aleathor-build python -m pip install build
       - name: Create conda build environment
         shell: pwsh
         if: matrix.platform == 'windows'
         run: |
           conda create -y -n aleathor-build -c conda-forge `
-            python=${{ matrix.python-version }} pip setuptools wheel build `
+            python=${{ matrix.python-version }} pip setuptools wheel `
             numpy matplotlib pytest ${{ matrix.packages }}
+          conda run -n aleathor-build python -m pip install build
       - name: Build and test wheel
         shell: bash -el {0}
         if: matrix.platform != 'windows'
