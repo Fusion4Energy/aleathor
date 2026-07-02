@@ -251,12 +251,26 @@ jobs:
         env:
           CONDA_CLANG: ${{ matrix.conda-clang }}
         run: |
+          function Get-CondaMarkedValue {
+            param(
+              [string]$Marker,
+              [string[]]$Arguments
+            )
+            $output = & conda run -n aleathor-build @Arguments
+            $line = $output | Where-Object { $_ -like "$Marker=*" } | Select-Object -Last 1
+            if (-not $line) {
+              Write-Host ($output -join "`n")
+              throw "Could not find marker $Marker in conda run output"
+            }
+            return $line.Substring($Marker.Length + 1).Trim()
+          }
+
           if ("${{ matrix.openmp }}" -eq "1") {
             $env:USE_OPENMP = "1"
           }
           conda run -n aleathor-build python -c "import os; print('USE_OPENMP=' + str(os.environ.get('USE_OPENMP'))); print('CONDA_CLANG=' + str(os.environ.get('CONDA_CLANG'))); print('CONDA_PREFIX=' + str(os.environ.get('CONDA_PREFIX')))"
           if ("${{ matrix.openmp }}" -eq "1") {
-            $condaPrefix = (conda run -n aleathor-build python -c "import os; print(os.environ['CONDA_PREFIX'])").Trim().Split("`n")[-1].Trim()
+            $condaPrefix = Get-CondaMarkedValue "ALEATHOR_CONDA_PREFIX" @("python", "-c", "import os; print('ALEATHOR_CONDA_PREFIX=' + os.environ['CONDA_PREFIX'])")
             $ompLib = "$condaPrefix\Library\lib\libomp.lib"
             $ompDll = "$condaPrefix\Library\bin\libomp.dll"
             if (-not (Test-Path $ompLib)) {
@@ -276,16 +290,18 @@ jobs:
             }
           }
           conda run -n aleathor-build python -m pip install --force-reinstall (Get-ChildItem dist/*.whl).FullName
-          $extPath = (conda run -n aleathor-build python -c "import _alea; print(_alea.__file__)").Trim().Split("`n")[-1].Trim()
-          conda run -n aleathor-build python -c "import _alea; print('OPENMP_ENABLED=' + str(_alea.OPENMP_ENABLED)); print('OPENMP_MAX_THREADS=' + str(_alea.OPENMP_MAX_THREADS))"
+          $extPath = Get-CondaMarkedValue "ALEATHOR_EXT_PATH" @("python", "-c", "import _alea; print('ALEATHOR_EXT_PATH=' + _alea.__file__)")
+          $openmpEnabledForLog = Get-CondaMarkedValue "ALEATHOR_OPENMP_ENABLED" @("python", "-c", "import _alea; print('ALEATHOR_OPENMP_ENABLED=' + str(_alea.OPENMP_ENABLED))")
+          $openmpMaxThreads = Get-CondaMarkedValue "ALEATHOR_OPENMP_MAX_THREADS" @("python", "-c", "import _alea; print('ALEATHOR_OPENMP_MAX_THREADS=' + str(_alea.OPENMP_MAX_THREADS))")
+          Write-Host "OPENMP_ENABLED=$openmpEnabledForLog"
+          Write-Host "OPENMP_MAX_THREADS=$openmpMaxThreads"
           Write-Host "Extension path: $extPath"
           $deps = (conda run -n aleathor-build llvm-objdump -p "$extPath") -join "`n"
           Write-Host "Extension DLL dependencies:"
           ($deps -split "`n" | Where-Object { $_ -match "DLL Name:" }) | ForEach-Object { Write-Host $_ }
           if ("${{ matrix.openmp }}" -eq "1") {
-            $openmpEnabled = (conda run -n aleathor-build python -c "import _alea; print(_alea.OPENMP_ENABLED)").Trim().Split("`n")[-1].Trim()
-            if ($openmpEnabled -ne "1") {
-              throw "OpenMP conda wheel reports OPENMP_ENABLED=$openmpEnabled"
+            if ($openmpEnabledForLog -ne "1") {
+              throw "OpenMP conda wheel reports OPENMP_ENABLED=$openmpEnabledForLog"
             }
             if ($deps -notmatch "DLL Name:\s+libomp\.dll") {
               Write-Host $deps
