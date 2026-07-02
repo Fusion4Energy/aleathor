@@ -255,10 +255,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
-      - uses: conda-incubator/setup-miniconda@v3
+      - uses: conda-incubator/setup-miniconda@v4
         with:
           miniforge-version: latest
           auto-activate: false
+          conda-remove-defaults: true
       - name: Create conda build environment
         shell: bash -el {0}
         if: matrix.platform != 'windows'
@@ -406,4 +407,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG_NAME: ${{ github.event.release.tag_name }}
-        run: gh release upload "$TAG_NAME" release-assets/* --clobber
+        run: gh release upload "$TAG_NAME" release-assets/* --repo "${{ github.repository }}" --clobber

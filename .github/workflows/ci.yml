@@ -115,6 +115,7 @@ jobs:
           environment-file: ${{ matrix.environment-file }}
           activate-environment: aleathor-build
           auto-activate: false
+          conda-remove-defaults: true
       - name: Show conda environments
         run: conda info --envs
       - name: Install and test
