@@ -42,9 +42,15 @@ class BuildExtWithLibrary(build_ext):
 
     def build_extensions(self):
         if IS_WINDOWS and CONDA_CLANG and self.compiler.compiler_type == "msvc":
-            self.compiler.cc = os.environ.get("CC", "clang-cl")
-            self.compiler.linker = os.environ.get("LD", "lld-link")
-            self.compiler.lib = os.environ.get("AR", "llvm-lib")
+            # conda's compiler activation exports CC=clang.exe and AR=llvm-ar.exe.
+            # For CPython's MSVC ABI extension build we need the MSVC-compatible
+            # LLVM frontends instead.
+            self.compiler.cc = shutil.which("clang-cl.exe") or shutil.which("clang-cl") or "clang-cl"
+            self.compiler.linker = shutil.which("lld-link.exe") or shutil.which("lld-link") or "lld-link"
+            self.compiler.lib = shutil.which("llvm-lib.exe") or shutil.which("llvm-lib") or "llvm-lib"
+            print(f"Python extension compiler: {self.compiler.cc}")
+            print(f"Python extension linker: {self.compiler.linker}")
+            print(f"Python extension librarian: {self.compiler.lib}")
         super().build_extensions()
 
     def _build_c_library(self):

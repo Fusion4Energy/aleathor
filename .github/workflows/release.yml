@@ -277,11 +277,16 @@ jobs:
           }
           conda run -n aleathor-build python -m pip install --force-reinstall (Get-ChildItem dist/*.whl).FullName
           $extPath = (conda run -n aleathor-build python -c "import _alea; print(_alea.__file__)").Trim().Split("`n")[-1].Trim()
+          conda run -n aleathor-build python -c "import _alea; print('OPENMP_ENABLED=' + str(_alea.OPENMP_ENABLED)); print('OPENMP_MAX_THREADS=' + str(_alea.OPENMP_MAX_THREADS))"
           Write-Host "Extension path: $extPath"
           $deps = (conda run -n aleathor-build llvm-objdump -p "$extPath") -join "`n"
           Write-Host "Extension DLL dependencies:"
           ($deps -split "`n" | Where-Object { $_ -match "DLL Name:" }) | ForEach-Object { Write-Host $_ }
           if ("${{ matrix.openmp }}" -eq "1") {
+            $openmpEnabled = (conda run -n aleathor-build python -c "import _alea; print(_alea.OPENMP_ENABLED)").Trim().Split("`n")[-1].Trim()
+            if ($openmpEnabled -ne "1") {
+              throw "OpenMP conda wheel reports OPENMP_ENABLED=$openmpEnabled"
+            }
             if ($deps -notmatch "DLL Name:\s+libomp\.dll") {
               Write-Host $deps
               throw "OpenMP conda wheel does not depend on libomp.dll"

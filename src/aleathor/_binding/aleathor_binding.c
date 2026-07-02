@@ -18,6 +18,9 @@
 #include <Python.h>
 #include <structmember.h>
 #include <stdint.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 /* Public API headers */
 #include "alea.h"
@@ -37,6 +40,17 @@
 typedef void (*alea_log_callback_t)(alea_log_level_t level, const char* file,
                                     int line, const char* message, void* user_data);
 extern void alea_log_set_callback(alea_log_callback_t callback, void* user_data);
+
+/* Force the Python extension itself to reference the OpenMP runtime when it is
+ * compiled as an OpenMP build. This makes dependency inspection reliable even
+ * if linker behavior around static archives changes. */
+static int aleathor_openmp_max_threads(void) {
+#ifdef _OPENMP
+    return omp_get_max_threads();
+#else
+    return 1;
+#endif
+}
 
 /* SIGINT cooperative-interruption helpers.
  * While the GIL is released Python cannot run its own SIGINT handler.
