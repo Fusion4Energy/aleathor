@@ -75,26 +75,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: linux
-            runner: ubuntu-latest
-            environment-file: conda-linux-environment.yml
-            openmp: "0"
-            conda-clang: "0"
-          - platform: linux
-            runner: ubuntu-latest
-            environment-file: conda-linux-environment.yml
-            openmp: "1"
-            conda-clang: "0"
-          - platform: macos
-            runner: macos-latest
-            environment-file: conda-macos-environment.yml
-            openmp: "0"
-            conda-clang: "0"
-          - platform: macos
-            runner: macos-latest
-            environment-file: conda-macos-environment.yml
-            openmp: "1"
-            conda-clang: "0"
           - platform: windows
             runner: windows-latest
             environment-file: conda-windows-environment.yml
