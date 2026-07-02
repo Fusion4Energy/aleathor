@@ -175,6 +175,8 @@ def get_extension():
             # LLVM OpenMP runtime. conda clang-cl accepts the LLVM driver flag;
             # this is the flag that must lower pragmas into __kmpc_* calls.
             compile_args.append("-fopenmp" if CONDA_CLANG else "/openmp:llvm")
+            if CONDA_CLANG:
+                compile_args.append("/D_OPENMP=201511")
             if LIBOMP_PREFIX:
                 omp_prefix = Path(LIBOMP_PREFIX)
                 omp_import_lib = None
