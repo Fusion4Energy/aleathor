@@ -359,7 +359,7 @@ class SliceApi:
              normal: Optional[Tuple[float, float, float]] = None,
              up: Optional[Tuple[float, float, float]] = None,
              bounds: Optional[Tuple[float, float, float, float]] = None,
-             resolution: Tuple[int, int] = (100, 100),
+             resolution: Tuple[int, int] = (1000, 1000),
              universe_depth: int = -1,
              error_mode: str = "none") -> Dict[str, Any]:
         """Sample cells/materials on an axis-aligned or arbitrary slice grid.
@@ -1978,7 +1978,7 @@ class Model:
              colorbar_orientation: str = 'horizontal',
              show_legend: bool = False,
              legend_ncol: Optional[int] = None,
-             resolution: Union[int, Tuple[int, int]] = 100,
+             resolution: Union[int, Tuple[int, int]] = 1000,
              show_contours: bool = True,
              error_mode: str = "none",
              universe_depth: int = -1,

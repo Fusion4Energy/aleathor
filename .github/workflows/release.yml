@@ -86,12 +86,19 @@ jobs:
           $extPath = Get-CondaMarkedValue "ALEATHOR_EXT_PATH" @("python", "-c", "import _alea; print('ALEATHOR_EXT_PATH=' + _alea.__file__)")
           $openmpEnabled = Get-CondaMarkedValue "ALEATHOR_OPENMP_ENABLED" @("python", "-c", "import _alea; print('ALEATHOR_OPENMP_ENABLED=' + str(_alea.OPENMP_ENABLED))")
           $openmpMaxThreads = Get-CondaMarkedValue "ALEATHOR_OPENMP_MAX_THREADS" @("python", "-c", "import _alea; print('ALEATHOR_OPENMP_MAX_THREADS=' + str(_alea.OPENMP_MAX_THREADS))")
+          $bindingOpenmpEnabled = Get-CondaMarkedValue "ALEATHOR_BINDING_OPENMP_ENABLED" @("python", "-c", "import _alea; print('ALEATHOR_BINDING_OPENMP_ENABLED=' + str(_alea.BINDING_OPENMP_ENABLED))")
+          $bindingOpenmpMaxThreads = Get-CondaMarkedValue "ALEATHOR_BINDING_OPENMP_MAX_THREADS" @("python", "-c", "import _alea; print('ALEATHOR_BINDING_OPENMP_MAX_THREADS=' + str(_alea.BINDING_OPENMP_MAX_THREADS))")
           Write-Host "OPENMP_ENABLED=$openmpEnabled"
           Write-Host "OPENMP_MAX_THREADS=$openmpMaxThreads"
+          Write-Host "BINDING_OPENMP_ENABLED=$bindingOpenmpEnabled"
+          Write-Host "BINDING_OPENMP_MAX_THREADS=$bindingOpenmpMaxThreads"
           Write-Host "Extension path: $extPath"
 
           if ($openmpEnabled -ne "1") {
-            throw "OpenMP conda wheel reports OPENMP_ENABLED=$openmpEnabled"
+            throw "OpenMP conda wheel reports libalea OPENMP_ENABLED=$openmpEnabled"
+          }
+          if ($bindingOpenmpEnabled -ne "1") {
+            throw "OpenMP conda wheel reports binding BINDING_OPENMP_ENABLED=$bindingOpenmpEnabled"
           }
 
           $deps = (conda run -n aleathor-build llvm-objdump -p "$extPath") -join "`n"
@@ -122,14 +129,20 @@ jobs:
             "aleathor conda OpenMP wheel (Windows, Python 3.13)",
             "",
             "This archive contains a wheel built in a conda environment and a matching runtime environment file.",
+            "Extract this zip first. Do not pass this zip file itself to pip; install the .whl inside it.",
             "",
             "Install:",
             "  conda env create -f conda-runtime-environment.yml",
             "  conda activate aleathor-runtime",
-            "  python -m pip install $wheelName",
+            "  python --version",
+            "  python -m pip install --force-reinstall .\$wheelName",
             "",
             "Verify:",
-            '  python -c "import aleathor, _alea; print(aleathor.__version__); print(_alea.__file__); print(_alea.OPENMP_ENABLED)"'
+            '  python -c "import sys, aleathor, _alea; print(sys.executable); print(sys.version); print(aleathor.__version__); print(_alea.__file__); print(_alea.OPENMP_ENABLED); print(_alea.BINDING_OPENMP_ENABLED)"',
+            "",
+            "If _alea is not found, check that the wheel was installed into this same environment:",
+            "  python -m pip show -f aleathor",
+            "  python -c `"import sys; print(sys.executable)`""
           ) | Set-Content README.txt
 
           Compress-Archive -Path dist/*.whl, conda-runtime-environment.yml, README.txt -DestinationPath "release-assets/aleathor-windows-py3.13-conda-openmp.zip"

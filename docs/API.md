@@ -435,7 +435,7 @@ Return a dict with `'curves'` (list of curve dicts, each with `'type'`, `'surfac
 ### Grid Queries
 
 ```python
-model.slice.grid(axis="z", value=z, bounds=bounds, resolution=(100,100),
+model.slice.grid(axis="z", value=z, bounds=bounds, resolution=(1000,1000),
                  universe_depth=-1, error_mode="none") -> dict
 model.slice.grid(axis="y", value=y, bounds=bounds, ...) -> dict
 model.slice.grid(axis="x", value=x, bounds=bounds, ...) -> dict

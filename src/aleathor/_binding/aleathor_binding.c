@@ -52,6 +52,14 @@ static int aleathor_openmp_max_threads(void) {
 #endif
 }
 
+static int aleathor_binding_openmp_enabled(void) {
+#ifdef _OPENMP
+    return 1;
+#else
+    return 0;
+#endif
+}
+
 /* SIGINT cooperative-interruption helpers.
  * While the GIL is released Python cannot run its own SIGINT handler.
  * We temporarily install a handler that sets the C library's interrupt flag

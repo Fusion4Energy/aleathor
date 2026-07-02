@@ -530,14 +530,10 @@ PyMODINIT_FUNC PyInit__alea(void) {
     PyModule_AddIntConstant(m, "VERSION_MAJOR", ALEA_VERSION_MAJOR);
     PyModule_AddIntConstant(m, "VERSION_MINOR", ALEA_VERSION_MINOR);
     PyModule_AddIntConstant(m, "VERSION_PATCH", ALEA_VERSION_PATCH);
-    PyModule_AddIntConstant(m, "OPENMP_ENABLED",
-#ifdef _OPENMP
-                            1
-#else
-                            0
-#endif
-    );
-    PyModule_AddIntConstant(m, "OPENMP_MAX_THREADS", aleathor_openmp_max_threads());
+    PyModule_AddIntConstant(m, "OPENMP_ENABLED", alea_openmp_enabled());
+    PyModule_AddIntConstant(m, "OPENMP_MAX_THREADS", alea_openmp_max_threads());
+    PyModule_AddIntConstant(m, "BINDING_OPENMP_ENABLED", aleathor_binding_openmp_enabled());
+    PyModule_AddIntConstant(m, "BINDING_OPENMP_MAX_THREADS", aleathor_openmp_max_threads());
 
     /* Initialize logging integration (route C logs to Python logging module) */
     init_logging();
