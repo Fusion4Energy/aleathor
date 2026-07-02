@@ -10,246 +10,38 @@ on:
 
 permissions:
   contents: write
-  id-token: write
 
 env:
   MPLBACKEND: Agg
 
 jobs:
-  # ── Source distribution ──────────────────────────────────────────────
-  build-sdist:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-      - uses: actions/setup-python@v6
-        with:
-          python-version: "3.12"
-      - name: Build sdist
-        run: |
-          pip install build
-          python -m build --sdist
-      - uses: actions/upload-artifact@v7
-        with:
-          name: dist-sdist
-          path: dist/*.tar.gz
-
-  # ── Linux wheels (cibuildwheel) ──────────────────────────────────────
-  build-wheels-linux:
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      matrix:
-        include:
-          - runner: ubuntu-latest
-            arch: x86_64
-          - runner: ubuntu-24.04-arm
-            arch: aarch64
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-      - uses: pypa/cibuildwheel@v4.1.0
-        env:
-          CIBW_ARCHS_LINUX: ${{ matrix.arch }}
-      - uses: actions/upload-artifact@v7
-        with:
-          name: dist-linux-${{ matrix.arch }}
-          path: wheelhouse/*.whl
-
-  # ── macOS wheels (cibuildwheel) ──────────────────────────────────────
-  build-wheels-macos:
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      matrix:
-        include:
-          # - runner: macos-13
-          #   arch: x86_64
-          - runner: macos-latest
-            arch: arm64
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-      - uses: pypa/cibuildwheel@v4.1.0
-        env:
-          CIBW_ARCHS_MACOS: ${{ matrix.arch }}
-      - uses: actions/upload-artifact@v7
-        with:
-          name: dist-macos-${{ matrix.arch }}
-          path: wheelhouse/*.whl
-
-  # ── Windows wheels (MSYS2 + MinGW) ──────────────────────────────────
-  build-wheels-windows:
+  build-conda-windows-openmp:
+    name: conda wheel (windows, py3.13, openmp=1)
     runs-on: windows-latest
-    strategy:
-      matrix:
-        python-version: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
-      - uses: msys2/setup-msys2@v2
-        with:
-          msystem: UCRT64
-          install: mingw-w64-ucrt-x86_64-gcc make
-      - uses: actions/setup-python@v6
-        with:
-          python-version: ${{ matrix.python-version }}
-      - name: Build C library
-        shell: msys2 {0}
-        run: cd csrc/libalea && make full RELEASE=1 PORTABLE=1
-      - name: Build wheel
-        shell: pwsh
-        run: |
-          $env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
-          pip install build setuptools wheel
-          python -m build --wheel
-      - name: Test wheel
-        shell: pwsh
-        run: |
-          $env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
-          pip install pytest
-          pip install (Get-ChildItem dist/*.whl).FullName
-          pytest tests -x
-      - uses: actions/upload-artifact@v7
-        with:
-          name: dist-windows-${{ matrix.python-version }}
-          path: dist/*.whl
 
-  # ── Conda-built release wheels, OpenMP on/off ───────────────────────
-  build-conda-wheels:
-    name: conda wheel (${{ matrix.platform }}, py${{ matrix.python-version }}, openmp=${{ matrix.openmp }})
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: windows
-            runner: windows-latest
-            python-version: "3.12"
-            openmp: "0"
-            build-tag: 1conda
-            packages: clang_win-64 llvm-openmp jom
-            conda-clang: "1"
-          - platform: windows
-            runner: windows-latest
-            python-version: "3.12"
-            openmp: "1"
-            build-tag: 1condaopenmp
-            packages: clang_win-64 llvm-openmp jom
-            conda-clang: "1"
-          - platform: windows
-            runner: windows-latest
-            python-version: "3.13"
-            openmp: "0"
-            build-tag: 1conda
-            packages: clang_win-64 llvm-openmp jom
-            conda-clang: "1"
-          - platform: windows
-            runner: windows-latest
-            python-version: "3.13"
-            openmp: "1"
-            build-tag: 1condaopenmp
-            packages: clang_win-64 llvm-openmp jom
-            conda-clang: "1"
-          - platform: windows
-            runner: windows-latest
-            python-version: "3.14"
-            openmp: "0"
-            build-tag: 1conda
-            packages: clang_win-64 llvm-openmp jom
-            conda-clang: "1"
-          - platform: windows
-            runner: windows-latest
-            python-version: "3.14"
-            openmp: "1"
-            build-tag: 1condaopenmp
-            packages: clang_win-64 llvm-openmp jom
-            conda-clang: "1"
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
       - uses: conda-incubator/setup-miniconda@v4
         with:
           miniforge-version: latest
           auto-activate: false
           conda-remove-defaults: true
-      - name: Create conda build environment
-        shell: bash -el {0}
-        if: matrix.platform != 'windows'
-        run: |
-          conda create -y -n aleathor-build -c conda-forge \
-            python=${{ matrix.python-version }} pip setuptools wheel \
-            numpy matplotlib pytest ${{ matrix.packages }}
-          conda run -n aleathor-build python -m pip install build
+
       - name: Create conda build environment
         shell: pwsh
-        if: matrix.platform == 'windows'
         run: |
           conda create -y -n aleathor-build -c conda-forge `
-            python=${{ matrix.python-version }} pip setuptools wheel `
-            numpy matplotlib pytest ${{ matrix.packages }}
+            python=3.13 pip setuptools wheel `
+            numpy matplotlib pytest clang_win-64 llvm-openmp jom
           conda run -n aleathor-build python -m pip install build
-      - name: Build and test wheel
-        shell: bash -el {0}
-        if: matrix.platform != 'windows'
-        env:
-          CONDA_CLANG: ${{ matrix.conda-clang }}
-        run: |
-          if [ "${{ matrix.openmp }}" = "1" ]; then
-            export USE_OPENMP=1
-          fi
-          conda run -n aleathor-build python -m build --wheel
-          if [ -n "${{ matrix.build-tag }}" ]; then
-            for wheel in dist/*.whl; do
-              base="$(basename "$wheel")"
-              package="${base%%-*}"
-              rest="${base#*-}"
-              version="${rest%%-*}"
-              tags="${rest#*-}"
-              mv "$wheel" "dist/${package}-${version}-${{ matrix.build-tag }}-${tags}"
-            done
-          fi
-          conda run -n aleathor-build python -m pip install --force-reinstall "$(ls dist/*.whl)"
-          conda run -n aleathor-build python -c "import _alea; print(_alea.__file__)"
-          conda run -n aleathor-build python -m pytest tests -x
-          asset_label="conda"
-          if [ "${{ matrix.openmp }}" = "1" ]; then
-            asset_label="conda-openmp"
-          fi
-          mkdir -p release-assets
-          {
-            printf 'name: aleathor-runtime\n'
-            printf 'channels:\n'
-            printf '  - conda-forge\n'
-            printf 'dependencies:\n'
-            printf '  - python=${{ matrix.python-version }}\n'
-            printf '  - pip\n'
-            printf '  - numpy\n'
-            printf '  - matplotlib\n'
-          } > conda-runtime-environment.yml
-          if [ "${{ matrix.openmp }}" = "1" ]; then
-            printf '  - llvm-openmp\n' >> conda-runtime-environment.yml
-          fi
-          wheel_name="$(basename dist/*.whl)"
-          {
-            printf 'aleathor conda wheel (%s, Python %s)\n\n' "${{ matrix.platform }}" "${{ matrix.python-version }}"
-            printf 'This archive contains a wheel built in a conda environment and a matching runtime environment file.\n\n'
-            printf 'Install:\n'
-            printf '  conda env create -f conda-runtime-environment.yml\n'
-            printf '  conda activate aleathor-runtime\n'
-            printf '  python -m pip install %s\n\n' "$wheel_name"
-            printf 'Verify:\n'
-            printf '  python -c "import aleathor, _alea; print(aleathor.__version__); print(_alea.__file__)"\n'
-          } > README.txt
-          python -m zipfile -c "release-assets/aleathor-${{ matrix.platform }}-py${{ matrix.python-version }}-${asset_label}.zip" dist/*.whl conda-runtime-environment.yml README.txt
-      - name: Build and test wheel
+
+      - name: Build and test conda OpenMP wheel
         shell: pwsh
-        if: matrix.platform == 'windows'
         env:
-          CONDA_CLANG: ${{ matrix.conda-clang }}
+          CONDA_CLANG: "1"
+          USE_OPENMP: "1"
         run: |
           function Get-CondaMarkedValue {
             param(
@@ -265,71 +57,69 @@ jobs:
             return $line.Substring($Marker.Length + 1).Trim()
           }
 
-          if ("${{ matrix.openmp }}" -eq "1") {
-            $env:USE_OPENMP = "1"
-          }
           conda run -n aleathor-build python -c "import os; print('USE_OPENMP=' + str(os.environ.get('USE_OPENMP'))); print('CONDA_CLANG=' + str(os.environ.get('CONDA_CLANG'))); print('CONDA_PREFIX=' + str(os.environ.get('CONDA_PREFIX')))"
-          if ("${{ matrix.openmp }}" -eq "1") {
-            $condaPrefix = Get-CondaMarkedValue "ALEATHOR_CONDA_PREFIX" @("python", "-c", "import os; print('ALEATHOR_CONDA_PREFIX=' + os.environ['CONDA_PREFIX'])")
-            $ompLib = "$condaPrefix\Library\lib\libomp.lib"
-            $ompDll = "$condaPrefix\Library\bin\libomp.dll"
-            if (-not (Test-Path $ompLib)) {
-              throw "OpenMP conda build requested, but $ompLib was not found"
-            }
-            if (-not (Test-Path $ompDll)) {
-              throw "OpenMP conda build requested, but $ompDll was not found"
-            }
-            Write-Host "OpenMP import library: $ompLib"
-            Write-Host "OpenMP runtime DLL: $ompDll"
+
+          $condaPrefix = Get-CondaMarkedValue "ALEATHOR_CONDA_PREFIX" @("python", "-c", "import os; print('ALEATHOR_CONDA_PREFIX=' + os.environ['CONDA_PREFIX'])")
+          $ompLib = "$condaPrefix\Library\lib\libomp.lib"
+          $ompDll = "$condaPrefix\Library\bin\libomp.dll"
+          if (-not (Test-Path $ompLib)) {
+            throw "OpenMP conda build requested, but $ompLib was not found"
           }
+          if (-not (Test-Path $ompDll)) {
+            throw "OpenMP conda build requested, but $ompDll was not found"
+          }
+          Write-Host "OpenMP import library: $ompLib"
+          Write-Host "OpenMP runtime DLL: $ompDll"
+
           conda run -n aleathor-build python -m build --wheel
-          if ("${{ matrix.build-tag }}" -ne "") {
-            Get-ChildItem dist/*.whl | ForEach-Object {
-              $parts = $_.Name.Split("-", 3)
-              Rename-Item $_.FullName -NewName "$($parts[0])-$($parts[1])-${{ matrix.build-tag }}-$($parts[2])"
-            }
+          Get-ChildItem dist/*.whl | ForEach-Object {
+            $parts = $_.Name.Split("-", 3)
+            Rename-Item $_.FullName -NewName "$($parts[0])-$($parts[1])-1condaopenmp-$($parts[2])"
           }
-          conda run -n aleathor-build python -m pip install --force-reinstall (Get-ChildItem dist/*.whl).FullName
+
+          $wheel = Get-ChildItem dist/*.whl | Select-Object -First 1
+          if (-not $wheel) {
+            throw "No wheel was produced in dist/"
+          }
+          Write-Host "Built wheel: $($wheel.FullName)"
+          conda run -n aleathor-build python -m pip install --force-reinstall $wheel.FullName
           $extPath = Get-CondaMarkedValue "ALEATHOR_EXT_PATH" @("python", "-c", "import _alea; print('ALEATHOR_EXT_PATH=' + _alea.__file__)")
-          $openmpEnabledForLog = Get-CondaMarkedValue "ALEATHOR_OPENMP_ENABLED" @("python", "-c", "import _alea; print('ALEATHOR_OPENMP_ENABLED=' + str(_alea.OPENMP_ENABLED))")
+          $openmpEnabled = Get-CondaMarkedValue "ALEATHOR_OPENMP_ENABLED" @("python", "-c", "import _alea; print('ALEATHOR_OPENMP_ENABLED=' + str(_alea.OPENMP_ENABLED))")
           $openmpMaxThreads = Get-CondaMarkedValue "ALEATHOR_OPENMP_MAX_THREADS" @("python", "-c", "import _alea; print('ALEATHOR_OPENMP_MAX_THREADS=' + str(_alea.OPENMP_MAX_THREADS))")
-          Write-Host "OPENMP_ENABLED=$openmpEnabledForLog"
+          Write-Host "OPENMP_ENABLED=$openmpEnabled"
           Write-Host "OPENMP_MAX_THREADS=$openmpMaxThreads"
           Write-Host "Extension path: $extPath"
+
+          if ($openmpEnabled -ne "1") {
+            throw "OpenMP conda wheel reports OPENMP_ENABLED=$openmpEnabled"
+          }
+
           $deps = (conda run -n aleathor-build llvm-objdump -p "$extPath") -join "`n"
           Write-Host "Extension DLL dependencies:"
           ($deps -split "`n" | Where-Object { $_ -match "DLL Name:" }) | ForEach-Object { Write-Host $_ }
-          if ("${{ matrix.openmp }}" -eq "1") {
-            if ($openmpEnabledForLog -ne "1") {
-              throw "OpenMP conda wheel reports OPENMP_ENABLED=$openmpEnabledForLog"
-            }
-            if ($deps -notmatch "DLL Name:\s+libomp\.dll") {
-              Write-Host $deps
-              throw "OpenMP conda wheel does not depend on libomp.dll"
-            }
+          if ($deps -notmatch "DLL Name:\s+libomp\.dll") {
+            Write-Host $deps
+            throw "OpenMP conda wheel does not depend on libomp.dll"
           }
+
           conda run -n aleathor-build python -m pytest tests -x
-          $assetLabel = "conda"
-          if ("${{ matrix.openmp }}" -eq "1") {
-            $assetLabel = "conda-openmp"
-          }
+
           New-Item -ItemType Directory -Force release-assets | Out-Null
           @(
             "name: aleathor-runtime",
             "channels:",
             "  - conda-forge",
             "dependencies:",
-            "  - python=${{ matrix.python-version }}",
+            "  - python=3.13",
             "  - pip",
             "  - numpy",
-            "  - matplotlib"
+            "  - matplotlib",
+            "  - llvm-openmp"
           ) | Set-Content conda-runtime-environment.yml
-          if ("${{ matrix.openmp }}" -eq "1") {
-            Add-Content conda-runtime-environment.yml "  - llvm-openmp"
-          }
-          $wheelName = (Get-ChildItem dist/*.whl).Name
+
+          $wheelName = $wheel.Name
           @(
-            "aleathor conda wheel (${{ matrix.platform }}, Python ${{ matrix.python-version }})",
+            "aleathor conda OpenMP wheel (Windows, Python 3.13)",
             "",
             "This archive contains a wheel built in a conda environment and a matching runtime environment file.",
             "",
@@ -339,17 +129,18 @@ jobs:
             "  python -m pip install $wheelName",
             "",
             "Verify:",
-            '  python -c "import aleathor, _alea; print(aleathor.__version__); print(_alea.__file__)"'
+            '  python -c "import aleathor, _alea; print(aleathor.__version__); print(_alea.__file__); print(_alea.OPENMP_ENABLED)"'
           ) | Set-Content README.txt
-          Compress-Archive -Path dist/*.whl, conda-runtime-environment.yml, README.txt -DestinationPath "release-assets/aleathor-${{ matrix.platform }}-py${{ matrix.python-version }}-$assetLabel.zip"
+
+          Compress-Archive -Path dist/*.whl, conda-runtime-environment.yml, README.txt -DestinationPath "release-assets/aleathor-windows-py3.13-conda-openmp.zip"
+
       - uses: actions/upload-artifact@v7
         with:
-          name: release-conda-${{ matrix.platform }}-py${{ matrix.python-version }}-openmp${{ matrix.openmp }}
+          name: release-conda-windows-py3.13-openmp1
           path: release-assets/*.zip
 
-  # ── Attach private-release assets ───────────────────────────────────
   upload-github-release-assets:
-    needs: [build-sdist, build-wheels-linux, build-wheels-macos, build-wheels-windows, build-conda-wheels]
+    needs: [build-conda-windows-openmp]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -357,13 +148,9 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
-          pattern: dist-*
-          merge-multiple: true
-      - uses: actions/download-artifact@v4
-        with:
-          path: release-assets
           pattern: release-*
           merge-multiple: true
+
       - name: Upload assets to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}

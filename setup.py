@@ -147,36 +147,8 @@ class BuildExtWithLibrary(build_ext):
                 raise RuntimeError(
                     f"OpenMP requested, but libalea build output did not contain {expected_flag}"
                 )
-            self._verify_openmp_archive(root / "csrc" / "libalea" / "bin" / LIB_NAME)
 
         print("C library built successfully")
-
-    def _verify_openmp_archive(self, archive):
-        """Best-effort check that the static archive contains OpenMP references."""
-        nm = shutil.which("llvm-nm")
-        objdump = shutil.which("llvm-objdump")
-        if nm:
-            inspect_args = [nm, str(archive)]
-        elif objdump:
-            inspect_args = [objdump, "-t", str(archive)]
-        else:
-            print("llvm-nm/llvm-objdump not found; skipping static archive OpenMP symbol check")
-            return
-        result = subprocess.run(
-            inspect_args,
-            capture_output=True,
-            text=True,
-        )
-        if result.returncode != 0:
-            print("STDOUT:", result.stdout)
-            print("STDERR:", result.stderr)
-            raise RuntimeError(f"Failed to inspect {archive} with {' '.join(inspect_args[:2])}")
-        symbols = f"{result.stdout}\n{result.stderr}"
-        if "__kmpc_" not in symbols and "omp_" not in symbols:
-            raise RuntimeError(
-                f"OpenMP requested, but {archive} does not contain OpenMP symbol references"
-            )
-        print("libalea OpenMP symbol check passed")
 
 
 def get_extension():
