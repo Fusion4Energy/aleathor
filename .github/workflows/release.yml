@@ -262,7 +262,15 @@ jobs:
             }
           }
           conda run -n aleathor-build python -m pip install --force-reinstall (Get-ChildItem dist/*.whl).FullName
-          conda run -n aleathor-build python -c "import _alea; print(_alea.__file__)"
+          $extPath = (conda run -n aleathor-build python -c "import _alea; print(_alea.__file__)").Trim().Split("`n")[-1].Trim()
+          Write-Host "Extension path: $extPath"
+          if ("${{ matrix.openmp }}" -eq "1") {
+            $deps = (conda run -n aleathor-build llvm-objdump -p "$extPath") -join "`n"
+            if ($deps -notmatch "libomp") {
+              Write-Host $deps
+              throw "OpenMP conda wheel does not depend on libomp"
+            }
+          }
           conda run -n aleathor-build python -m pytest tests -x
           $assetLabel = "conda"
           if ("${{ matrix.openmp }}" -eq "1") {

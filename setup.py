@@ -123,6 +123,8 @@ def get_extension():
     """Create extension with paths resolved at setup time."""
     root = Path(__file__).parent.resolve()
     lib_path = str(root / "csrc" / "libalea" / "bin" / LIB_NAME)
+    include_dirs = ["csrc/libalea/include", "csrc/libalea/src", "csrc/libalea/src/core"]
+    library_dirs = ["csrc/libalea/bin"]
 
     # The full archive must be pulled in WHOLE so the linker overrides weak
     # stubs with the strong module implementations.
@@ -134,6 +136,38 @@ def get_extension():
         if USE_OPENMP:
             # LLVM OpenMP runtime (matches Makefile.msvc's /openmp:llvm).
             compile_args.append("/openmp:llvm")
+            if LIBOMP_PREFIX:
+                omp_prefix = Path(LIBOMP_PREFIX)
+                omp_includes = [
+                    omp_prefix / "Library" / "include",
+                    omp_prefix / "include",
+                ]
+                omp_libs = [
+                    omp_prefix / "Library" / "lib",
+                    omp_prefix / "lib",
+                ]
+                for omp_include in omp_includes:
+                    if omp_include.exists():
+                        include_dirs.append(str(omp_include))
+                        break
+                for omp_lib in omp_libs:
+                    if omp_lib.exists():
+                        library_dirs.append(str(omp_lib))
+                        break
+                if library_dirs[-1] != "csrc/libalea/bin":
+                    import_libs = [
+                        Path(library_dirs[-1]) / "libomp.lib",
+                        Path(library_dirs[-1]) / "libomp140.x86_64.lib",
+                        Path(library_dirs[-1]) / "omp.lib",
+                    ]
+                    for import_lib in import_libs:
+                        if import_lib.exists():
+                            link_args.append(str(import_lib))
+                            break
+                    else:
+                        libraries.append("libomp")
+                else:
+                    libraries.append("libomp")
     elif IS_MACOS:
         # Apple ld64 does not support --whole-archive; use -force_load.
         compile_args = ["-std=c11", "-O2"]
@@ -163,8 +197,8 @@ def get_extension():
     return Extension(
         name="_alea",
         sources=["src/aleathor/_binding/aleathor_binding.c"],
-        include_dirs=["csrc/libalea/include", "csrc/libalea/src", "csrc/libalea/src/core"],
-        library_dirs=["csrc/libalea/bin"],
+        include_dirs=include_dirs,
+        library_dirs=library_dirs,
         libraries=libraries,
         extra_compile_args=compile_args,
         extra_link_args=link_args,
