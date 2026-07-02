@@ -97,6 +97,10 @@ class BuildExtWithLibrary(build_ext):
                 ]
             if USE_OPENMP:
                 args.append("USE_OPENMP=1")
+                if CONDA_CLANG:
+                    # clang-cl's supported OpenMP spelling; -fopenmp (bare or
+                    # via /clang:) is dropped in CL mode and loops stay serial.
+                    args.append("OMP_FLAGS=/openmp")
                 print("OpenMP support enabled")
             args.append("full")
         else:
@@ -146,7 +150,7 @@ class BuildExtWithLibrary(build_ext):
 
         if USE_OPENMP and IS_WINDOWS:
             output = f"{result.stdout}\n{result.stderr}"
-            expected_flag = "-fopenmp" if CONDA_CLANG else "/openmp:llvm"
+            expected_flag = "/openmp" if CONDA_CLANG else "/openmp:llvm"
             if expected_flag not in output:
                 print("STDOUT:", result.stdout)
                 print("STDERR:", result.stderr)
@@ -172,11 +176,9 @@ def get_extension():
         link_args = [f"/WHOLEARCHIVE:{lib_path}"]
         libraries = []  # math is in the MSVC CRT; no -lm
         if USE_OPENMP:
-            # LLVM OpenMP runtime. conda clang-cl accepts the LLVM driver flag;
-            # this is the flag that must lower pragmas into __kmpc_* calls.
-            compile_args.append("-fopenmp" if CONDA_CLANG else "/openmp:llvm")
-            if CONDA_CLANG:
-                compile_args.append("/D_OPENMP=201511")
+            # clang-cl silently drops -fopenmp (bare or via /clang:); /openmp
+            # is its supported alias and lowers pragmas into __kmpc_* calls.
+            compile_args.append("/openmp" if CONDA_CLANG else "/openmp:llvm")
             if LIBOMP_PREFIX:
                 omp_prefix = Path(LIBOMP_PREFIX)
                 omp_import_lib = None
