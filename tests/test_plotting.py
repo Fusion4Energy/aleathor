@@ -690,6 +690,14 @@ class TestModelPlot:
         assert ax is not None
         plt.close('all')
 
+    def test_detect_errors_legacy_parameter(self, simple_model, bounds_xy):
+        """Should accept legacy detect_errors parameter."""
+        import matplotlib.pyplot as plt
+
+        ax = simple_model.plot(axis="z", value=0, bounds=bounds_xy, detect_errors=True)
+        assert ax is not None
+        plt.close('all')
+
     def test_error_mode_filtered_exact_coverage_contract(self):
         """Opt-in full error mode uses the exact-coverage diagnostic contract.
 

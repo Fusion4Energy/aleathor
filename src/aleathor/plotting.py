@@ -2058,6 +2058,11 @@ def plot(model: 'Model',
         raise ImportError("matplotlib is required for plotting. Install with: pip install matplotlib")
 
     model._ensure_sys()
+    if 'detect_errors' in kwargs:
+        detect_errors = kwargs.pop('detect_errors')
+        if detect_errors and error_mode == "none":
+            error_mode = "fast"
+
     color_by = _normalize_color_by(color_by)
     if error_mode not in ("none", "fast", "full"):
         raise ValueError("error_mode must be 'none', 'fast', or 'full'")

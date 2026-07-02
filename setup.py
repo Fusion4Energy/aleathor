@@ -7,12 +7,22 @@ from setuptools import setup, Extension
 from setuptools.command.build_ext import build_ext
 import subprocess
 import os
+import shutil
 import sys
 
 
 IS_WINDOWS = sys.platform == "win32"
 IS_MACOS = sys.platform == "darwin"
 USE_OPENMP = os.environ.get("USE_OPENMP", "").strip() == "1"
+CONDA_CLANG = os.environ.get("CONDA_CLANG", "").strip() == "1"
+CONDA_PREFIX = os.environ.get("CONDA_PREFIX", "").strip()
+LIBOMP_PREFIX = os.environ.get("LIBOMP_PREFIX", "").strip() or CONDA_PREFIX
+
+if IS_WINDOWS and CONDA_CLANG:
+    # Tell setuptools/distutils to use the already-activated conda compiler
+    # environment instead of probing for an installed Visual Studio.
+    os.environ.setdefault("DISTUTILS_USE_SDK", "1")
+    os.environ.setdefault("MSSdk", "1")
 
 # Combined full library (core + all format modules). Same base name across
 # toolchains: libalea_full.a from the GNU Makefile, libalea_full.lib from
@@ -30,6 +40,13 @@ class BuildExtWithLibrary(build_ext):
         # CPython toolchain elsewhere).
         super().run()
 
+    def build_extensions(self):
+        if IS_WINDOWS and CONDA_CLANG and self.compiler.compiler_type == "msvc":
+            self.compiler.cc = os.environ.get("CC", "clang-cl")
+            self.compiler.linker = os.environ.get("LD", "lld-link")
+            self.compiler.lib = os.environ.get("AR", "llvm-lib")
+        super().build_extensions()
+
     def _build_c_library(self):
         """Build libalea (core + modules + combined full library)."""
         print("Building libalea C library...")
@@ -39,15 +56,33 @@ class BuildExtWithLibrary(build_ext):
         vendor = root / "csrc/libalea"
 
         if IS_WINDOWS:
-            # build-msvc.ps1 locates Visual Studio (vswhere), enters the x64
-            # dev environment (vcvarsall), and runs `nmake /f Makefile.msvc`.
-            # It is the single supported MSVC entry point and self-bootstraps
-            # vcvars so it works outside a VS dev prompt.
-            args = [
-                "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
-                "-File", str(vendor / "build-msvc.ps1"),
-                "full", "RELEASE=1",
-            ]
+            if CONDA_CLANG:
+                # No-admin Windows path: a conda environment with clang-cl,
+                # llvm-lib, jom, and the Windows SDK activation already on PATH.
+                # Makefile.msvc skips the Visual Studio guard here.
+                make_tool = os.environ.get("NMAKE", "").strip()
+                if make_tool:
+                    args = [make_tool]
+                    if Path(make_tool).name.lower().startswith("jom"):
+                        args.extend(["/J", "1"])
+                elif shutil.which("jom"):
+                    args = ["jom", "/J", "1"]
+                else:
+                    args = ["nmake", "/nologo"]
+                args.extend([
+                    "/f", "Makefile.msvc",
+                    "CONDA_CLANG=1",
+                    "full", "RELEASE=1",
+                ])
+            else:
+                # build-msvc.ps1 locates Visual Studio (vswhere), enters the x64
+                # dev environment (vcvarsall), and runs `nmake /f Makefile.msvc`.
+                # It self-bootstraps vcvars so it works outside a VS dev prompt.
+                args = [
+                    "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                    "-File", str(vendor / "build-msvc.ps1"),
+                    "full", "RELEASE=1",
+                ]
             if USE_OPENMP:
                 args.append("USE_OPENMP=1")
                 print("OpenMP support enabled")
@@ -60,6 +95,8 @@ class BuildExtWithLibrary(build_ext):
                 args.append("PORTABLE=1")
             if USE_OPENMP:
                 args.append("USE_OPENMP=1")
+                if LIBOMP_PREFIX and "LIBOMP_PREFIX" not in os.environ:
+                    args.append(f"LIBOMP_PREFIX={LIBOMP_PREFIX}")
                 print("OpenMP support enabled")
 
         result = subprocess.run(
@@ -98,8 +135,11 @@ def get_extension():
         link_args = [f"-Wl,-force_load,{lib_path}"]
         libraries = ["m"]
         if USE_OPENMP:
-            compile_args.append("-fopenmp")
-            link_args.append("-fopenmp")
+            compile_args.extend(["-Xpreprocessor", "-fopenmp"])
+            if LIBOMP_PREFIX:
+                compile_args.append(f"-I{LIBOMP_PREFIX}/include")
+                link_args.append(f"-L{LIBOMP_PREFIX}/lib")
+            libraries.append("omp")
     else:
         compile_args = ["-std=c11", "-O2"]
         link_args = [
@@ -111,6 +151,9 @@ def get_extension():
         if USE_OPENMP:
             compile_args.append("-fopenmp")
             link_args.append("-fopenmp")
+            if LIBOMP_PREFIX:
+                compile_args.append(f"-I{LIBOMP_PREFIX}/include")
+                link_args.append(f"-L{LIBOMP_PREFIX}/lib")
 
     return Extension(
         name="_alea",

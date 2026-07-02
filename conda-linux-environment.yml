@@ -1,0 +1,27 @@
+# SPDX-FileCopyrightText: 2026 Giovanni MARIANO
+#
+# SPDX-License-Identifier: MPL-2.0
+#
+# Conda environment for no-admin Linux source builds.
+# After activation, build aleathor with:
+#
+#   python -m pip install -e .
+#
+# OpenMP:
+#
+#   USE_OPENMP=1 python -m pip install -e .
+
+name: aleathor-build
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pip
+  - setuptools
+  - wheel
+  - numpy
+  - matplotlib
+  - pytest
+  - make
+  - c-compiler
+  - llvm-openmp

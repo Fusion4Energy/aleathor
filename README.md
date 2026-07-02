@@ -31,7 +31,7 @@ See [Current Status](docs/STATUS.md) for the detailed state of the codebase.
 
 ## Installation
 
-From a checkout:
+Install from a source checkout with submodules:
 
 ```bash
 git clone --recurse-submodules https://github.com/giovanni-mariano/aleathor.git
@@ -42,10 +42,17 @@ pip install -e .
 Requirements:
 
 - Python >= 3.9
-- C compiler, such as gcc or clang
-- Make
+- a C11 compiler
+- the platform build tool: `make` on Linux/macOS, Visual Studio Build Tools on
+  Windows, or an activated conda compiler environment
 
 `matplotlib` and `numpy` are installed as package dependencies.
+
+See [Installation](docs/INSTALLATION.md) for complete Linux, macOS, Windows
+MSVC, and conda/no-admin source-build instructions.
+The `conda-linux-environment.yml`, `conda-macos-environment.yml`, and
+`conda-windows-environment.yml` files provide the conda toolchain environments
+used by the documentation.
 
 ### Build Options
 
@@ -53,6 +60,8 @@ Requirements:
 |----------|---------|--------|
 | `PORTABLE` | `1` | When `0`, compile with `-march=native`. Do not distribute wheels built this way. |
 | `USE_OPENMP` | `0` | When `1`, enable OpenMP if the compiler supports it. |
+| `LIBOMP_PREFIX` | unset | Prefix containing `include/` and `lib/` for clang/libomp OpenMP builds. Defaults to `CONDA_PREFIX` when available. |
+| `CONDA_CLANG` | `0` | On Windows, when `1`, build with an activated conda clang-cl toolchain instead of Visual Studio discovery. |
 
 Example:
 

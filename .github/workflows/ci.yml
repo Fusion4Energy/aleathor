@@ -67,3 +67,63 @@ jobs:
           $env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
           pip install -e ".[test]"
           pytest tests -v
+
+  test-conda:
+    name: conda (${{ matrix.platform }}, openmp=${{ matrix.openmp }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            runner: ubuntu-latest
+            environment-file: conda-linux-environment.yml
+            openmp: "0"
+            conda-clang: "0"
+          - platform: linux
+            runner: ubuntu-latest
+            environment-file: conda-linux-environment.yml
+            openmp: "1"
+            conda-clang: "0"
+          - platform: macos
+            runner: macos-latest
+            environment-file: conda-macos-environment.yml
+            openmp: "0"
+            conda-clang: "0"
+          - platform: macos
+            runner: macos-latest
+            environment-file: conda-macos-environment.yml
+            openmp: "1"
+            conda-clang: "0"
+          - platform: windows
+            runner: windows-latest
+            environment-file: conda-windows-environment.yml
+            openmp: "0"
+            conda-clang: "1"
+          - platform: windows
+            runner: windows-latest
+            environment-file: conda-windows-environment.yml
+            openmp: "1"
+            conda-clang: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          miniforge-version: latest
+          environment-file: ${{ matrix.environment-file }}
+          activate-environment: aleathor-build
+          auto-activate-base: false
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: matrix.platform == 'windows'
+        with:
+          arch: x64
+      - name: Install and test
+        shell: bash -el {0}
+        env:
+          USE_OPENMP: ${{ matrix.openmp }}
+          CONDA_CLANG: ${{ matrix.conda-clang }}
+        run: |
+          python -m pip install -e ".[test]"
+          python -m pytest tests -v
