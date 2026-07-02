@@ -115,6 +115,8 @@ jobs:
           environment-file: ${{ matrix.environment-file }}
           activate-environment: aleathor-build
           auto-activate-base: false
+      - name: Show conda environments
+        run: conda info --envs
       - name: Install and test
         if: matrix.platform != 'windows'
         shell: bash -el {0}
@@ -129,16 +131,14 @@ jobs:
           python -m pytest tests -v
       - name: Install and test
         if: matrix.platform == 'windows'
-        shell: cmd /C CALL {0}
+        shell: pwsh
         env:
           CONDA_CLANG: ${{ matrix.conda-clang }}
         run: |
-          if "${{ matrix.openmp }}"=="1" set USE_OPENMP=1
-          where python
-          where clang-cl
-          where llvm-lib
-          where lld-link
-          where jom
-          python -m pip install -e ".[test]"
-          python -c "import _alea; print(_alea.__file__)"
-          python -m pytest tests -v
+          if ("${{ matrix.openmp }}" -eq "1") {
+            $env:USE_OPENMP = "1"
+          }
+          conda run -n aleathor-build python -c "import sys, shutil; print(sys.executable); print(shutil.which('clang-cl')); print(shutil.which('llvm-lib')); print(shutil.which('lld-link')); print(shutil.which('jom'))"
+          conda run -n aleathor-build python -m pip install -e ".[test]"
+          conda run -n aleathor-build python -c "import _alea; print(_alea.__file__)"
+          conda run -n aleathor-build python -m pytest tests -v
