@@ -18,6 +18,12 @@ CONDA_CLANG = os.environ.get("CONDA_CLANG", "").strip() == "1"
 CONDA_PREFIX = os.environ.get("CONDA_PREFIX", "").strip()
 LIBOMP_PREFIX = os.environ.get("LIBOMP_PREFIX", "").strip() or CONDA_PREFIX
 
+
+def _uses_clang():
+    """Return true when the requested C compiler is a clang frontend."""
+    cc = os.environ.get("CC", "").strip()
+    return CONDA_CLANG or "clang" in Path(cc).name.lower()
+
 if IS_WINDOWS and CONDA_CLANG:
     # Tell setuptools/distutils to use the already-activated conda compiler
     # environment instead of probing for an installed Visual Studio.
@@ -138,9 +144,9 @@ class BuildExtWithLibrary(build_ext):
             print("STDERR:", result.stderr)
             raise RuntimeError(f"Failed to build C library: {result.stderr}")
 
-        if USE_OPENMP:
+        if USE_OPENMP and IS_WINDOWS:
             output = f"{result.stdout}\n{result.stderr}"
-            expected_flag = "/openmp:llvm" if IS_WINDOWS else "-fopenmp"
+            expected_flag = "-fopenmp" if CONDA_CLANG else "/openmp:llvm"
             if expected_flag not in output:
                 print("STDOUT:", result.stdout)
                 print("STDERR:", result.stderr)
@@ -166,8 +172,9 @@ def get_extension():
         link_args = [f"/WHOLEARCHIVE:{lib_path}"]
         libraries = []  # math is in the MSVC CRT; no -lm
         if USE_OPENMP:
-            # LLVM OpenMP runtime (matches Makefile.msvc's /openmp:llvm).
-            compile_args.append("/openmp:llvm")
+            # LLVM OpenMP runtime. conda clang-cl accepts the LLVM driver flag;
+            # this is the flag that must lower pragmas into __kmpc_* calls.
+            compile_args.append("-fopenmp" if CONDA_CLANG else "/openmp:llvm")
             if LIBOMP_PREFIX:
                 omp_prefix = Path(LIBOMP_PREFIX)
                 omp_import_lib = None
@@ -237,6 +244,8 @@ def get_extension():
             if LIBOMP_PREFIX:
                 compile_args.append(f"-I{LIBOMP_PREFIX}/include")
                 link_args.append(f"-L{LIBOMP_PREFIX}/lib")
+            if _uses_clang():
+                libraries.append("omp")
 
     return Extension(
         name="_alea",

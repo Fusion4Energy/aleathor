@@ -108,6 +108,10 @@ jobs:
             Write-Host $deps
             throw "OpenMP conda wheel does not depend on libomp.dll"
           }
+          if ($deps -notmatch "__kmpc_fork_call") {
+            Write-Host $deps
+            throw "OpenMP conda wheel links libomp.dll, but does not import __kmpc_fork_call; libalea parallel regions were not compiled as OpenMP"
+          }
 
           conda run -n aleathor-build python -m pytest tests -x
 
