@@ -9,7 +9,7 @@ on:
     types: [published]
 
 permissions:
-  contents: read
+  contents: write
   id-token: write
 
 env:
@@ -116,6 +116,295 @@ jobs:
         with:
           name: dist-windows-${{ matrix.python-version }}
           path: dist/*.whl
+
+  # ── Conda-built release wheels, OpenMP on/off ───────────────────────
+  build-conda-wheels:
+    name: conda wheel (${{ matrix.platform }}, py${{ matrix.python-version }}, openmp=${{ matrix.openmp }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            runner: ubuntu-latest
+            python-version: "3.12"
+            openmp: "0"
+            build-tag: 1conda
+            packages: make c-compiler llvm-openmp
+            conda-clang: "0"
+          - platform: linux
+            runner: ubuntu-latest
+            python-version: "3.12"
+            openmp: "1"
+            build-tag: 1condaopenmp
+            packages: make c-compiler llvm-openmp
+            conda-clang: "0"
+          - platform: linux
+            runner: ubuntu-latest
+            python-version: "3.13"
+            openmp: "0"
+            build-tag: 1conda
+            packages: make c-compiler llvm-openmp
+            conda-clang: "0"
+          - platform: linux
+            runner: ubuntu-latest
+            python-version: "3.13"
+            openmp: "1"
+            build-tag: 1condaopenmp
+            packages: make c-compiler llvm-openmp
+            conda-clang: "0"
+          - platform: linux
+            runner: ubuntu-latest
+            python-version: "3.14"
+            openmp: "0"
+            build-tag: 1conda
+            packages: make c-compiler llvm-openmp
+            conda-clang: "0"
+          - platform: linux
+            runner: ubuntu-latest
+            python-version: "3.14"
+            openmp: "1"
+            build-tag: 1condaopenmp
+            packages: make c-compiler llvm-openmp
+            conda-clang: "0"
+          - platform: macos
+            runner: macos-latest
+            python-version: "3.12"
+            openmp: "0"
+            build-tag: 1conda
+            packages: make c-compiler llvm-openmp
+            conda-clang: "0"
+          - platform: macos
+            runner: macos-latest
+            python-version: "3.12"
+            openmp: "1"
+            build-tag: 1condaopenmp
+            packages: make c-compiler llvm-openmp
+            conda-clang: "0"
+          - platform: macos
+            runner: macos-latest
+            python-version: "3.13"
+            openmp: "0"
+            build-tag: 1conda
+            packages: make c-compiler llvm-openmp
+            conda-clang: "0"
+          - platform: macos
+            runner: macos-latest
+            python-version: "3.13"
+            openmp: "1"
+            build-tag: 1condaopenmp
+            packages: make c-compiler llvm-openmp
+            conda-clang: "0"
+          - platform: macos
+            runner: macos-latest
+            python-version: "3.14"
+            openmp: "0"
+            build-tag: 1conda
+            packages: make c-compiler llvm-openmp
+            conda-clang: "0"
+          - platform: macos
+            runner: macos-latest
+            python-version: "3.14"
+            openmp: "1"
+            build-tag: 1condaopenmp
+            packages: make c-compiler llvm-openmp
+            conda-clang: "0"
+          - platform: windows
+            runner: windows-latest
+            python-version: "3.12"
+            openmp: "0"
+            build-tag: 1conda
+            packages: clang_win-64 llvm-openmp jom
+            conda-clang: "1"
+          - platform: windows
+            runner: windows-latest
+            python-version: "3.12"
+            openmp: "1"
+            build-tag: 1condaopenmp
+            packages: clang_win-64 llvm-openmp jom
+            conda-clang: "1"
+          - platform: windows
+            runner: windows-latest
+            python-version: "3.13"
+            openmp: "0"
+            build-tag: 1conda
+            packages: clang_win-64 llvm-openmp jom
+            conda-clang: "1"
+          - platform: windows
+            runner: windows-latest
+            python-version: "3.13"
+            openmp: "1"
+            build-tag: 1condaopenmp
+            packages: clang_win-64 llvm-openmp jom
+            conda-clang: "1"
+          - platform: windows
+            runner: windows-latest
+            python-version: "3.14"
+            openmp: "0"
+            build-tag: 1conda
+            packages: clang_win-64 llvm-openmp jom
+            conda-clang: "1"
+          - platform: windows
+            runner: windows-latest
+            python-version: "3.14"
+            openmp: "1"
+            build-tag: 1condaopenmp
+            packages: clang_win-64 llvm-openmp jom
+            conda-clang: "1"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - uses: conda-incubator/setup-miniconda@v3
+        with:
+          miniforge-version: latest
+          auto-activate-base: false
+      - name: Create conda build environment
+        shell: bash -el {0}
+        if: matrix.platform != 'windows'
+        run: |
+          conda create -y -n aleathor-build -c conda-forge \
+            python=${{ matrix.python-version }} pip setuptools wheel build \
+            numpy matplotlib pytest ${{ matrix.packages }}
+      - name: Create conda build environment
+        shell: pwsh
+        if: matrix.platform == 'windows'
+        run: |
+          conda create -y -n aleathor-build -c conda-forge `
+            python=${{ matrix.python-version }} pip setuptools wheel build `
+            numpy matplotlib pytest ${{ matrix.packages }}
+      - name: Build and test wheel
+        shell: bash -el {0}
+        if: matrix.platform != 'windows'
+        env:
+          CONDA_CLANG: ${{ matrix.conda-clang }}
+        run: |
+          if [ "${{ matrix.openmp }}" = "1" ]; then
+            export USE_OPENMP=1
+          fi
+          conda run -n aleathor-build python -m build --wheel
+          if [ -n "${{ matrix.build-tag }}" ]; then
+            for wheel in dist/*.whl; do
+              base="$(basename "$wheel")"
+              package="${base%%-*}"
+              rest="${base#*-}"
+              version="${rest%%-*}"
+              tags="${rest#*-}"
+              mv "$wheel" "dist/${package}-${version}-${{ matrix.build-tag }}-${tags}"
+            done
+          fi
+          conda run -n aleathor-build python -m pip install --force-reinstall "$(ls dist/*.whl)"
+          conda run -n aleathor-build python -c "import _alea; print(_alea.__file__)"
+          conda run -n aleathor-build python -m pytest tests -x
+          asset_label="conda"
+          if [ "${{ matrix.openmp }}" = "1" ]; then
+            asset_label="conda-openmp"
+          fi
+          mkdir -p release-assets
+          {
+            printf 'name: aleathor-runtime\n'
+            printf 'channels:\n'
+            printf '  - conda-forge\n'
+            printf 'dependencies:\n'
+            printf '  - python=${{ matrix.python-version }}\n'
+            printf '  - pip\n'
+            printf '  - numpy\n'
+            printf '  - matplotlib\n'
+          } > conda-runtime-environment.yml
+          if [ "${{ matrix.openmp }}" = "1" ]; then
+            printf '  - llvm-openmp\n' >> conda-runtime-environment.yml
+          fi
+          wheel_name="$(basename dist/*.whl)"
+          {
+            printf 'aleathor conda wheel (%s, Python %s)\n\n' "${{ matrix.platform }}" "${{ matrix.python-version }}"
+            printf 'This archive contains a wheel built in a conda environment and a matching runtime environment file.\n\n'
+            printf 'Install:\n'
+            printf '  conda env create -f conda-runtime-environment.yml\n'
+            printf '  conda activate aleathor-runtime\n'
+            printf '  python -m pip install %s\n\n' "$wheel_name"
+            printf 'Verify:\n'
+            printf '  python -c "import aleathor, _alea; print(aleathor.__version__); print(_alea.__file__)"\n'
+          } > README.txt
+          python -m zipfile -c "release-assets/aleathor-${{ matrix.platform }}-py${{ matrix.python-version }}-${asset_label}.zip" dist/*.whl conda-runtime-environment.yml README.txt
+      - name: Build and test wheel
+        shell: pwsh
+        if: matrix.platform == 'windows'
+        env:
+          CONDA_CLANG: ${{ matrix.conda-clang }}
+        run: |
+          if ("${{ matrix.openmp }}" -eq "1") {
+            $env:USE_OPENMP = "1"
+          }
+          conda run -n aleathor-build python -m build --wheel
+          if ("${{ matrix.build-tag }}" -ne "") {
+            Get-ChildItem dist/*.whl | ForEach-Object {
+              $parts = $_.Name.Split("-", 3)
+              Rename-Item $_.FullName -NewName "$($parts[0])-$($parts[1])-${{ matrix.build-tag }}-$($parts[2])"
+            }
+          }
+          conda run -n aleathor-build python -m pip install --force-reinstall (Get-ChildItem dist/*.whl).FullName
+          conda run -n aleathor-build python -c "import _alea; print(_alea.__file__)"
+          conda run -n aleathor-build python -m pytest tests -x
+          $assetLabel = "conda"
+          if ("${{ matrix.openmp }}" -eq "1") {
+            $assetLabel = "conda-openmp"
+          }
+          New-Item -ItemType Directory -Force release-assets | Out-Null
+          @(
+            "name: aleathor-runtime",
+            "channels:",
+            "  - conda-forge",
+            "dependencies:",
+            "  - python=${{ matrix.python-version }}",
+            "  - pip",
+            "  - numpy",
+            "  - matplotlib"
+          ) | Set-Content conda-runtime-environment.yml
+          if ("${{ matrix.openmp }}" -eq "1") {
+            Add-Content conda-runtime-environment.yml "  - llvm-openmp"
+          }
+          $wheelName = (Get-ChildItem dist/*.whl).Name
+          @(
+            "aleathor conda wheel (${{ matrix.platform }}, Python ${{ matrix.python-version }})",
+            "",
+            "This archive contains a wheel built in a conda environment and a matching runtime environment file.",
+            "",
+            "Install:",
+            "  conda env create -f conda-runtime-environment.yml",
+            "  conda activate aleathor-runtime",
+            "  python -m pip install $wheelName",
+            "",
+            "Verify:",
+            '  python -c "import aleathor, _alea; print(aleathor.__version__); print(_alea.__file__)"'
+          ) | Set-Content README.txt
+          Compress-Archive -Path dist/*.whl, conda-runtime-environment.yml, README.txt -DestinationPath "release-assets/aleathor-${{ matrix.platform }}-py${{ matrix.python-version }}-$assetLabel.zip"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-conda-${{ matrix.platform }}-py${{ matrix.python-version }}-openmp${{ matrix.openmp }}
+          path: release-assets/*.zip
+
+  # ── Attach private-release assets ───────────────────────────────────
+  upload-github-release-assets:
+    needs: [build-sdist, build-wheels-linux, build-wheels-macos, build-wheels-windows, build-conda-wheels]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          pattern: dist-*
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          pattern: release-*
+          merge-multiple: true
+      - name: Upload assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG_NAME" release-assets/* --clobber
 
   # ── Publish to TestPyPI ──────────────────────────────────────────────
   publish-testpypi:
