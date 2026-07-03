@@ -1,6 +1,8 @@
 recursive-include csrc/libalea/src *.c *.h
 recursive-include csrc/libalea/include *.h
 include csrc/libalea/Makefile
+recursive-include csrc/libalea/LICENSES *
+include csrc/libalea/REUSE.toml
 recursive-include src/aleathor/_binding *.c
 include LICENSES/*
 include REUSE.toml

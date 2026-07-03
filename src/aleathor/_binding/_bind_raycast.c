@@ -1,6 +1,6 @@
-// SPDX-FileCopyrightText: 2026 Giovanni MARIANO
+// SPDX-FileCopyrightText: 2026 F4E
 //
-// SPDX-License-Identifier: MPL-2.0
+// SPDX-License-Identifier: EUPL-1.2
 
 /* This file is part of aleathor_binding.c — do NOT compile separately.
  * It is #included from aleathor_binding.c to keep a single translation unit.

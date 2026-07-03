@@ -3,7 +3,7 @@ name = "aleathor"
 version = "0.2.0"
 description = "Python library for debugging Constructive Solid Geometry (CSG) models for MCNP and OpenMC"
 readme = "README.md"
-license = "MPL-2.0"
+license = "EUPL-1.2"
 requires-python = ">=3.9"
 dependencies = [
     "matplotlib>=3.5",

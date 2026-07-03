@@ -1,4 +1,8 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 F4E
+#
+# SPDX-License-Identifier: EUPL-1.2
+
 """Generate static images used by the documentation."""
 
 from pathlib import Path

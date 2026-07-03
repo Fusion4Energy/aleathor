@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-# SPDX-FileCopyrightText: 2026 Giovanni MARIANO
+# SPDX-FileCopyrightText: 2026 F4E
 #
-# SPDX-License-Identifier: MPL-2.0
+# SPDX-License-Identifier: EUPL-1.2
 
 """
 aleathor cheatsheet — the public API in one file.

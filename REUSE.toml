@@ -1,6 +1,6 @@
-# SPDX-FileCopyrightText: 2026 Giovanni MARIANO
+# SPDX-FileCopyrightText: 2026 F4E
 #
-# SPDX-License-Identifier: MPL-2.0
+# SPDX-License-Identifier: EUPL-1.2
 
 version = 1
 
@@ -12,45 +12,41 @@ path = [
     "pyproject.toml",
     "MANIFEST.in",
     "README.md",
+    "uv.lock",
     ".github/workflows/*.yml",
-    "python_api_design.md",
     "assets/*",
 ]
-SPDX-FileCopyrightText = "2026 Giovanni MARIANO"
-SPDX-License-Identifier = "MPL-2.0"
+SPDX-FileCopyrightText = "2026 F4E"
+SPDX-License-Identifier = "EUPL-1.2"
 
 [[annotations]]
 path = [
     "examples/*.py",
     "examples/*.ipynb",
 ]
-SPDX-FileCopyrightText = "2026 Giovanni MARIANO"
-SPDX-License-Identifier = "MPL-2.0"
+SPDX-FileCopyrightText = "2026 F4E"
+SPDX-License-Identifier = "EUPL-1.2"
 
 [[annotations]]
 path = [
     "tests/data/*",
 ]
-SPDX-FileCopyrightText = "2026 Giovanni MARIANO"
-SPDX-License-Identifier = "MPL-2.0"
+SPDX-FileCopyrightText = "2026 F4E"
+SPDX-License-Identifier = "EUPL-1.2"
 
 [[annotations]]
 path = [
+    "docs/assets/*",
     "src/aleathor/py.typed",
     "src/aleathor.egg-info/*",
     "src/*.so",
 ]
-SPDX-FileCopyrightText = "2026 Giovanni MARIANO"
-SPDX-License-Identifier = "MPL-2.0"
+SPDX-FileCopyrightText = "2026 F4E"
+SPDX-License-Identifier = "EUPL-1.2"
 
 [[annotations]]
 path = [
     "build/*",
 ]
-SPDX-FileCopyrightText = "2026 Giovanni MARIANO"
-SPDX-License-Identifier = "MPL-2.0"
-
-[[annotations]]
-path = "csrc/libalea"
-SPDX-FileCopyrightText = "2026 Giovanni MARIANO"
-SPDX-License-Identifier = "MPL-2.0"
+SPDX-FileCopyrightText = "2026 F4E"
+SPDX-License-Identifier = "EUPL-1.2"
