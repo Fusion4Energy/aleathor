@@ -13,7 +13,7 @@ It focuses on inspecting existing MCNP and OpenMC-style geometry models, finding
 ## Start Here
 
 - [Current Status](STATUS.md): what is available now and what is still experimental.
-- [Installation](INSTALLATION.md): source-build instructions for Linux, macOS, Windows MSVC, and conda/no-admin builds.
+- [Installation](INSTALLATION.md): prebuilt Windows release wheels plus source-build instructions for Linux, macOS, Windows MSVC, and conda/no-admin builds.
 - [Tutorial](TUTORIAL.md): load a model, query geometry, plot slices, and export results.
 - [Concepts](CONCEPTS.md): user-facing geometry and API mental model.
 - [API Reference](API.md): find public classes, functions, and methods grouped by task.
@@ -22,7 +22,8 @@ It focuses on inspecting existing MCNP and OpenMC-style geometry models, finding
 
 ## Installation
 
-See [Installation](INSTALLATION.md) for platform-specific setup.
+See [Installation](INSTALLATION.md) for release wheels and platform-specific
+source-build setup.
 
 ```bash
 git clone --recurse-submodules https://github.com/giovanni-mariano/aleathor.git

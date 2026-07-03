@@ -262,9 +262,19 @@ The C extension (`_alea`) is imported with a try/except in modules that need it.
 
 The package uses a custom `setup.py` that:
 
-1. Compiles `libalea` via `make full` in the `csrc/libalea/` submodule
-2. Builds the CPython extension (`_alea`) linking against `bin/libalea_full.a`
-3. Installs the extension alongside the Python package
+1. Compiles `libalea` in the `csrc/libalea/` submodule.
+   - GNU-style builds use `make full` and produce `bin/libalea_full.a`.
+   - Windows MSVC builds use `build-msvc.ps1`, `nmake`, and `Makefile.msvc`,
+     producing `bin/libalea_full.lib`.
+   - Windows conda builds set `CONDA_CLANG=1` and use the conda `clang-cl`
+     toolchain while still targeting the MSVC ABI.
+2. Builds the CPython extension (`_alea`) linking against the full static
+   library for the active toolchain.
+3. Installs the extension alongside the Python package.
+
+`USE_OPENMP=1` enables OpenMP in both `libalea` and the Python binding. Release
+assets currently include direct Windows MSVC wheels with OpenMP disabled and
+conda Windows wheels with OpenMP enabled.
 
 ```bash
 python3 setup.py build_ext --inplace   # Development build

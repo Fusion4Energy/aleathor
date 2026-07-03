@@ -30,7 +30,12 @@ See [Current Status](docs/STATUS.md) for the detailed state of the codebase.
 
 ## Installation
 
-Install from a source checkout with submodules:
+Windows users can install prebuilt release wheels for Python 3.12, 3.13, and
+3.14. The direct Windows wheels are built with MSVC and OpenMP disabled; the
+conda Windows zip assets include OpenMP-enabled wheels and a matching conda
+runtime environment.
+
+For source installs, clone with submodules:
 
 ```bash
 git clone --recurse-submodules https://github.com/giovanni-mariano/aleathor.git
@@ -47,8 +52,9 @@ Requirements:
 
 `matplotlib` and `numpy` are installed as package dependencies.
 
-See [Installation](docs/INSTALLATION.md) for complete Linux, macOS, Windows
-MSVC, and conda/no-admin source-build instructions.
+See [Installation](docs/INSTALLATION.md) for release-wheel instructions and
+complete Linux, macOS, Windows MSVC, and conda/no-admin source-build
+instructions.
 The `conda-linux-environment.yml`, `conda-macos-environment.yml`, and
 `conda-windows-environment.yml` files provide the conda toolchain environments
 used by the documentation.
@@ -169,5 +175,4 @@ Local documentation files:
 ## Development Note
 
 This package was developed with support from AI tools.
-
 
