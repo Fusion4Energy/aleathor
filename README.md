@@ -1,9 +1,5 @@
 # aleathor
 
-<p align="center">
-  <img src="https://raw.githubusercontent.com/giovanni-mariano/aleathor/main/assets/aleathor_logo.png" alt="aleathor Logo" width="400">
-</p>
-
 aleathor is a Python package for inspecting, debugging, and converting CSG
 geometry models used in particle transport workflows.
 
