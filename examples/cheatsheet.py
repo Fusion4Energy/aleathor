@@ -114,51 +114,6 @@ trace.path_length(material=1)          # total path in material 1
 # Ray-path bar plot (wide figsize → line-of-sight layout):
 # trace.plot(figsize=(20, 1.5))
 
-# -----------------------------------------------------------------------------
-# 7. Analysis & repair
-# -----------------------------------------------------------------------------
-model.validate()                                 # list of issue strings
-model.analysis.bounding_sphere()                 # (cx, cy, cz, r)
-model.analysis.estimate_cell_volumes(n_rays=50_000)
-model.analysis.find_overlaps(max_pairs=20)
-model.repair.simplify()
-model.repair.tighten_bboxes(tolerance=1.0)
-
-# -----------------------------------------------------------------------------
-# 8. Sub-region extraction and mixtures
-# -----------------------------------------------------------------------------
-# sub = model.extract_region((-5, 5, -5, 5, -5, 5))
-# mix_id = model.add_mixture([1, 2], [0.85, 0.15], new_id=10, name="UO2-Zirc")
-
-# -----------------------------------------------------------------------------
-# 9. Void generation (octree fill of undefined space)
-# -----------------------------------------------------------------------------
-# voids = model.void.generate(region=-box, max_depth=4, min_size=0.5)
-# voids.merge()
-# model.void.add(voids)                  # commit as material-0 cells
-
-# -----------------------------------------------------------------------------
-# 10. Nuclear data (xsdir + ACE)
-# -----------------------------------------------------------------------------
-# from aleathor.nucdata import XsDir, Nuclide, NucMaterial, Multigroup
-# xs = XsDir("/path/to/xsdir")
-# u235 = Nuclide(xs, "92235.80c")
-# u235.xs_total(1.0); u235.xs_reaction(18, 1.0); u235.nu_bar(1.0)
-# u238 = Nuclide(xs, "92238.80c", cached=False)
-# u238.doppler_broaden(5.17e-8)          # kT in MeV
-#
-# fuel_xs = NucMaterial()
-# fuel_xs.add(u235, 0.001105); fuel_xs.add(u238, 0.02234)
-# fuel_xs.xs_total(0.0253e-6); fuel_xs.mean_free_path(1.0)
-#
-# mg = Multigroup([20.0, 0.821, 5.53e-3, 6.25e-7, 1e-11])
-# mg.collapse(u235); mg.get_data()
-
-# -----------------------------------------------------------------------------
-# 11. Backend config / logging
-# -----------------------------------------------------------------------------
-# model.backend.config = {"log_level": 3, "abs_tol": 1e-9}
-# ath.enable_logging(); ath.set_log_level(ath.LOG_DEBUG)
 
 
 if __name__ == "__main__":
