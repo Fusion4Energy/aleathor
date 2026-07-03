@@ -24,7 +24,6 @@ Current capabilities include:
 - nested universe path queries with `cell_path_at()`
 - ray tracing through cells and materials
 - 2-D slice plotting
-- structured mesh sampling and export
 - MCNP, OpenMC, and Serpent export
 
 See [Current Status](docs/STATUS.md) for the detailed state of the codebase.
@@ -115,12 +114,6 @@ grid = model.slice.grid(
     bounds=(-100, 100, -100, 100),
     resolution=(300, 300),
 )
-
-curves = model.slice.curves(
-    axis="z",
-    value=0.0,
-    bounds=(-100, 100, -100, 100),
-)
 ```
 
 ## API Shape
@@ -141,27 +134,6 @@ model.plot(...)
 model.save("out.inp")
 ```
 
-Advanced operations are grouped under explicit namespaces:
-
-```python
-model.slice.grid(...)
-model.slice.curves(...)
-model.slice.labels(grid)
-
-model.mesh.sample(...)
-model.mesh.export("mesh.vtk", format="vtk")
-
-model.analysis.find_overlaps()
-model.analysis.estimate_cell_volumes()
-
-model.repair.simplify()
-model.repair.tighten_bboxes()
-
-model.void.generate(...)
-model.void.add(voids)
-
-model.backend.config
-```
 
 Cells and materials are live views into the model. Mutating them updates the
 backend model immediately:
@@ -193,19 +165,9 @@ Local documentation files:
 - [API Reference](docs/API.md)
 - [Current Status](docs/STATUS.md)
 
-## Examples
-
-See `examples/`:
-
-- `basic_usage.py`
-- `advanced_surfaces.py`
-- `plotting_example.py`
-- `plot_geometry.py`
 
 ## Development Note
 
 This package was developed with support from AI tools.
 
-## License
 
-MPL-2.0
