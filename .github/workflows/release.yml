@@ -16,8 +16,18 @@ env:
 
 jobs:
   build-conda-windows-openmp:
-    name: conda wheel (windows, py3.13, openmp=1)
+    name: conda wheel (windows, py${{ matrix.python-tag }}, openmp=1)
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python-version: "3.12"
+            python-tag: "3.12"
+          - python-version: "3.13"
+            python-tag: "3.13"
+          - python-version: "3.14"
+            python-tag: "3.14"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -33,7 +43,7 @@ jobs:
         shell: pwsh
         run: |
           conda create -y -n aleathor-build -c conda-forge `
-            python=3.13 pip setuptools wheel `
+            python=${{ matrix.python-version }} pip setuptools wheel `
             numpy matplotlib pytest clang_win-64 llvm-openmp jom
           conda run -n aleathor-build python -m pip install build
 
@@ -42,6 +52,8 @@ jobs:
         env:
           CONDA_CLANG: "1"
           USE_OPENMP: "1"
+          PYTHON_VERSION: ${{ matrix.python-version }}
+          PYTHON_TAG: ${{ matrix.python-tag }}
         run: |
           function Get-CondaMarkedValue {
             param(
@@ -121,7 +133,7 @@ jobs:
             "channels:",
             "  - conda-forge",
             "dependencies:",
-            "  - python=3.13",
+            "  - python=$env:PYTHON_VERSION",
             "  - pip",
             "  - numpy",
             "  - matplotlib",
@@ -130,7 +142,7 @@ jobs:
 
           $wheelName = $wheel.Name
           @(
-            "aleathor conda OpenMP wheel (Windows, Python 3.13)",
+            "aleathor conda OpenMP wheel (Windows, Python $env:PYTHON_VERSION)",
             "",
             "This archive contains a wheel built in a conda environment and a matching runtime environment file.",
             "Extract this zip first. Do not pass this zip file itself to pip; install the .whl inside it.",
@@ -139,30 +151,68 @@ jobs:
             "  conda env create -f conda-runtime-environment.yml",
             "  conda activate aleathor-runtime",
             "  python --version",
-            "  python -m pip install --force-reinstall .\$wheelName",
+            "  python -m pip install .\$wheelName",
             "",
             "Verify:",
-            '  python -c "import sys, aleathor, _alea; print(sys.executable); print(sys.version); print(aleathor.__version__); print(_alea.__file__); print(_alea.OPENMP_ENABLED); print(_alea.BINDING_OPENMP_ENABLED)"',
-            "",
-            "If _alea is not found, check that the wheel was installed into this same environment:",
-            "  python -m pip show -f aleathor",
-            "  python -c `"import sys; print(sys.executable)`""
+            '  python -c "import sys, aleathor, _alea; print(sys.executable); print(sys.version); print(aleathor.__version__); print(_alea.__file__); print(_alea.OPENMP_ENABLED); print(_alea.BINDING_OPENMP_ENABLED)"'
           ) | Set-Content README.txt
 
-          Compress-Archive -Path dist/*.whl, conda-runtime-environment.yml, README.txt -DestinationPath "release-assets/aleathor-windows-py3.13-conda-openmp.zip"
+          Compress-Archive -Path dist/*.whl, conda-runtime-environment.yml, README.txt -DestinationPath "release-assets/aleathor-windows-py${env:PYTHON_TAG}-conda-openmp.zip"
 
       - uses: actions/upload-artifact@v7
         with:
-          name: release-conda-windows-py3.13-openmp1
+          name: release-conda-windows-py${{ matrix.python-tag }}-openmp1
           path: release-assets/*.zip
 
+  build-msvc-windows:
+    name: msvc wheel (windows, py${{ matrix.python-version }}, openmp=0)
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Build and test MSVC wheel
+        shell: pwsh
+        run: |
+          Remove-Item Env:CONDA_CLANG -ErrorAction SilentlyContinue
+          Remove-Item Env:USE_OPENMP -ErrorAction SilentlyContinue
+
+          python -m pip install --upgrade pip
+          python -m pip install build pytest
+          python -m build --wheel
+
+          $wheel = Get-ChildItem dist/*.whl | Select-Object -First 1
+          if (-not $wheel) {
+            throw "No wheel was produced in dist/"
+          }
+          Write-Host "Built wheel: $($wheel.FullName)"
+
+          python -m pip install --force-reinstall $wheel.FullName
+          python -c "import sys, aleathor, _alea; print(sys.executable); print(sys.version); print(aleathor.__version__); print(_alea.__file__); print(_alea.OPENMP_ENABLED); print(_alea.BINDING_OPENMP_ENABLED)"
+          python -c "import _alea; assert _alea.OPENMP_ENABLED == 0; assert _alea.BINDING_OPENMP_ENABLED == 0"
+          python -m pytest tests -x
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-msvc-windows-py${{ matrix.python-version }}-openmp0
+          path: dist/*.whl
+
   upload-github-release-assets:
-    needs: [build-conda-windows-openmp]
+    needs: [build-conda-windows-openmp, build-msvc-windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: release-assets
           pattern: release-*
