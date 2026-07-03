@@ -159,10 +159,6 @@ Surfaces created in Python are immutable geometry definitions.
 
 ## Documentation
 
-The documentation site is:
-
-https://giovanni-mariano.github.io/aleathor/
-
 Local documentation files:
 
 - [Tutorial](docs/TUTORIAL.md)
