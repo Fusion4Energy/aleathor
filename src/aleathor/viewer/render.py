@@ -24,9 +24,13 @@ class RenderRequest:
     pixel_size: Tuple[int, int]
     device_pixel_ratio: float = 1.0
     color_by: str = "material"
+    line_by: Optional[str] = None
     universe_depth: int = -1
     error_mode: str = "none"
     max_pixels: int = 1_000_000
+    show_contours: bool = True
+    label_by: str = "none"
+    label_min_pixels: int = 100
     request_id: int = 0
 
 
@@ -45,6 +49,8 @@ class RenderResult:
     legend: List[LegendEntry]
     stats: RenderStats
     grid_ref: Optional[str] = None
+    contour_segments: Optional[List[Tuple[Tuple[float, float], Tuple[float, float]]]] = None
+    labels: Optional[List[Dict[str, Any]]] = None
 
 
 class SliceRenderService:
@@ -69,6 +75,12 @@ class SliceRenderService:
         if request.error_mode != "none":
             image = self.color_mapper.apply_errors(image, grid)
         grid_ref = self.cache.put(grid)
+        contour_segments = []
+        if request.show_contours:
+            contour_segments = _grid_contour_segments(
+                grid, _normalized_line_by(request.line_by, request.color_by), self.model)
+        labels = _grid_labels(
+            self.model, grid, request.label_by, request.label_min_pixels)
         return RenderResult(
             request_id=request.request_id,
             image_rgba=image,
@@ -80,6 +92,8 @@ class SliceRenderService:
                 cells_sampled=resolution[0] * resolution[1],
             ),
             grid_ref=grid_ref,
+            contour_segments=contour_segments,
+            labels=labels,
         )
 
     def _sample_grid(
@@ -125,3 +139,181 @@ def _capped_resolution(
         return width, height
     factor = (max_pixels / pixels) ** 0.5
     return max(1, int(width * factor)), max(1, int(height * factor))
+
+
+def _grid_contour_segments(
+    grid: Dict[str, Any],
+    color_by: str,
+    model=None,
+) -> List[Tuple[Tuple[float, float], Tuple[float, float]]]:
+    n_horiz, n_vert, h_min, h_max, v_min, v_max = _grid_geometry(grid)
+    contour_ids = _contour_ids(grid, color_by, model)
+    ids = np.asarray(contour_ids).reshape(n_vert, n_horiz)
+    dx = (h_max - h_min) / n_horiz
+    dy = (v_max - v_min) / n_vert
+    segments: List[Tuple[Tuple[float, float], Tuple[float, float]]] = []
+
+    for y in range(n_vert - 1):
+        for x in range(n_horiz):
+            if ids[y, x] == ids[y + 1, x]:
+                continue
+            x0 = h_min + x * dx
+            x1 = h_min + (x + 1) * dx
+            y_pos = v_min + (y + 1) * dy
+            segments.append(((x0, y_pos), (x1, y_pos)))
+
+    for y in range(n_vert):
+        for x in range(n_horiz - 1):
+            if ids[y, x] == ids[y, x + 1]:
+                continue
+            x_pos = h_min + (x + 1) * dx
+            y0 = v_min + y * dy
+            y1 = v_min + (y + 1) * dy
+            segments.append(((x_pos, y0), (x_pos, y1)))
+
+    return segments
+
+
+def _grid_geometry(grid: Dict[str, Any]) -> Tuple[int, int, float, float, float, float]:
+    if "nu" in grid and "nv" in grid:
+        return (
+            int(grid["nu"]), int(grid["nv"]),
+            float(grid["u_min"]), float(grid["u_max"]),
+            float(grid["v_min"]), float(grid["v_max"]),
+        )
+    if "nx" in grid and "ny" in grid:
+        return (
+            int(grid["nx"]), int(grid["ny"]),
+            float(grid["x_min"]), float(grid["x_max"]),
+            float(grid["y_min"]), float(grid["y_max"]),
+        )
+    if "nx" in grid and "nz" in grid:
+        return (
+            int(grid["nx"]), int(grid["nz"]),
+            float(grid["x_min"]), float(grid["x_max"]),
+            float(grid["z_min"]), float(grid["z_max"]),
+        )
+    if "ny" in grid and "nz" in grid:
+        return (
+            int(grid["ny"]), int(grid["nz"]),
+            float(grid["y_min"]), float(grid["y_max"]),
+            float(grid["z_min"]), float(grid["z_max"]),
+        )
+    raise ValueError("cannot determine grid geometry")
+
+
+def _contour_ids(grid: Dict[str, Any], color_by: str, model=None):
+    if color_by == "material":
+        return grid["material_ids"]
+    if color_by == "universe":
+        _ensure_line_fields(grid, model)
+        return grid["universe_ids"]
+    if color_by == "fill":
+        _ensure_line_fields(grid, model)
+        return grid["fill_universe_ids"]
+    return grid["cell_ids"]
+
+
+def _ensure_line_fields(grid: Dict[str, Any], model) -> None:
+    if "universe_ids" in grid and "fill_universe_ids" in grid:
+        return
+    cell_ids = grid.get("cell_ids")
+    if cell_ids is None or model is None:
+        return
+
+    universe_ids = []
+    fill_universe_ids = []
+    cache = {}
+    for cell_id in cell_ids:
+        if cell_id < 0:
+            universe_ids.append(-1)
+            fill_universe_ids.append(0)
+            continue
+        if cell_id not in cache:
+            try:
+                cell = model.get_cell(cell_id)
+                cache[cell_id] = (cell.universe, cell.fill or 0)
+            except Exception:
+                cache[cell_id] = (-1, 0)
+        universe_id, fill_universe_id = cache[cell_id]
+        universe_ids.append(universe_id)
+        fill_universe_ids.append(fill_universe_id)
+
+    grid.setdefault("universe_ids", universe_ids)
+    grid.setdefault("fill_universe_ids", fill_universe_ids)
+
+
+def _grid_labels(
+    model,
+    grid: Dict[str, Any],
+    label_by: str,
+    min_pixels: int,
+) -> List[Dict[str, Any]]:
+    label_by = _normalized_label_by(label_by)
+    if label_by == "none":
+        return []
+    n_horiz, n_vert, h_min, h_max, v_min, v_max = _grid_geometry(grid)
+    try:
+        raw_labels = model.slice.labels(
+            grid, min_pixels=int(min_pixels), label_by=label_by)
+    except Exception:
+        return []
+    prefix = "C" if label_by == "cell" else "M"
+    labels = []
+    for label in raw_labels:
+        x = h_min + (float(label["px"]) + 0.5) / n_horiz * (h_max - h_min)
+        y = v_min + (float(label["py"]) + 0.5) / n_vert * (v_max - v_min)
+        value = label["id"]
+        labels.append({
+            "x": x,
+            "y": y,
+            "text": f"{prefix}{value}",
+            "id": value,
+            "kind": label_by,
+        })
+    return labels
+
+
+def _normalized_label_by(label_by: Optional[str]) -> str:
+    if label_by is None:
+        return "none"
+    key = str(label_by).strip().lower().replace("-", "_").replace(" ", "_")
+    aliases = {
+        "none": "none",
+        "off": "none",
+        "false": "none",
+        "cell": "cell",
+        "cells": "cell",
+        "cell_id": "cell",
+        "material": "material",
+        "materials": "material",
+        "mat": "material",
+        "material_id": "material",
+    }
+    if key not in aliases:
+        raise ValueError("label_by must be 'none', 'cell', or 'material'")
+    return aliases[key]
+
+
+def _normalized_line_by(line_by: Optional[str], color_by: str) -> str:
+    if line_by is None or line_by == "auto":
+        return "material" if color_by == "material" else "cell"
+    key = str(line_by).strip().lower().replace("-", "_").replace(" ", "_")
+    aliases = {
+        "cell": "cell",
+        "cells": "cell",
+        "cell_id": "cell",
+        "material": "material",
+        "materials": "material",
+        "mat": "material",
+        "material_id": "material",
+        "universe": "universe",
+        "universes": "universe",
+        "universe_id": "universe",
+        "fill": "fill",
+        "fill_universe": "fill",
+        "fill_universe_id": "fill",
+    }
+    if key not in aliases:
+        raise ValueError("line_by must be 'auto', 'cell', 'material', 'universe', or 'fill'")
+    return aliases[key]

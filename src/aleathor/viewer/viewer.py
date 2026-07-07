@@ -28,8 +28,11 @@ class SliceViewer:
         pixel_size: Tuple[int, int] = (700, 520),
         max_pixels: int = 1_000_000,
         color_by: str = "material",
+        line_by: Optional[str] = None,
         universe_depth: int = -1,
         error_mode: str = "none",
+        label_by: str = "none",
+        label_min_pixels: int = 100,
     ):
         self.model = model
         self.backend_name = backend
@@ -40,8 +43,11 @@ class SliceViewer:
             pixel_size=pixel_size,
             max_pixels=max_pixels,
             color_by=color_by,
+            line_by=line_by,
             universe_depth=universe_depth,
             error_mode=error_mode,
+            label_by=label_by,
+            label_min_pixels=label_min_pixels,
         )
         self.render_service = SliceRenderService(model)
         self.inspection_service = InspectionService(model)
@@ -76,9 +82,13 @@ class SliceViewer:
             bounds=self.state.normalized_bounds(),
             pixel_size=self.state.normalized_pixel_size(),
             color_by=self.state.color_by,
+            line_by=self.state.line_by,
             universe_depth=self.state.universe_depth,
             error_mode=self.state.error_mode,
             max_pixels=self.state.normalized_max_pixels(),
+            show_contours=self.state.show_contours,
+            label_by=self.state.label_by,
+            label_min_pixels=self.state.label_min_pixels,
             request_id=self._request_id,
         )
         return self.render_service.render(request)
@@ -148,6 +158,10 @@ class SliceViewer:
 
     def set_color_by(self, color_by: str):
         self.state.color_by = color_by
+        return self.refresh()
+
+    def set_line_by(self, line_by: Optional[str]):
+        self.state.line_by = line_by
         return self.refresh()
 
     def set_universe_depth(self, universe_depth: int):

@@ -23,10 +23,12 @@ class ViewerState:
     pixel_size: Tuple[int, int] = (700, 520)
     max_pixels: int = 1_000_000
     color_by: str = "material"
+    line_by: Optional[str] = None
     universe_depth: int = -1
     error_mode: str = "none"
     show_contours: bool = True
-    show_labels: bool = False
+    label_by: str = "none"
+    label_min_pixels: int = 100
     selection: Optional[Dict[str, Any]] = None
     selected_cell_id: Optional[int] = None
     selected_point: Optional[Tuple[float, float, float]] = None

@@ -29,8 +29,11 @@ class PanelBokehBackend:
     def __init__(self):
         self.figure = None
         self.source = None
+        self.contour_source = None
         self.selection_source = None
         self.collected_source = None
+        self.right_click_source = None
+        self.label_source = None
         self.status = None
         self.legend = None
         self.inspection = None
@@ -38,13 +41,15 @@ class PanelBokehBackend:
         self.controls = None
         self._viewer = None
         self._updating_ranges = False
+        self._syncing_controls = False
+        self._bounds_widgets = None
 
     def show(self, viewer):
         try:
             import panel as pn
-            from bokeh.models import BasicTickFormatter, ColumnDataSource
+            from bokeh.models import BasicTickFormatter, ColumnDataSource, CustomJS
             from bokeh.plotting import figure
-            from bokeh.events import RangesUpdate, Tap
+            from bokeh.events import Press, RangesUpdate, Tap
         except ImportError as exc:
             raise ImportError(
                 "The panel viewer backend requires panel and bokeh. "
@@ -58,8 +63,11 @@ class PanelBokehBackend:
         x0, x1, y0, y1 = result.extent
         width, height = _plot_dimensions(result.extent, viewer.state.pixel_size)
         self.source = ColumnDataSource(_source_data(result))
+        self.contour_source = ColumnDataSource(_contour_source_data(result))
+        self.label_source = ColumnDataSource(_label_source_data(result))
         self.selection_source = ColumnDataSource({"x": [], "y": []})
         self.collected_source = ColumnDataSource({"x": [], "y": []})
+        self.right_click_source = ColumnDataSource({"x": [], "y": [], "serial": []})
         self.figure = figure(
             title="aleathor viewer",
             x_range=(x0, x1),
@@ -78,6 +86,24 @@ class PanelBokehBackend:
             dw="dw",
             dh="dh",
             source=self.source,
+        )
+        self.figure.multi_line(
+            xs="xs",
+            ys="ys",
+            source=self.contour_source,
+            line_color="black",
+            line_width=1,
+            line_alpha=0.85,
+        )
+        self.figure.text(
+            x="x",
+            y="y",
+            text="text",
+            source=self.label_source,
+            text_align="center",
+            text_baseline="middle",
+            text_color="white",
+            text_font_style="bold",
         )
         self.figure.scatter(
             x="x",
@@ -121,18 +147,29 @@ class PanelBokehBackend:
         self.legend = pn.pane.Markdown(_legend_text(result.legend))
         self.inspection = pn.pane.Markdown("No point selected.")
         self.controls = self._build_controls(pn, viewer)
-        self.layout = pn.Row(
-            pn.Column(self.controls, self.status, self.inspection, self.legend, width=300),
+        main = pn.Row(
+            pn.Column(self.controls, self.status, self.inspection, width=300),
             pn.pane.Bokeh(self.figure, sizing_mode="scale_width"),
             sizing_mode="scale_width",
         )
+        self.layout = pn.Column(main, self.legend, sizing_mode="scale_width")
         self.figure.on_event(RangesUpdate, self._ranges_updated)
         self.figure.on_event(Tap, self._tap)
+        self.figure.on_event(Press, self._press)
+        self.right_click_source.on_change("data", self._right_click_source_updated)
+        self.figure.js_on_event("document_ready", CustomJS(
+            args={"plot": self.figure, "source": self.right_click_source},
+            code=_right_click_bridge_js(),
+        ))
         return self.layout
 
     def update_image(self, result):
         if self.source is not None:
             self.source.data = _source_data(result)
+        if self.contour_source is not None:
+            self.contour_source.data = _contour_source_data(result)
+        if self.label_source is not None:
+            self.label_source.data = _label_source_data(result)
         if self.figure is not None:
             self._set_dimensions(result.extent)
             self._set_ranges(result.extent)
@@ -165,6 +202,11 @@ class PanelBokehBackend:
             value=viewer.state.color_by,
             options=["cell", "material", "density", "universe", "fill", "importance"],
         )
+        line_by = pn.widgets.Select(
+            name="Line by",
+            value=viewer.state.line_by or "auto",
+            options=["auto", "cell", "material", "universe", "fill"],
+        )
         universe_depth = pn.widgets.IntInput(
             name="Universe depth", value=viewer.state.universe_depth)
         error_mode = pn.widgets.Select(
@@ -173,6 +215,13 @@ class PanelBokehBackend:
         )
         max_pixels = pn.widgets.IntInput(
             name="Max pixels", value=viewer.state.max_pixels, step=100_000)
+        label_by = pn.widgets.Select(
+            name="Labels",
+            value=viewer.state.label_by,
+            options=["none", "cell", "material"],
+        )
+        label_min_pixels = pn.widgets.IntInput(
+            name="Label min px", value=viewer.state.label_min_pixels, step=50)
         u_min, u_max, v_min, v_max = viewer.state.normalized_bounds()
         xmin = pn.widgets.FloatInput(name="U min", value=u_min)
         xmax = pn.widgets.FloatInput(name="U max", value=u_max)
@@ -181,6 +230,7 @@ class PanelBokehBackend:
         refresh = pn.widgets.Button(name="Refresh", button_type="primary")
         zoom_in = pn.widgets.Button(name="Zoom in")
         zoom_out = pn.widgets.Button(name="Zoom out")
+        reset_aspect = pn.widgets.Button(name="Reset aspect")
         pan_left = pn.widgets.Button(name="<")
         pan_right = pn.widgets.Button(name=">")
         pan_up = pn.widgets.Button(name="^")
@@ -192,12 +242,16 @@ class PanelBokehBackend:
         group_name = pn.widgets.TextInput(name="Group name", value="group1")
         save_group = pn.widgets.Button(name="Save group")
         clear_selection = pn.widgets.Button(name="Clear")
+        self._bounds_widgets = (xmin, xmax, ymin, ymax)
 
         def _sync_state(update_bounds=True):
             viewer.state.color_by = color_by.value
+            viewer.state.line_by = None if line_by.value == "auto" else line_by.value
             viewer.state.universe_depth = int(universe_depth.value)
             viewer.state.error_mode = error_mode.value
             viewer.state.max_pixels = int(max_pixels.value)
+            viewer.state.label_by = label_by.value
+            viewer.state.label_min_pixels = int(label_min_pixels.value)
             viewer.state.axis = axis.value
             viewer.state.value = float(value.value)
             if update_bounds:
@@ -206,10 +260,12 @@ class PanelBokehBackend:
 
         def _sync_bounds_from_state():
             u0, u1, v0, v1 = viewer.state.normalized_bounds()
-            xmin.value, xmax.value, ymin.value, ymax.value = u0, u1, v0, v1
+            self._set_bounds_widgets(u0, u1, v0, v1)
 
         def _apply(_event=None, *, update_bounds=True):
             if self._viewer is None:
+                return
+            if self._syncing_controls:
                 return
             self.set_busy(True)
             _sync_state(update_bounds=update_bounds)
@@ -235,30 +291,42 @@ class PanelBokehBackend:
             self._render_current_view()
             _sync_bounds_from_state()
 
+        def _reset_aspect(_event=None):
+            _sync_state()
+            viewer.state.pixel_size = _plot_dimensions(
+                viewer.state.normalized_bounds(), viewer.state.pixel_size)
+            self._render_current_view()
+            _sync_bounds_from_state()
+
         def _inspect(_event=None):
-            info = viewer.inspect(inspect_u.value, inspect_v.value)
-            self._set_selection_marker(inspect_u.value, inspect_v.value)
-            if viewer.collect_mode:
-                self._sync_collected_markers()
-            self._set_inspection_status(info)
+            self._pick_point(inspect_u.value, inspect_v.value, collect=viewer.collect_mode)
 
         def _set_collect_mode(event):
             viewer.collect(event.new)
 
         def _save_group(_event=None):
-            viewer.save_selection(group_name.value)
+            name = _widget_text_value(group_name, default="group1")
+            saved = viewer.save_selection(name)
+            if self.inspection is not None:
+                self.inspection.object = (
+                    f"Saved `{len(saved)}` point(s) to `{name}`."
+                )
 
         def _clear_selection(_event=None):
             viewer.clear_selection()
             if self.inspection is not None:
                 self.inspection.object = "No point selected."
 
-        for widget in (axis, value, color_by, universe_depth, error_mode, max_pixels):
+        for widget in (
+            axis, value, color_by, line_by, universe_depth, error_mode,
+            max_pixels, label_by, label_min_pixels,
+        ):
             widget.param.watch(_apply, "value")
         collect_points.param.watch(_set_collect_mode, "value")
         refresh.on_click(_apply)
         zoom_in.on_click(lambda _event: _zoom(0.5))
         zoom_out.on_click(lambda _event: _zoom(2.0))
+        reset_aspect.on_click(_reset_aspect)
         pan_left.on_click(lambda _event: _pan(-0.25, 0.0))
         pan_right.on_click(lambda _event: _pan(0.25, 0.0))
         pan_up.on_click(lambda _event: _pan(0.0, 0.25))
@@ -267,21 +335,27 @@ class PanelBokehBackend:
         save_group.on_click(_save_group)
         clear_selection.on_click(_clear_selection)
 
-        plane_card = pn.Card(axis, value, title="Plane", collapsed=False)
-        display_card = pn.Card(
-            color_by, universe_depth, error_mode, max_pixels,
-            title="Display", collapsed=True)
-        viewport_card = pn.Card(
-            pn.Row(xmin, xmax),
-            pn.Row(ymin, ymax),
-            pn.Row(zoom_in, zoom_out),
-            pn.Row(pan_left, pan_right, pan_up, pan_down),
-            title="Viewport", collapsed=True)
-        inspect_card = pn.Card(
+        plane_section = _control_section(pn, "Plane", axis, value)
+        display_section = _control_section(
+            pn, "Display",
+            color_by, line_by, universe_depth, error_mode, max_pixels)
+        viewport_section = _control_section(
+            pn, "Viewport",
+            xmin,
+            xmax,
+            ymin,
+            ymax,
+            pn.Row(zoom_in, zoom_out, reset_aspect),
+            pn.Row(pan_left, pan_right, pan_up, pan_down))
+        labels_section = _control_section(
+            pn, "Labels", label_by, label_min_pixels)
+        inspect_section = _control_section(
+            pn, "Inspect",
             pn.Row(inspect_u, inspect_v), inspect,
-            collect_points, group_name, pn.Row(save_group, clear_selection),
-            title="Inspect", collapsed=True)
-        return pn.Column(plane_card, display_card, viewport_card, inspect_card, refresh)
+            collect_points, group_name, pn.Row(save_group, clear_selection))
+        return pn.Column(
+            plane_section, display_section, viewport_section,
+            labels_section, inspect_section, refresh)
 
     def _ranges_updated(self, event):
         if self._updating_ranges or self._viewer is None or self.figure is None:
@@ -292,6 +366,17 @@ class PanelBokehBackend:
         self._viewer.state.bounds = bounds
         self._viewer.state.pixel_size = (width, height)
         self._render_current_view()
+        self._set_bounds_widgets(*bounds)
+
+    def _set_bounds_widgets(self, u0, u1, v0, v1) -> None:
+        if self._bounds_widgets is None:
+            return
+        xmin, xmax, ymin, ymax = self._bounds_widgets
+        self._syncing_controls = True
+        try:
+            xmin.value, xmax.value, ymin.value, ymax.value = u0, u1, v0, v1
+        finally:
+            self._syncing_controls = False
 
     def _set_ranges(self, extent: Tuple[float, float, float, float]) -> None:
         if self.figure is None:
@@ -314,11 +399,36 @@ class PanelBokehBackend:
         self.figure.height = height
 
     def _tap(self, event):
-        if self._viewer is None or self.status is None:
+        if self._viewer is None:
             return
-        info = self._viewer.inspect(float(event.x), float(event.y))
-        self._set_selection_marker(float(event.x), float(event.y))
-        if self._viewer.collect_mode:
+        self._pick_point(float(event.x), float(event.y), collect=self._viewer.collect_mode)
+
+    def _press(self, event):
+        if self._viewer is None:
+            return
+        if _is_secondary_button_event(event):
+            self._pick_point(float(event.x), float(event.y), collect=True)
+
+    def _right_click_source_updated(self, attr, old, new) -> None:
+        if self._viewer is None:
+            return
+        xs = new.get("x", [])
+        ys = new.get("y", [])
+        if not xs or not ys:
+            return
+        self._pick_point(float(xs[-1]), float(ys[-1]), collect=True)
+
+    def _pick_point(self, u: float, v: float, *, collect: bool) -> None:
+        if self._viewer is None:
+            return
+        old_collect_mode = self._viewer.collect_mode
+        try:
+            self._viewer.collect_mode = bool(collect)
+            info = self._viewer.inspect(float(u), float(v))
+        finally:
+            self._viewer.collect_mode = old_collect_mode
+        self._set_selection_marker(float(u), float(v))
+        if collect:
             self._sync_collected_markers()
         self._set_inspection_status(info)
 
@@ -395,6 +505,14 @@ def _legend_text(legend) -> str:
     return "\n\n".join(lines)
 
 
+def _control_section(pn, title, *items):
+    return pn.Column(
+        pn.pane.Markdown(f"### {title}", margin=(8, 0, 2, 0)),
+        *items,
+        margin=(0, 0, 8, 0),
+    )
+
+
 def _source_data(result):
     x0, x1, y0, y1 = result.extent
     return {
@@ -403,6 +521,23 @@ def _source_data(result):
         "y": [y0],
         "dw": [x1 - x0],
         "dh": [y1 - y0],
+    }
+
+
+def _contour_source_data(result):
+    segments = result.contour_segments or []
+    return {
+        "xs": [[p0[0], p1[0]] for p0, p1 in segments],
+        "ys": [[p0[1], p1[1]] for p0, p1 in segments],
+    }
+
+
+def _label_source_data(result):
+    labels = result.labels or []
+    return {
+        "x": [label["x"] for label in labels],
+        "y": [label["y"] for label in labels],
+        "text": [label["text"] for label in labels],
     }
 
 
@@ -461,6 +596,59 @@ def _apply_zoom(viewer, factor: float) -> None:
     half_u = 0.5 * (u_max - u_min) * factor
     half_v = 0.5 * (v_max - v_min) * factor
     viewer.state.bounds = (cu - half_u, cu + half_u, cv - half_v, cv + half_v)
+
+
+def _is_secondary_button_event(event) -> bool:
+    button = getattr(event, "button", None)
+    if button in (2, "right", "secondary"):
+        return True
+    buttons = getattr(event, "buttons", None)
+    if buttons == 2:
+        return True
+    event_values = getattr(event, "event_values", None)
+    if isinstance(event_values, dict):
+        button = event_values.get("button")
+        buttons = event_values.get("buttons")
+        return button in (2, "right", "secondary") or buttons == 2
+    return False
+
+
+def _right_click_bridge_js() -> str:
+    return """
+const install = () => {
+    const view = Bokeh.index[plot.id]
+    if (view == null || view.canvas_view == null) {
+        setTimeout(install, 50)
+        return
+    }
+    const el = view.canvas_view.events_el
+    if (el == null || el.dataset.aleathorRightClick == "1") {
+        return
+    }
+    el.dataset.aleathorRightClick = "1"
+    el.addEventListener("contextmenu", (event) => {
+        event.preventDefault()
+        const rect = el.getBoundingClientRect()
+        const sx = event.clientX - rect.left
+        const sy = event.clientY - rect.top
+        const x = view.frame.x_scale.invert(sx)
+        const y = view.frame.y_scale.invert(sy)
+        const serials = source.data.serial || []
+        const serial = serials.length == 0 ? 1 : serials[serials.length - 1] + 1
+        source.data = {x: [x], y: [y], serial: [serial]}
+        source.change.emit()
+    })
+}
+install()
+"""
+
+
+def _widget_text_value(widget, default: str = "") -> str:
+    value = getattr(widget, "value_input", None)
+    if value is None:
+        value = getattr(widget, "value", "")
+    value = str(value).strip()
+    return value or default
 
 
 def _point_text(point) -> str:

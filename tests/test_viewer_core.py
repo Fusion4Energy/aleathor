@@ -28,6 +28,151 @@ def test_render_service_returns_rgba_image(simple_model, bounds_xy):
     assert result.image_rgba.dtype.name == "uint8"
     assert result.grid_ref is not None
     assert service.cache.get(result.grid_ref) is not None
+    assert result.contour_segments
+
+
+def test_render_service_can_disable_contours(simple_model, bounds_xy):
+    from aleathor.viewer import RenderRequest, SlicePlane, SliceRenderService
+
+    service = SliceRenderService(simple_model)
+    result = service.render(RenderRequest(
+        plane=SlicePlane.from_axis("z", 0.0),
+        bounds=bounds_xy,
+        pixel_size=(20, 15),
+        color_by="material",
+        show_contours=False,
+    ))
+
+    assert result.contour_segments == []
+
+
+def test_grid_contour_segments_detect_boundaries():
+    from aleathor.viewer.render import _grid_contour_segments
+
+    grid = {
+        "nx": 2,
+        "ny": 2,
+        "x_min": 0.0,
+        "x_max": 2.0,
+        "y_min": 0.0,
+        "y_max": 2.0,
+        "cell_ids": [1, 2, 1, 2],
+        "material_ids": [1, 1, 1, 1],
+    }
+
+    assert _grid_contour_segments(grid, "cell") == [
+        ((1.0, 0.0), (1.0, 1.0)),
+        ((1.0, 1.0), (1.0, 2.0)),
+    ]
+    assert _grid_contour_segments(grid, "material") == []
+
+
+def test_render_line_by_overrides_color_by():
+    from aleathor.viewer import RenderRequest, SlicePlane, SliceRenderService
+
+    class Slice:
+        def grid(self, **kwargs):
+            return {
+                "nx": 2,
+                "ny": 2,
+                "x_min": 0.0,
+                "x_max": 2.0,
+                "y_min": 0.0,
+                "y_max": 2.0,
+                "cell_ids": [1, 2, 1, 2],
+                "material_ids": [1, 1, 1, 1],
+            }
+
+    class Mapper:
+        def map_grid(self, model, grid, color_by="material"):
+            import numpy as np
+
+            return np.zeros((2, 2, 4), dtype=np.uint8), []
+
+    class Model:
+        slice = Slice()
+
+    service = SliceRenderService(Model(), color_mapper=Mapper())
+    result = service.render(RenderRequest(
+        plane=SlicePlane.from_axis("z", 0.0),
+        bounds=(0.0, 2.0, 0.0, 2.0),
+        pixel_size=(2, 2),
+        color_by="material",
+        line_by="cell",
+    ))
+
+    assert len(result.contour_segments) == 2
+
+
+def test_render_line_by_derived_fields_do_not_require_color_by():
+    from aleathor.viewer import RenderRequest, SlicePlane, SliceRenderService
+
+    class Cell:
+        def __init__(self, universe, fill):
+            self.universe = universe
+            self.fill = fill
+
+    class Slice:
+        def grid(self, **kwargs):
+            return {
+                "nx": 2,
+                "ny": 2,
+                "x_min": 0.0,
+                "x_max": 2.0,
+                "y_min": 0.0,
+                "y_max": 2.0,
+                "cell_ids": [1, 2, 1, 2],
+                "material_ids": [1, 1, 1, 1],
+            }
+
+    class Mapper:
+        def map_grid(self, model, grid, color_by="material"):
+            import numpy as np
+
+            return np.zeros((2, 2, 4), dtype=np.uint8), []
+
+    class Model:
+        slice = Slice()
+
+        def get_cell(self, cell_id):
+            return Cell(universe=cell_id, fill=cell_id + 10)
+
+    service = SliceRenderService(Model(), color_mapper=Mapper())
+
+    for line_by in ("universe", "fill"):
+        result = service.render(RenderRequest(
+            plane=SlicePlane.from_axis("z", 0.0),
+            bounds=(0.0, 2.0, 0.0, 2.0),
+            pixel_size=(2, 2),
+            color_by="material",
+            line_by=line_by,
+        ))
+        assert len(result.contour_segments) == 2
+
+
+def test_render_generates_cell_labels(simple_model, bounds_xy):
+    from aleathor.viewer import RenderRequest, SlicePlane, SliceRenderService
+
+    service = SliceRenderService(simple_model)
+    result = service.render(RenderRequest(
+        plane=SlicePlane.from_axis("z", 0.0),
+        bounds=bounds_xy,
+        pixel_size=(30, 30),
+        color_by="material",
+        label_by="cell",
+        label_min_pixels=1,
+    ))
+
+    assert result.labels
+    assert result.labels[0]["text"].startswith("C")
+
+
+def test_normalized_line_by_rejects_invalid():
+    import pytest
+    from aleathor.viewer.render import _normalized_line_by
+
+    with pytest.raises(ValueError):
+        _normalized_line_by("density", "material")
 
 
 def test_render_resolution_is_capped(simple_model, bounds_xy):
@@ -200,6 +345,45 @@ def test_panel_bokeh_rgba_conversion():
     assert converted.dtype == np.uint32
 
 
+def test_panel_contour_source_data():
+    from aleathor.viewer.backends.panel_bokeh import _contour_source_data
+
+    class Result:
+        contour_segments = [((0.0, 1.0), (2.0, 3.0))]
+
+    assert _contour_source_data(Result()) == {"xs": [[0.0, 2.0]], "ys": [[1.0, 3.0]]}
+
+
+def test_panel_label_source_data():
+    from aleathor.viewer.backends.panel_bokeh import _label_source_data
+
+    class Result:
+        labels = [{"x": 1.0, "y": 2.0, "text": "C1"}]
+
+    assert _label_source_data(Result()) == {
+        "x": [1.0],
+        "y": [2.0],
+        "text": ["C1"],
+    }
+
+
+def test_panel_set_bounds_widgets_suppresses_control_events():
+    from aleathor.viewer.backends.panel_bokeh import PanelBokehBackend
+
+    class Widget:
+        def __init__(self):
+            self.value = None
+
+    widgets = [Widget(), Widget(), Widget(), Widget()]
+    backend = PanelBokehBackend()
+    backend._bounds_widgets = tuple(widgets)
+
+    backend._set_bounds_widgets(1.0, 2.0, 3.0, 4.0)
+
+    assert [widget.value for widget in widgets] == [1.0, 2.0, 3.0, 4.0]
+    assert not backend._syncing_controls
+
+
 def test_panel_point_text_formatting():
     from aleathor.viewer.backends.panel_bokeh import _point_text
 
@@ -211,6 +395,13 @@ def test_panel_plot_dimensions_preserve_extent_ratio():
 
     assert _plot_dimensions((0, 20, 0, 10), (800, 800)) == (800, 400)
     assert _plot_dimensions((0, 10, 0, 20), (800, 800)) == (400, 800)
+
+
+def test_canvas_aspect_pixel_size_preserves_extent_ratio():
+    from aleathor.viewer.backends.jupyter_canvas import _aspect_pixel_size
+
+    assert _aspect_pixel_size((0, 20, 0, 10), (800, 800)) == (800, 400)
+    assert _aspect_pixel_size((0, 10, 0, 20), (800, 800)) == (400, 800)
 
 
 def test_panel_legend_text_contains_entries():
@@ -235,6 +426,70 @@ def test_panel_selection_marker_updates_source():
     backend._set_selection_marker(1.5, -2.0)
 
     assert backend.selection_source.data == {"x": [1.5], "y": [-2.0]}
+
+
+def test_panel_secondary_button_detection():
+    from aleathor.viewer.backends.panel_bokeh import _is_secondary_button_event
+
+    class Event:
+        button = 2
+
+    assert _is_secondary_button_event(Event())
+
+
+def test_panel_pick_point_collects_when_requested(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.backends.panel_bokeh import PanelBokehBackend
+
+    class Source:
+        data = {}
+
+    class Inspection:
+        object = ""
+
+    backend = PanelBokehBackend()
+    backend._viewer = SliceViewer(simple_model, pixel_size=(4, 4))
+    backend.selection_source = Source()
+    backend.collected_source = Source()
+    backend.inspection = Inspection()
+
+    backend._pick_point(0.0, 0.0, collect=True)
+
+    assert len(backend._viewer.selections) == 1
+    assert backend.selection_source.data == {"x": [0.0], "y": [0.0]}
+    assert backend.collected_source.data == {"x": [0.0], "y": [0.0]}
+
+
+def test_panel_right_click_source_update_collects(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.backends.panel_bokeh import PanelBokehBackend
+
+    class Source:
+        data = {}
+
+    class Inspection:
+        object = ""
+
+    backend = PanelBokehBackend()
+    backend._viewer = SliceViewer(simple_model, pixel_size=(4, 4))
+    backend.selection_source = Source()
+    backend.collected_source = Source()
+    backend.inspection = Inspection()
+
+    backend._right_click_source_updated(
+        "data", {}, {"x": [0.0], "y": [0.0], "serial": [1]})
+
+    assert len(backend._viewer.selections) == 1
+
+
+def test_panel_widget_text_value_prefers_live_input():
+    from aleathor.viewer.backends.panel_bokeh import _widget_text_value
+
+    class Widget:
+        value = "old"
+        value_input = "new"
+
+    assert _widget_text_value(Widget()) == "new"
 
 
 def test_panel_backend_can_render_itself_when_unregistered(simple_model):
