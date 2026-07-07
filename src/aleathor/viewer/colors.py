@@ -1,0 +1,213 @@
+# SPDX-FileCopyrightText: 2026 F4E
+#
+# SPDX-License-Identifier: EUPL-1.2
+
+"""Color mapping for viewer render results."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+import numpy as np
+
+
+RGBA = Tuple[int, int, int, int]
+
+
+@dataclass(frozen=True)
+class LegendEntry:
+    value: Any
+    label: str
+    color: RGBA
+
+
+_COLOR_BY_GRID_KEYS = {
+    "cell": "cell_ids",
+    "material": "material_ids",
+    "density": "densities",
+    "universe": "universe_ids",
+    "fill": "fill_universe_ids",
+    "importance": "importances",
+}
+
+_ALIASES = {
+    "cell": "cell",
+    "cells": "cell",
+    "cell_id": "cell",
+    "material": "material",
+    "materials": "material",
+    "mat": "material",
+    "material_id": "material",
+    "density": "density",
+    "densities": "density",
+    "universe": "universe",
+    "universes": "universe",
+    "fill": "fill",
+    "fill_universe": "fill",
+    "importance": "importance",
+    "importances": "importance",
+}
+
+_CONTINUOUS = {"density", "importance"}
+
+
+def normalize_color_by(color_by: Optional[str]) -> str:
+    if color_by is None:
+        return "material"
+    key = str(color_by).strip().lower().replace("-", "_").replace(" ", "_")
+    try:
+        return _ALIASES[key]
+    except KeyError as exc:
+        allowed = ", ".join(sorted(set(_ALIASES.values())))
+        raise ValueError(f"color_by must be one of: {allowed}; got {color_by!r}") from exc
+
+
+def _tab_colors() -> List[RGBA]:
+    base = [
+        (31, 119, 180), (255, 127, 14), (44, 160, 44), (214, 39, 40),
+        (148, 103, 189), (140, 86, 75), (227, 119, 194), (127, 127, 127),
+        (188, 189, 34), (23, 190, 207), (174, 199, 232), (255, 187, 120),
+        (152, 223, 138), (255, 152, 150), (197, 176, 213), (196, 156, 148),
+        (247, 182, 210), (199, 199, 199), (219, 219, 141), (158, 218, 229),
+    ]
+    return [(r, g, b, 255) for r, g, b in base]
+
+
+def _grid_shape(grid: Dict[str, Any]) -> Tuple[int, int]:
+    if "nx" in grid and "ny" in grid:
+        return int(grid["ny"]), int(grid["nx"])
+    if "nx" in grid and "nz" in grid:
+        return int(grid["nz"]), int(grid["nx"])
+    if "ny" in grid and "nz" in grid:
+        return int(grid["nz"]), int(grid["ny"])
+    if "nu" in grid and "nv" in grid:
+        return int(grid["nv"]), int(grid["nu"])
+    raise ValueError("cannot determine grid shape")
+
+
+def _ensure_color_fields(model, grid: Dict[str, Any]) -> None:
+    cell_ids = grid.get("cell_ids")
+    if cell_ids is None:
+        return
+    cache = {}
+    densities = []
+    universe_ids = []
+    fill_ids = []
+    importances = []
+    for cell_id in cell_ids:
+        if cell_id < 0:
+            densities.append(0.0)
+            universe_ids.append(-1)
+            fill_ids.append(0)
+            importances.append(0.0)
+            continue
+        if cell_id not in cache:
+            try:
+                cell = model.get_cell(cell_id)
+                cache[cell_id] = (
+                    cell.density,
+                    cell.universe,
+                    cell.fill or 0,
+                    getattr(cell, "importance", 1.0),
+                )
+            except KeyError:
+                cache[cell_id] = (0.0, -1, 0, 0.0)
+        density, universe_id, fill_id, importance = cache[cell_id]
+        densities.append(density)
+        universe_ids.append(universe_id)
+        fill_ids.append(fill_id)
+        importances.append(importance)
+    grid.setdefault("densities", densities)
+    grid.setdefault("universe_ids", universe_ids)
+    grid.setdefault("fill_universe_ids", fill_ids)
+    grid.setdefault("importances", importances)
+
+
+class ColorMapper:
+    """Convert slice grid fields into RGBA images and legends."""
+
+    def map_grid(
+        self,
+        model,
+        grid: Dict[str, Any],
+        color_by: Optional[str] = "material",
+    ) -> Tuple[np.ndarray, List[LegendEntry]]:
+        color_by = normalize_color_by(color_by)
+        if color_by not in ("cell", "material"):
+            _ensure_color_fields(model, grid)
+        key = _COLOR_BY_GRID_KEYS[color_by]
+        values = np.asarray(grid[key])
+        shape = _grid_shape(grid)
+        if values.size != shape[0] * shape[1]:
+            raise ValueError("grid field size does not match grid dimensions")
+        data = values.reshape(shape)
+        if color_by in _CONTINUOUS:
+            return self._continuous(data)
+        return self._categorical(data)
+
+    def apply_errors(self, image: np.ndarray, grid: Dict[str, Any]) -> np.ndarray:
+        errors = grid.get("errors")
+        if errors is None:
+            return image
+        shape = _grid_shape(grid)
+        err = np.asarray(errors).reshape(shape)
+        out = image.copy()
+        out[err == 1] = (220, 30, 30, 255)
+        out[err == 2] = (255, 160, 30, 255)
+        return out
+
+    def _categorical(self, data: np.ndarray) -> Tuple[np.ndarray, List[LegendEntry]]:
+        palette = _tab_colors()
+        values = sorted(set(data.reshape(-1).tolist()))
+        color_for_value: Dict[Any, RGBA] = {}
+        legend = []
+        for i, value in enumerate(values):
+            if value < 0:
+                color = (235, 235, 235, 255)
+            elif value == 0:
+                color = (250, 250, 250, 255)
+            else:
+                color = palette[i % len(palette)]
+            color_for_value[value] = color
+            legend.append(LegendEntry(value=value, label=str(value), color=color))
+        image = np.zeros((data.shape[0], data.shape[1], 4), dtype=np.uint8)
+        for value, color in color_for_value.items():
+            image[data == value] = color
+        return image, legend
+
+    def _continuous(self, data: np.ndarray) -> Tuple[np.ndarray, List[LegendEntry]]:
+        finite = np.isfinite(data)
+        if not finite.any():
+            image = np.zeros((data.shape[0], data.shape[1], 4), dtype=np.uint8)
+            return image, []
+        vmin = float(np.nanmin(data[finite]))
+        vmax = float(np.nanmax(data[finite]))
+        if vmax <= vmin:
+            norm = np.zeros_like(data, dtype=float)
+        else:
+            norm = (data - vmin) / (vmax - vmin)
+        norm = np.clip(norm, 0.0, 1.0)
+        # Small viridis-like approximation to avoid importing matplotlib in the
+        # viewer core just to colorize scalar data.
+        stops = np.asarray([
+            (68, 1, 84),
+            (59, 82, 139),
+            (33, 145, 140),
+            (94, 201, 98),
+            (253, 231, 37),
+        ], dtype=float)
+        scaled = norm * (len(stops) - 1)
+        lo = np.floor(scaled).astype(int)
+        hi = np.clip(lo + 1, 0, len(stops) - 1)
+        frac = scaled - lo
+        rgb = stops[lo] * (1.0 - frac[..., None]) + stops[hi] * frac[..., None]
+        image = np.zeros((data.shape[0], data.shape[1], 4), dtype=np.uint8)
+        image[..., :3] = rgb.astype(np.uint8)
+        image[..., 3] = 255
+        image[~finite] = (0, 0, 0, 0)
+        legend = [
+            LegendEntry(value=vmin, label=f"{vmin:g}", color=tuple(image[finite][0])),
+            LegendEntry(value=vmax, label=f"{vmax:g}", color=tuple(image[finite][-1])),
+        ]
+        return image, legend

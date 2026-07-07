@@ -99,6 +99,11 @@ from .nucdata import (
     reaction_classify,
 )
 
+from .viewer import (
+    SliceViewer,
+    viewer,
+)
+
 def load(filename: str) -> Model:
     """Load a geometry file, auto-detecting format.
 
@@ -278,4 +283,7 @@ __all__ = [
     'Multigroup',
     'parse_zaid',
     'reaction_classify',
+    # Viewer
+    'SliceViewer',
+    'viewer',
 ]
