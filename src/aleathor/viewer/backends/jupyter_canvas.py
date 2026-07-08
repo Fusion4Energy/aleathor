@@ -273,9 +273,9 @@ def _png_bytes(image_rgba):
 
 
 def _image_with_contours(result):
+    image = np.flipud(result.image_rgba).copy()
     if not result.contour_segments and not result.labels:
-        return result.image_rgba
-    image = result.image_rgba.copy()
+        return image
     height, width = image.shape[:2]
     x0, x1, y0, y1 = result.extent
 

@@ -124,6 +124,21 @@ class SliceRenderService:
         )
 
 
+def grid_array(grid: Dict[str, Any], key: str) -> np.ndarray:
+    """Return ``grid[key]`` as an ndarray, converting and caching it in place.
+
+    The sampler returns per-pixel fields as Python lists. The color mapper and
+    the contour pass both consume them; converting on first access and storing
+    the array back means each field is turned into an ndarray at most once,
+    only when actually used (e.g. coloring by cell never converts material_ids).
+    """
+    value = grid[key]
+    if not isinstance(value, np.ndarray):
+        value = np.asarray(value)
+        grid[key] = value
+    return value
+
+
 def _capped_resolution(
     pixel_size: Tuple[int, int],
     device_pixel_ratio: float = 1.0,
@@ -148,28 +163,27 @@ def _grid_contour_segments(
 ) -> List[Tuple[Tuple[float, float], Tuple[float, float]]]:
     n_horiz, n_vert, h_min, h_max, v_min, v_max = _grid_geometry(grid)
     contour_ids = _contour_ids(grid, color_by, model)
-    ids = np.asarray(contour_ids).reshape(n_vert, n_horiz)
+    ids = np.asarray(contour_ids).reshape(n_vert, n_horiz)  # already an ndarray
     dx = (h_max - h_min) / n_horiz
     dy = (v_max - v_min) / n_vert
     segments: List[Tuple[Tuple[float, float], Tuple[float, float]]] = []
 
-    for y in range(n_vert - 1):
-        for x in range(n_horiz):
-            if ids[y, x] == ids[y + 1, x]:
-                continue
-            x0 = h_min + x * dx
-            x1 = h_min + (x + 1) * dx
-            y_pos = v_min + (y + 1) * dy
-            segments.append(((x0, y_pos), (x1, y_pos)))
+    # Horizontal boundary segments between vertically adjacent cells. np.nonzero
+    # returns indices in row-major (y, x) order, matching the original loops.
+    if n_vert > 1:
+        yb, xb = np.nonzero(ids[:-1, :] != ids[1:, :])
+        x0 = (h_min + xb * dx).tolist()
+        x1 = (h_min + (xb + 1) * dx).tolist()
+        yv = (v_min + (yb + 1) * dy).tolist()
+        segments.extend(zip(zip(x0, yv), zip(x1, yv)))
 
-    for y in range(n_vert):
-        for x in range(n_horiz - 1):
-            if ids[y, x] == ids[y, x + 1]:
-                continue
-            x_pos = h_min + (x + 1) * dx
-            y0 = v_min + y * dy
-            y1 = v_min + (y + 1) * dy
-            segments.append(((x_pos, y0), (x_pos, y1)))
+    # Vertical boundary segments between horizontally adjacent cells.
+    if n_horiz > 1:
+        yb, xb = np.nonzero(ids[:, :-1] != ids[:, 1:])
+        xh = (h_min + (xb + 1) * dx).tolist()
+        y0 = (v_min + yb * dy).tolist()
+        y1 = (v_min + (yb + 1) * dy).tolist()
+        segments.extend(zip(zip(xh, y0), zip(xh, y1)))
 
     return segments
 
@@ -204,14 +218,14 @@ def _grid_geometry(grid: Dict[str, Any]) -> Tuple[int, int, float, float, float,
 
 def _contour_ids(grid: Dict[str, Any], color_by: str, model=None):
     if color_by == "material":
-        return grid["material_ids"]
+        return grid_array(grid, "material_ids")
     if color_by == "universe":
         _ensure_line_fields(grid, model)
-        return grid["universe_ids"]
+        return grid_array(grid, "universe_ids")
     if color_by == "fill":
         _ensure_line_fields(grid, model)
-        return grid["fill_universe_ids"]
-    return grid["cell_ids"]
+        return grid_array(grid, "fill_universe_ids")
+    return grid_array(grid, "cell_ids")
 
 
 def _ensure_line_fields(grid: Dict[str, Any], model) -> None:

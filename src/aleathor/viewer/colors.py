@@ -74,6 +74,25 @@ def _tab_colors() -> List[RGBA]:
     return [(r, g, b, 255) for r, g, b in base]
 
 
+# Built once; the palette is constant at runtime.
+_PALETTE = _tab_colors()
+
+# Reserved colors for special ids (never consume a palette slot).
+_VOID_COLOR: RGBA = (235, 235, 235, 255)   # id < 0
+_ZERO_COLOR: RGBA = (250, 250, 250, 255)   # id == 0
+
+# Only build a dense direct-index LUT when the id span is this compact relative
+# to the number of distinct ids; otherwise fall back to np.unique inverse map.
+_DENSE_LUT_MAX_SPAN = 1 << 20
+
+
+def _legend(values: List[int], colors: List[RGBA]) -> List[LegendEntry]:
+    return [
+        LegendEntry(value=value, label=str(value), color=color)
+        for value, color in zip(values, colors)
+    ]
+
+
 def _grid_shape(grid: Dict[str, Any]) -> Tuple[int, int]:
     if "nx" in grid and "ny" in grid:
         return int(grid["ny"]), int(grid["nx"])
@@ -125,7 +144,19 @@ def _ensure_color_fields(model, grid: Dict[str, Any]) -> None:
 
 
 class ColorMapper:
-    """Convert slice grid fields into RGBA images and legends."""
+    """Convert slice grid fields into RGBA images and legends.
+
+    Categorical color assignment is cached per ``color_by`` category: an id is
+    assigned a palette color the first time it is ever seen and keeps that color
+    for the lifetime of the mapper. This keeps a given cell/material the same
+    color across zoom/pan/re-renders regardless of which ids happen to be
+    visible, and lets each render paint the image with a single vectorized
+    lookup instead of a per-value mask loop.
+    """
+
+    def __init__(self) -> None:
+        self._registry: Dict[str, Dict[int, RGBA]] = {}
+        self._next_index: Dict[str, int] = {}
 
     def map_grid(
         self,
@@ -137,14 +168,36 @@ class ColorMapper:
         if color_by not in ("cell", "material"):
             _ensure_color_fields(model, grid)
         key = _COLOR_BY_GRID_KEYS[color_by]
-        values = np.asarray(grid[key])
+        # Convert the list field to an ndarray once and cache it back into the
+        # grid so the contour pass reuses it instead of re-converting.
+        values = grid[key]
+        if not isinstance(values, np.ndarray):
+            values = np.asarray(values)
+            grid[key] = values
         shape = _grid_shape(grid)
         if values.size != shape[0] * shape[1]:
             raise ValueError("grid field size does not match grid dimensions")
         data = values.reshape(shape)
         if color_by in _CONTINUOUS:
             return self._continuous(data)
-        return self._categorical(data)
+        return self._categorical(data, color_by)
+
+    def _color_for(self, color_by: str, value: int) -> RGBA:
+        """Return the cached color for ``value``, assigning one on first sight."""
+        registry = self._registry.setdefault(color_by, {})
+        color = registry.get(value)
+        if color is not None:
+            return color
+        if value < 0:
+            color = _VOID_COLOR
+        elif value == 0:
+            color = _ZERO_COLOR
+        else:
+            index = self._next_index.get(color_by, 0)
+            color = _PALETTE[index % len(_PALETTE)]
+            self._next_index[color_by] = index + 1
+        registry[value] = color
+        return color
 
     def apply_errors(self, image: np.ndarray, grid: Dict[str, Any]) -> np.ndarray:
         errors = grid.get("errors")
@@ -157,24 +210,40 @@ class ColorMapper:
         out[err == 2] = (255, 160, 30, 255)
         return out
 
-    def _categorical(self, data: np.ndarray) -> Tuple[np.ndarray, List[LegendEntry]]:
-        palette = _tab_colors()
-        values = sorted(set(data.reshape(-1).tolist()))
-        color_for_value: Dict[Any, RGBA] = {}
-        legend = []
-        for i, value in enumerate(values):
-            if value < 0:
-                color = (235, 235, 235, 255)
-            elif value == 0:
-                color = (250, 250, 250, 255)
-            else:
-                color = palette[i % len(palette)]
-            color_for_value[value] = color
-            legend.append(LegendEntry(value=value, label=str(value), color=color))
-        image = np.zeros((data.shape[0], data.shape[1], 4), dtype=np.uint8)
-        for value, color in color_for_value.items():
-            image[data == value] = color
-        return image, legend
+    def _categorical(
+        self, data: np.ndarray, color_by: str = "cell"
+    ) -> Tuple[np.ndarray, List[LegendEntry]]:
+        if np.issubdtype(data.dtype, np.integer):
+            lo = int(data.min())
+            span = int(data.max()) - lo + 1
+            if 0 < span <= _DENSE_LUT_MAX_SPAN:
+                return self._categorical_dense(data, color_by, lo, span)
+        return self._categorical_sparse(data, color_by)
+
+    def _categorical_dense(
+        self, data: np.ndarray, color_by: str, lo: int, span: int
+    ) -> Tuple[np.ndarray, List[LegendEntry]]:
+        """Compact-id path: bincount discovery + direct-index LUT gather, O(N)."""
+        shifted = (data.astype(np.intp, copy=False) - lo).reshape(-1)
+        present_idx = np.flatnonzero(np.bincount(shifted, minlength=span))
+        present = (present_idx + lo).tolist()
+        colors = [self._color_for(color_by, v) for v in present]
+        lut = np.zeros((span, 4), dtype=np.uint8)
+        lut[present_idx] = np.asarray(colors, dtype=np.uint8)
+        image = lut[shifted].reshape(data.shape[0], data.shape[1], 4)
+        return image, _legend(present, colors)
+
+    def _categorical_sparse(
+        self, data: np.ndarray, color_by: str
+    ) -> Tuple[np.ndarray, List[LegendEntry]]:
+        """Sparse/huge-id path: np.unique + searchsorted rank gather."""
+        unique = np.unique(data)
+        present = unique.tolist()
+        colors = [self._color_for(color_by, int(v)) for v in present]
+        small = np.asarray(colors, dtype=np.uint8).reshape(-1, 4)
+        inv = np.searchsorted(unique, data.reshape(-1))
+        image = small[inv].reshape(data.shape[0], data.shape[1], 4)
+        return image, _legend([int(v) for v in present], colors)
 
     def _continuous(self, data: np.ndarray) -> Tuple[np.ndarray, List[LegendEntry]]:
         finite = np.isfinite(data)

@@ -435,6 +435,31 @@ def test_panel_bokeh_rgba_conversion():
     assert converted.dtype == np.uint32
 
 
+def test_canvas_image_with_contours_flips_raster_for_png_display():
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from aleathor.viewer.backends.jupyter_canvas import _image_with_contours
+
+    image = np.array([
+        [[10, 0, 0, 255], [20, 0, 0, 255]],
+        [[30, 0, 0, 255], [40, 0, 0, 255]],
+    ], dtype=np.uint8)
+    result = SimpleNamespace(
+        image_rgba=image,
+        contour_segments=[],
+        labels=[],
+        extent=(0.0, 2.0, 0.0, 2.0),
+    )
+
+    displayed = _image_with_contours(result)
+
+    assert displayed[0, :, 0].tolist() == [30, 40]
+    assert displayed[1, :, 0].tolist() == [10, 20]
+    assert image[0, :, 0].tolist() == [10, 20]
+
+
 def test_panel_contour_source_data():
     from aleathor.viewer.backends.panel_bokeh import _contour_source_data
 
@@ -612,14 +637,46 @@ def test_panel_right_click_source_update_collects(simple_model):
     assert len(backend._viewer.selections) == 1
 
 
-def test_panel_widget_text_value_prefers_committed_value():
+def test_panel_widget_text_value_prefers_current_input_value():
     from aleathor.viewer.backends.panel_bokeh import _widget_text_value
 
     class Widget:
         value = "new"
-        value_input = "old"
+        value_input = "typed"
 
-    assert _widget_text_value(Widget()) == "new"
+    assert _widget_text_value(Widget()) == "typed"
+
+
+def test_panel_save_group_uses_typed_group_name(simple_model):
+    from types import SimpleNamespace
+
+    from aleathor.viewer import SelectedPoint, SliceViewer
+    from aleathor.viewer.backends.panel_bokeh import PanelBokehBackend
+
+    class Inspection:
+        object = ""
+
+    class GroupName:
+        value = "group1"
+        value_input = "custom"
+
+    backend = PanelBokehBackend()
+    backend.inspection = Inspection()
+    viewer = SliceViewer(simple_model, pixel_size=(4, 4))
+    viewer.selections.add(SelectedPoint(
+        point=(1.0, 2.0, 3.0),
+        uv=(1.0, 2.0),
+        cell_id=10,
+        material=1,
+        density=0.5,
+        info={},
+    ))
+    controls = SimpleNamespace(group_name=GroupName())
+
+    backend._save_group_from_controls(controls, viewer)
+
+    assert "custom" in viewer.selections.groups
+    assert "group1" not in viewer.selections.groups
 
 
 def test_panel_backend_can_render_itself_when_unregistered(simple_model):
@@ -657,6 +714,61 @@ def test_panel_ranges_update_preserves_requested_sample_size(simple_model):
 
     assert backend._viewer.state.bounds == (-1.0, 1.0, -2.0, 2.0)
     assert backend._viewer.state.pixel_size == (1000, 1000)
+
+
+def test_panel_recenter_custom_plane_viewport_updates_origin(simple_model):
+    from aleathor.viewer import SlicePlane, SliceViewer
+    from aleathor.viewer.backends.panel_bokeh import _recenter_arbitrary_plane_viewport
+
+    viewer = SliceViewer(simple_model, bounds=(2.0, 6.0, -1.0, 3.0), pixel_size=(4, 4))
+    viewer._plane = SlicePlane.from_arbitrary(
+        origin=(10.0, 20.0, 30.0),
+        normal=(0.0, 0.0, 1.0),
+        up=(0.0, 1.0, 0.0),
+    )
+
+    _recenter_arbitrary_plane_viewport(viewer)
+
+    assert viewer.plane.origin == (14.0, 21.0, 30.0)
+    assert viewer.state.bounds == (-2.0, 2.0, -2.0, 2.0)
+
+
+def test_panel_ranges_update_syncs_custom_plane_origin_controls(simple_model):
+    from types import SimpleNamespace
+
+    from aleathor.viewer import SlicePlane, SliceViewer
+    from aleathor.viewer.backends.panel_bokeh import PanelBokehBackend
+
+    class Backend(PanelBokehBackend):
+        def _render_current_view(self):
+            return SimpleNamespace()
+
+    def widget(value=0.0):
+        return SimpleNamespace(value=value)
+
+    backend = Backend()
+    backend.figure = SimpleNamespace()
+    backend._viewer = SliceViewer(simple_model, bounds=(-2.0, 2.0, -2.0, 2.0), pixel_size=(4, 4))
+    backend._viewer._plane = SlicePlane.from_arbitrary(
+        origin=(10.0, 20.0, 30.0),
+        normal=(0.0, 0.0, 1.0),
+        up=(0.0, 1.0, 0.0),
+    )
+    backend._controls = SimpleNamespace(
+        origin_x=widget(),
+        origin_y=widget(),
+        origin_z=widget(),
+    )
+    backend._bounds_widgets = (
+        widget(), widget(), widget(), widget(), widget(), widget())
+
+    backend._ranges_updated(SimpleNamespace(x0=2.0, x1=6.0, y0=-1.0, y1=3.0))
+
+    assert backend._viewer.plane.origin == (14.0, 21.0, 30.0)
+    assert backend._viewer.state.bounds == (-2.0, 2.0, -2.0, 2.0)
+    assert backend._controls.origin_x.value == 14.0
+    assert backend._controls.origin_y.value == 21.0
+    assert backend._controls.origin_z.value == 30.0
 
 
 def test_selection_set_add_and_points():

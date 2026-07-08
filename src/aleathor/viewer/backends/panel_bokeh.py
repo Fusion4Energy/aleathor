@@ -422,8 +422,9 @@ class PanelBokehBackend:
     ) -> None:
         self._sync_state_from_controls(controls, viewer)
         _apply_zoom(viewer, factor)
+        _recenter_arbitrary_plane_viewport(viewer)
         self._render_current_view()
-        self._sync_bounds_from_state(viewer)
+        self._sync_viewport_controls_from_state(viewer)
 
     def _pan_from_controls(
         self, controls: SimpleNamespace, viewer, fu: float, fv: float
@@ -436,8 +437,9 @@ class PanelBokehBackend:
             v0 + (v1 - v0) * fv,
             v1 + (v1 - v0) * fv,
         )
+        _recenter_arbitrary_plane_viewport(viewer)
         self._render_current_view()
-        self._sync_bounds_from_state(viewer)
+        self._sync_viewport_controls_from_state(viewer)
 
     def _reset_aspect_from_controls(self, controls: SimpleNamespace, viewer) -> None:
         self._sync_state_from_controls(controls, viewer)
@@ -467,14 +469,19 @@ class PanelBokehBackend:
         u0, u1, v0, v1 = viewer.state.normalized_bounds()
         self._set_bounds_widgets(u0, u1, v0, v1)
 
+    def _sync_viewport_controls_from_state(self, viewer) -> None:
+        self._sync_bounds_from_state(viewer)
+        self._set_origin_widgets_from_plane(viewer.plane)
+
     def _ranges_updated(self, event):
         if self._updating_ranges or self._viewer is None or self.figure is None:
             return
         bounds = (float(event.x0), float(event.x1), float(event.y0), float(event.y1))
         self.set_busy(True)
         self._viewer.state.bounds = bounds
+        _recenter_arbitrary_plane_viewport(self._viewer)
         self._render_current_view()
-        self._set_bounds_widgets(*bounds)
+        self._sync_viewport_controls_from_state(self._viewer)
 
     def _set_bounds_widgets(self, u0, u1, v0, v1) -> None:
         if self._bounds_widgets is None:
@@ -486,6 +493,17 @@ class PanelBokehBackend:
             if len(extent_widgets) >= 2:
                 extent_widgets[0].value = float(u1) - float(u0)
                 extent_widgets[1].value = float(v1) - float(v0)
+        finally:
+            self._syncing_controls = False
+
+    def _set_origin_widgets_from_plane(self, plane: SlicePlane) -> None:
+        if self._controls is None or plane.axis is not None:
+            return
+        self._syncing_controls = True
+        try:
+            self._controls.origin_x.value = _plane_origin_component(plane, 0)
+            self._controls.origin_y.value = _plane_origin_component(plane, 1)
+            self._controls.origin_z.value = _plane_origin_component(plane, 2)
         finally:
             self._syncing_controls = False
 
@@ -775,6 +793,24 @@ def _apply_zoom(viewer, factor: float) -> None:
     viewer.state.bounds = (cu - half_u, cu + half_u, cv - half_v, cv + half_v)
 
 
+def _recenter_arbitrary_plane_viewport(viewer) -> None:
+    plane = viewer.plane
+    if plane.axis is not None:
+        return
+
+    u_min, u_max, v_min, v_max = viewer.state.normalized_bounds()
+    cu = 0.5 * (u_min + u_max)
+    cv = 0.5 * (v_min + v_max)
+    width = float(u_max) - float(u_min)
+    height = float(v_max) - float(v_min)
+    viewer._plane = SlicePlane.from_arbitrary(
+        plane.to_world(cu, cv),
+        plane.normal,
+        plane.up,
+    )
+    viewer.state.bounds = (-0.5 * width, 0.5 * width, -0.5 * height, 0.5 * height)
+
+
 def _is_secondary_button_event(event) -> bool:
     button = getattr(event, "button", None)
     if button in (2, "right", "secondary"):
@@ -821,7 +857,9 @@ install()
 
 
 def _widget_text_value(widget, default: str = "") -> str:
-    value = getattr(widget, "value", "")
+    value = getattr(widget, "value_input", None)
+    if value is None:
+        value = getattr(widget, "value", "")
     value = str(value).strip()
     return value or default
 
