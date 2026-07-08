@@ -297,7 +297,7 @@ def _normalized_label_by(label_by: Optional[str]) -> str:
 
 def _normalized_line_by(line_by: Optional[str], color_by: str) -> str:
     if line_by is None or line_by == "auto":
-        return "material" if color_by == "material" else "cell"
+        return "cell"
     key = str(line_by).strip().lower().replace("-", "_").replace(" ", "_")
     aliases = {
         "cell": "cell",

@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from html import escape
+from types import SimpleNamespace
 from typing import Tuple
 
 import numpy as np
@@ -30,19 +32,23 @@ class PanelBokehBackend:
         self.figure = None
         self.source = None
         self.contour_source = None
+        self.contour_renderer = None
         self.selection_source = None
         self.collected_source = None
         self.right_click_source = None
         self.label_source = None
+        self.label_renderer = None
         self.status = None
         self.legend = None
         self.inspection = None
         self.layout = None
         self.controls = None
+        self.plane_controls = None
         self._viewer = None
         self._updating_ranges = False
         self._syncing_controls = False
         self._bounds_widgets = None
+        self._controls = None
 
     def show(self, viewer):
         try:
@@ -60,15 +66,36 @@ class PanelBokehBackend:
         self._viewer = viewer
         result = viewer.render()
 
-        x0, x1, y0, y1 = result.extent
-        width, height = _plot_dimensions(result.extent, viewer.state.pixel_size)
+        self._make_sources(ColumnDataSource, result)
+        self.figure = self._build_figure(figure, result, viewer)
+        self._add_renderers()
+        self._style_figure(BasicTickFormatter, viewer)
+        self._make_panes(pn, result)
+        self.controls = self._build_controls(pn, viewer)
+        self.layout = self._build_layout(pn)
+        self._wire_figure_events(RangesUpdate, Tap, Press, CustomJS)
+        return self.layout
+
+    def _make_sources(self, ColumnDataSource, result) -> None:
         self.source = ColumnDataSource(_source_data(result))
         self.contour_source = ColumnDataSource(_contour_source_data(result))
         self.label_source = ColumnDataSource(_label_source_data(result))
         self.selection_source = ColumnDataSource({"x": [], "y": []})
         self.collected_source = ColumnDataSource({"x": [], "y": []})
         self.right_click_source = ColumnDataSource({"x": [], "y": [], "serial": []})
-        self.figure = figure(
+
+    def _update_sources(self, result) -> None:
+        if self.source is not None:
+            self.source.data = _source_data(result)
+        if self.contour_source is not None:
+            self.contour_source.data = _contour_source_data(result)
+        if self.label_source is not None:
+            self.label_source.data = _label_source_data(result)
+
+    def _build_figure(self, figure, result, viewer):
+        x0, x1, y0, y1 = result.extent
+        width, height = _plot_dimensions(result.extent, viewer.state.pixel_size)
+        return figure(
             title="aleathor viewer",
             x_range=(x0, x1),
             y_range=(y0, y1),
@@ -78,7 +105,10 @@ class PanelBokehBackend:
             sizing_mode="scale_width",
             tools="pan,wheel_zoom,box_zoom,tap,reset,save",
             active_scroll="wheel_zoom",
+            active_tap="tap",
         )
+
+    def _add_renderers(self) -> None:
         image_renderer = self.figure.image_rgba(
             image="image",
             x="x",
@@ -87,15 +117,17 @@ class PanelBokehBackend:
             dh="dh",
             source=self.source,
         )
-        self.figure.multi_line(
+        image_renderer.level = "image"
+        self.contour_renderer = self.figure.multi_line(
             xs="xs",
             ys="ys",
             source=self.contour_source,
             line_color="black",
-            line_width=1,
-            line_alpha=0.85,
+            line_width=1.5,
+            line_alpha=1.0,
+            level="overlay",
         )
-        self.figure.text(
+        self.label_renderer = self.figure.text(
             x="x",
             y="y",
             text="text",
@@ -104,6 +136,10 @@ class PanelBokehBackend:
             text_baseline="middle",
             text_color="white",
             text_font_style="bold",
+            background_fill_color="black",
+            background_fill_alpha=0.45,
+            border_line_color="black",
+            border_line_alpha=0.25,
         )
         self.figure.scatter(
             x="x",
@@ -133,7 +169,8 @@ class PanelBokehBackend:
             line_color="black",
             line_width=1,
         )
-        image_renderer.level = "image"
+
+    def _style_figure(self, BasicTickFormatter, viewer) -> None:
         self.figure.xaxis.axis_label, self.figure.yaxis.axis_label = _axis_labels(viewer)
         self.figure.grid.grid_line_color = "#888888"
         self.figure.grid.grid_line_alpha = 0.35
@@ -143,16 +180,20 @@ class PanelBokehBackend:
         self.figure.xaxis.formatter = formatter
         self.figure.yaxis.formatter = formatter
 
+    def _make_panes(self, pn, result) -> None:
         self.status = pn.pane.Markdown(_status(result))
         self.legend = pn.pane.Markdown(_legend_text(result.legend))
         self.inspection = pn.pane.Markdown("No point selected.")
-        self.controls = self._build_controls(pn, viewer)
+
+    def _build_layout(self, pn):
         main = pn.Row(
-            pn.Column(self.controls, self.status, self.inspection, width=300),
+            pn.Column(self.controls, self.status, self.inspection, width=320),
             pn.pane.Bokeh(self.figure, sizing_mode="scale_width"),
             sizing_mode="scale_width",
         )
-        self.layout = pn.Column(main, self.legend, sizing_mode="scale_width")
+        return pn.Column(self.plane_controls, main, self.legend, sizing_mode="scale_width")
+
+    def _wire_figure_events(self, RangesUpdate, Tap, Press, CustomJS) -> None:
         self.figure.on_event(RangesUpdate, self._ranges_updated)
         self.figure.on_event(Tap, self._tap)
         self.figure.on_event(Press, self._press)
@@ -161,15 +202,9 @@ class PanelBokehBackend:
             args={"plot": self.figure, "source": self.right_click_source},
             code=_right_click_bridge_js(),
         ))
-        return self.layout
 
     def update_image(self, result):
-        if self.source is not None:
-            self.source.data = _source_data(result)
-        if self.contour_source is not None:
-            self.contour_source.data = _contour_source_data(result)
-        if self.label_source is not None:
-            self.label_source.data = _label_source_data(result)
+        self._update_sources(result)
         if self.figure is not None:
             self._set_dimensions(result.extent)
             self._set_ranges(result.extent)
@@ -194,187 +229,263 @@ class PanelBokehBackend:
         return result
 
     def _build_controls(self, pn, viewer):
-        axis = pn.widgets.RadioButtonGroup(
-            name="Axis", value=viewer.plane.axis or "z", options=["x", "y", "z"])
-        value = pn.widgets.FloatInput(name="Slice value", value=viewer.plane.value)
-        color_by = pn.widgets.Select(
-            name="Color by",
-            value=viewer.state.color_by,
-            options=["cell", "material", "density", "universe", "fill", "importance"],
-        )
-        line_by = pn.widgets.Select(
-            name="Line by",
-            value=viewer.state.line_by or "auto",
-            options=["auto", "cell", "material", "universe", "fill"],
-        )
-        universe_depth = pn.widgets.IntInput(
-            name="Universe depth", value=viewer.state.universe_depth)
-        error_mode = pn.widgets.Select(
-            name="Error mode", value=viewer.state.error_mode,
-            options=["none", "fast", "full"],
-        )
-        max_pixels = pn.widgets.IntInput(
-            name="Max pixels", value=viewer.state.max_pixels, step=100_000)
-        label_by = pn.widgets.Select(
-            name="Labels",
-            value=viewer.state.label_by,
-            options=["none", "cell", "material"],
-        )
-        label_min_pixels = pn.widgets.IntInput(
-            name="Label min px", value=viewer.state.label_min_pixels, step=50)
+        controls = self._make_control_widgets(pn, viewer)
+        self._controls = controls
+        self._bounds_widgets = (
+            controls.xmin, controls.xmax, controls.ymin, controls.ymax,
+            controls.extend_u, controls.extend_v)
+        self._wire_control_events(controls, viewer)
+        self.plane_controls = self._build_plane_layout(pn, controls)
+        return self._build_control_layout(pn, controls)
+
+    def _make_control_widgets(self, pn, viewer) -> SimpleNamespace:
+        widgets = pn.widgets
         u_min, u_max, v_min, v_max = viewer.state.normalized_bounds()
-        xmin = pn.widgets.FloatInput(name="U min", value=u_min)
-        xmax = pn.widgets.FloatInput(name="U max", value=u_max)
-        ymin = pn.widgets.FloatInput(name="V min", value=v_min)
-        ymax = pn.widgets.FloatInput(name="V max", value=v_max)
-        refresh = pn.widgets.Button(name="Refresh", button_type="primary")
-        zoom_in = pn.widgets.Button(name="Zoom in")
-        zoom_out = pn.widgets.Button(name="Zoom out")
-        reset_aspect = pn.widgets.Button(name="Reset aspect")
-        pan_left = pn.widgets.Button(name="<")
-        pan_right = pn.widgets.Button(name=">")
-        pan_up = pn.widgets.Button(name="^")
-        pan_down = pn.widgets.Button(name="v")
-        inspect_u = pn.widgets.FloatInput(name="U", value=0.0)
-        inspect_v = pn.widgets.FloatInput(name="V", value=0.0)
-        inspect = pn.widgets.Button(name="Inspect")
-        collect_points = pn.widgets.Toggle(name="Collect points", value=viewer.collect_mode)
-        group_name = pn.widgets.TextInput(name="Group name", value="group1")
-        save_group = pn.widgets.Button(name="Save group")
-        clear_selection = pn.widgets.Button(name="Clear")
-        self._bounds_widgets = (xmin, xmax, ymin, ymax)
+        return SimpleNamespace(
+            plane_mode=widgets.RadioButtonGroup(
+                name="Plane",
+                value="custom" if viewer.plane.axis is None else "axis",
+                options=[("Axis", "axis"), ("Custom", "custom")],
+                width=180,
+            ),
+            axis=widgets.RadioButtonGroup(
+                name="Axis", value=viewer.plane.axis or "z", options=["x", "y", "z"], width=160),
+            value=widgets.FloatInput(name="Slice value", value=viewer.plane.value, width=140),
+            origin_x=widgets.FloatInput(
+                name="Origin X", value=_plane_origin_component(viewer.plane, 0), width=110),
+            origin_y=widgets.FloatInput(
+                name="Origin Y", value=_plane_origin_component(viewer.plane, 1), width=110),
+            origin_z=widgets.FloatInput(
+                name="Origin Z", value=_plane_origin_component(viewer.plane, 2), width=110),
+            normal_x=widgets.FloatInput(
+                name="Normal X", value=_vec_component(viewer.plane.normal, 0, 0.0), width=110),
+            normal_y=widgets.FloatInput(
+                name="Normal Y", value=_vec_component(viewer.plane.normal, 1, 0.0), width=110),
+            normal_z=widgets.FloatInput(
+                name="Normal Z", value=_vec_component(viewer.plane.normal, 2, 1.0), width=110),
+            up_x=widgets.FloatInput(
+                name="Up X", value=_vec_component(viewer.plane.up, 0, 0.0), width=110),
+            up_y=widgets.FloatInput(
+                name="Up Y", value=_vec_component(viewer.plane.up, 1, 1.0), width=110),
+            up_z=widgets.FloatInput(
+                name="Up Z", value=_vec_component(viewer.plane.up, 2, 0.0), width=110),
+            color_by=widgets.Select(
+                name="Color by",
+                value=viewer.state.color_by,
+                options=["cell", "material", "density", "universe", "fill", "importance"],
+            ),
+            line_by=widgets.Select(
+                name="Line by",
+                value=viewer.state.line_by or "auto",
+                options=["auto", "cell", "material", "universe", "fill"],
+            ),
+            universe_depth=widgets.IntInput(
+                name="Universe depth", value=viewer.state.universe_depth),
+            error_mode=widgets.Select(
+                name="Error mode",
+                value=viewer.state.error_mode,
+                options=["none", "fast", "full"],
+            ),
+            max_pixels=widgets.IntInput(
+                name="Max pixels", value=viewer.state.max_pixels, step=100_000),
+            label_by=widgets.Select(
+                name="Labels",
+                value=viewer.state.label_by,
+                options=["none", "cell", "material"],
+            ),
+            label_min_pixels=widgets.IntInput(
+                name="Label min px", value=viewer.state.label_min_pixels, step=50),
+            xmin=widgets.FloatInput(name="U min", value=u_min),
+            xmax=widgets.FloatInput(name="U max", value=u_max),
+            ymin=widgets.FloatInput(name="V min", value=v_min),
+            ymax=widgets.FloatInput(name="V max", value=v_max),
+            extend_u=widgets.FloatInput(name="Extend U", value=u_max - u_min),
+            extend_v=widgets.FloatInput(name="Extend V", value=v_max - v_min),
+            refresh=widgets.Button(name="Refresh", button_type="primary"),
+            zoom_in=widgets.Button(name="Zoom in"),
+            zoom_out=widgets.Button(name="Zoom out"),
+            reset_aspect=widgets.Button(name="Reset aspect"),
+            pan_left=widgets.Button(name="<"),
+            pan_right=widgets.Button(name=">"),
+            pan_up=widgets.Button(name="^"),
+            pan_down=widgets.Button(name="v"),
+            inspect_u=widgets.FloatInput(name="U", value=0.0, width=120),
+            inspect_v=widgets.FloatInput(name="V", value=0.0, width=120),
+            inspect=widgets.Button(name="Inspect"),
+            collect_points=widgets.Toggle(
+                name="Collect points", value=viewer.collect_mode),
+            group_name=widgets.TextInput(name="Group name", value="group1"),
+            save_group=widgets.Button(name="Save group"),
+            clear_selection=widgets.Button(name="Clear"),
+        )
 
-        def _sync_state(update_bounds=True):
-            viewer.state.color_by = color_by.value
-            viewer.state.line_by = None if line_by.value == "auto" else line_by.value
-            viewer.state.universe_depth = int(universe_depth.value)
-            viewer.state.error_mode = error_mode.value
-            viewer.state.max_pixels = int(max_pixels.value)
-            viewer.state.label_by = label_by.value
-            viewer.state.label_min_pixels = int(label_min_pixels.value)
-            viewer.state.axis = axis.value
-            viewer.state.value = float(value.value)
-            if update_bounds:
-                viewer.state.bounds = (xmin.value, xmax.value, ymin.value, ymax.value)
-            viewer._plane = SlicePlane.from_axis(axis.value, float(value.value))
+    def _sync_state_from_controls(
+        self, controls: SimpleNamespace, viewer, update_bounds=True, use_extents=False
+    ) -> None:
+        viewer.state.color_by = controls.color_by.value
+        viewer.state.line_by = (
+            None if controls.line_by.value == "auto" else controls.line_by.value)
+        viewer.state.universe_depth = int(controls.universe_depth.value)
+        viewer.state.error_mode = controls.error_mode.value
+        viewer.state.max_pixels = int(controls.max_pixels.value)
+        viewer.state.label_by = controls.label_by.value
+        viewer.state.label_min_pixels = int(controls.label_min_pixels.value)
+        viewer.state.axis = controls.axis.value
+        viewer.state.value = float(controls.value.value)
+        if update_bounds:
+            viewer.state.bounds = _bounds_from_controls(controls, use_extents=use_extents)
+        viewer._plane = _plane_from_controls(controls)
 
-        def _sync_bounds_from_state():
-            u0, u1, v0, v1 = viewer.state.normalized_bounds()
-            self._set_bounds_widgets(u0, u1, v0, v1)
-
-        def _apply(_event=None, *, update_bounds=True):
-            if self._viewer is None:
-                return
-            if self._syncing_controls:
-                return
-            self.set_busy(True)
-            _sync_state(update_bounds=update_bounds)
-            result = self._render_current_view()
-            _sync_bounds_from_state()
-            return result
-
-        def _zoom(factor):
-            _sync_state()
-            _apply_zoom(viewer, factor)
-            self._render_current_view()
-            _sync_bounds_from_state()
-
-        def _pan(fu, fv):
-            _sync_state()
-            u0, u1, v0, v1 = viewer.state.normalized_bounds()
-            viewer.state.bounds = (
-                u0 + (u1 - u0) * fu,
-                u1 + (u1 - u0) * fu,
-                v0 + (v1 - v0) * fv,
-                v1 + (v1 - v0) * fv,
-            )
-            self._render_current_view()
-            _sync_bounds_from_state()
-
-        def _reset_aspect(_event=None):
-            _sync_state()
-            viewer.state.pixel_size = _plot_dimensions(
-                viewer.state.normalized_bounds(), viewer.state.pixel_size)
-            self._render_current_view()
-            _sync_bounds_from_state()
-
-        def _inspect(_event=None):
-            self._pick_point(inspect_u.value, inspect_v.value, collect=viewer.collect_mode)
+    def _wire_control_events(self, controls: SimpleNamespace, viewer) -> None:
+        def _apply(event):
+            self._apply_controls(controls, viewer, event)
 
         def _set_collect_mode(event):
             viewer.collect(event.new)
 
-        def _save_group(_event=None):
-            name = _widget_text_value(group_name, default="group1")
-            saved = viewer.save_selection(name)
-            if self.inspection is not None:
-                self.inspection.object = (
-                    f"Saved `{len(saved)}` point(s) to `{name}`."
-                )
-
-        def _clear_selection(_event=None):
-            viewer.clear_selection()
-            if self.inspection is not None:
-                self.inspection.object = "No point selected."
-
-        for widget in (
-            axis, value, color_by, line_by, universe_depth, error_mode,
-            max_pixels, label_by, label_min_pixels,
+        for name in (
+            "plane_mode", "axis", "value", "origin_x", "origin_y", "origin_z",
+            "normal_x", "normal_y", "normal_z", "up_x", "up_y", "up_z",
+            "color_by", "line_by", "universe_depth", "error_mode",
+            "max_pixels", "label_by", "label_min_pixels",
+            "extend_u", "extend_v",
         ):
-            widget.param.watch(_apply, "value")
-        collect_points.param.watch(_set_collect_mode, "value")
-        refresh.on_click(_apply)
-        zoom_in.on_click(lambda _event: _zoom(0.5))
-        zoom_out.on_click(lambda _event: _zoom(2.0))
-        reset_aspect.on_click(_reset_aspect)
-        pan_left.on_click(lambda _event: _pan(-0.25, 0.0))
-        pan_right.on_click(lambda _event: _pan(0.25, 0.0))
-        pan_up.on_click(lambda _event: _pan(0.0, 0.25))
-        pan_down.on_click(lambda _event: _pan(0.0, -0.25))
-        inspect.on_click(_inspect)
-        save_group.on_click(_save_group)
-        clear_selection.on_click(_clear_selection)
+            getattr(controls, name).param.watch(_apply, "value")
+        controls.collect_points.param.watch(_set_collect_mode, "value")
+        for button, callback in (
+            (controls.refresh, _apply),
+            (controls.zoom_in, lambda _event: self._zoom_from_controls(controls, viewer, 0.5)),
+            (controls.zoom_out, lambda _event: self._zoom_from_controls(controls, viewer, 2.0)),
+            (controls.reset_aspect, lambda _event: self._reset_aspect_from_controls(controls, viewer)),
+            (controls.pan_left, lambda _event: self._pan_from_controls(controls, viewer, -0.25, 0.0)),
+            (controls.pan_right, lambda _event: self._pan_from_controls(controls, viewer, 0.25, 0.0)),
+            (controls.pan_up, lambda _event: self._pan_from_controls(controls, viewer, 0.0, 0.25)),
+            (controls.pan_down, lambda _event: self._pan_from_controls(controls, viewer, 0.0, -0.25)),
+            (controls.inspect, lambda _event: self._inspect_from_controls(controls, viewer)),
+            (controls.save_group, lambda _event: self._save_group_from_controls(controls, viewer)),
+            (controls.clear_selection, lambda _event: self._clear_selection_from_controls(viewer)),
+        ):
+            button.on_click(callback)
 
-        plane_section = _control_section(pn, "Plane", axis, value)
-        display_section = _control_section(
-            pn, "Display",
-            color_by, line_by, universe_depth, error_mode, max_pixels)
-        viewport_section = _control_section(
-            pn, "Viewport",
-            xmin,
-            xmax,
-            ymin,
-            ymax,
-            pn.Row(zoom_in, zoom_out, reset_aspect),
-            pn.Row(pan_left, pan_right, pan_up, pan_down))
-        labels_section = _control_section(
-            pn, "Labels", label_by, label_min_pixels)
-        inspect_section = _control_section(
-            pn, "Inspect",
-            pn.Row(inspect_u, inspect_v), inspect,
-            collect_points, group_name, pn.Row(save_group, clear_selection))
+    def _build_control_layout(self, pn, controls: SimpleNamespace):
         return pn.Column(
-            plane_section, display_section, viewport_section,
-            labels_section, inspect_section, refresh)
+            _control_section(
+                pn, "Display", controls.color_by, controls.line_by,
+                controls.universe_depth, controls.error_mode, controls.max_pixels),
+            _control_section(
+                pn, "Viewport", controls.xmin, controls.xmax, controls.ymin,
+                controls.ymax, controls.extend_u, controls.extend_v,
+                pn.Row(controls.zoom_in, controls.zoom_out, controls.reset_aspect),
+                pn.Row(controls.pan_left, controls.pan_right, controls.pan_up, controls.pan_down)),
+            _control_section(pn, "Labels", controls.label_by, controls.label_min_pixels),
+            _control_section(
+                pn, "Inspect", controls.inspect_u, controls.inspect_v,
+                controls.inspect, controls.collect_points, controls.group_name,
+                pn.Row(controls.save_group, controls.clear_selection)),
+            controls.refresh,
+        )
+
+    def _build_plane_layout(self, pn, controls: SimpleNamespace):
+        axis_controls = pn.Row(
+            controls.plane_mode,
+            controls.axis,
+            controls.value,
+            sizing_mode="stretch_width",
+        )
+        custom_controls = pn.Row(
+            _vector_control_group(
+                pn, "Origin", controls.origin_x, controls.origin_y, controls.origin_z),
+            _vector_control_group(
+                pn, "Normal", controls.normal_x, controls.normal_y, controls.normal_z),
+            _vector_control_group(
+                pn, "Up", controls.up_x, controls.up_y, controls.up_z),
+            sizing_mode="stretch_width",
+        )
+        return _control_section(pn, "Plane", axis_controls, custom_controls)
+
+    def _apply_controls(
+        self, controls: SimpleNamespace, viewer, _event=None, *, update_bounds=True
+    ):
+        if self._viewer is None or self._syncing_controls:
+            return None
+        self.set_busy(True)
+        event_obj = getattr(_event, "obj", None)
+        use_extents = event_obj is controls.extend_u or event_obj is controls.extend_v
+        self._sync_state_from_controls(
+            controls, viewer, update_bounds=update_bounds, use_extents=use_extents)
+        result = self._render_current_view()
+        self._sync_bounds_from_state(viewer)
+        return result
+
+    def _zoom_from_controls(
+        self, controls: SimpleNamespace, viewer, factor: float
+    ) -> None:
+        self._sync_state_from_controls(controls, viewer)
+        _apply_zoom(viewer, factor)
+        self._render_current_view()
+        self._sync_bounds_from_state(viewer)
+
+    def _pan_from_controls(
+        self, controls: SimpleNamespace, viewer, fu: float, fv: float
+    ) -> None:
+        self._sync_state_from_controls(controls, viewer)
+        u0, u1, v0, v1 = viewer.state.normalized_bounds()
+        viewer.state.bounds = (
+            u0 + (u1 - u0) * fu,
+            u1 + (u1 - u0) * fu,
+            v0 + (v1 - v0) * fv,
+            v1 + (v1 - v0) * fv,
+        )
+        self._render_current_view()
+        self._sync_bounds_from_state(viewer)
+
+    def _reset_aspect_from_controls(self, controls: SimpleNamespace, viewer) -> None:
+        self._sync_state_from_controls(controls, viewer)
+        self._set_dimensions(viewer.state.normalized_bounds())
+        self._render_current_view()
+        self._sync_bounds_from_state(viewer)
+
+    def _inspect_from_controls(self, controls: SimpleNamespace, viewer) -> None:
+        self._pick_point(
+            controls.inspect_u.value,
+            controls.inspect_v.value,
+            collect=viewer.collect_mode,
+        )
+
+    def _save_group_from_controls(self, controls: SimpleNamespace, viewer) -> None:
+        name = _widget_text_value(controls.group_name, default="group1")
+        saved = viewer.save_selection(name)
+        if self.inspection is not None:
+            self.inspection.object = f"Saved `{len(saved)}` point(s) to `{name}`."
+
+    def _clear_selection_from_controls(self, viewer) -> None:
+        viewer.clear_selection()
+        if self.inspection is not None:
+            self.inspection.object = "No point selected."
+
+    def _sync_bounds_from_state(self, viewer) -> None:
+        u0, u1, v0, v1 = viewer.state.normalized_bounds()
+        self._set_bounds_widgets(u0, u1, v0, v1)
 
     def _ranges_updated(self, event):
         if self._updating_ranges or self._viewer is None or self.figure is None:
             return
         bounds = (float(event.x0), float(event.x1), float(event.y0), float(event.y1))
-        width, height = _plot_pixel_size(self.figure, self._viewer.state.pixel_size)
         self.set_busy(True)
         self._viewer.state.bounds = bounds
-        self._viewer.state.pixel_size = (width, height)
         self._render_current_view()
         self._set_bounds_widgets(*bounds)
 
     def _set_bounds_widgets(self, u0, u1, v0, v1) -> None:
         if self._bounds_widgets is None:
             return
-        xmin, xmax, ymin, ymax = self._bounds_widgets
+        xmin, xmax, ymin, ymax, *extent_widgets = self._bounds_widgets
         self._syncing_controls = True
         try:
             xmin.value, xmax.value, ymin.value, ymax.value = u0, u1, v0, v1
+            if len(extent_widgets) >= 2:
+                extent_widgets[0].value = float(u1) - float(u0)
+                extent_widgets[1].value = float(v1) - float(v0)
         finally:
             self._syncing_controls = False
 
@@ -491,18 +602,29 @@ def _status(result) -> str:
 def _legend_text(legend) -> str:
     if not legend:
         return "### Legend\n\nNo legend."
-    lines = ["### Legend"]
+    items = []
     for entry in legend[:30]:
         r, g, b, a = entry.color
-        lines.append(
+        items.append(
+            "<span style='display:inline-flex;align-items:center;"
+            "gap:0.35em;margin:0 1em 0.35em 0;white-space:nowrap'>"
             f"<span style='display:inline-block;width:0.9em;height:0.9em;"
             f"background:rgba({r},{g},{b},{a / 255:.3g});"
-            f"border:1px solid #999;margin-right:0.4em'></span>"
-            f"`{entry.label}`"
+            f"border:1px solid #999'></span>"
+            f"<code>{escape(str(entry.label))}</code>"
+            "</span>"
         )
+    more = ""
     if len(legend) > 30:
-        lines.append(f"... {len(legend) - 30} more")
-    return "\n\n".join(lines)
+        more = (
+            "<span style='margin:0 1em 0.35em 0;white-space:nowrap'>"
+            f"... {len(legend) - 30} more</span>"
+        )
+    return (
+        "### Legend\n\n"
+        "<div style='display:flex;flex-wrap:wrap;align-items:center'>"
+        f"{''.join(items)}{more}</div>"
+    )
 
 
 def _control_section(pn, title, *items):
@@ -510,6 +632,14 @@ def _control_section(pn, title, *items):
         pn.pane.Markdown(f"### {title}", margin=(8, 0, 2, 0)),
         *items,
         margin=(0, 0, 8, 0),
+    )
+
+
+def _vector_control_group(pn, title, x, y, z):
+    return pn.Column(
+        pn.pane.Markdown(f"#### {title}", margin=(0, 0, 2, 0)),
+        pn.Row(x, y, z, sizing_mode="stretch_width"),
+        sizing_mode="stretch_width",
     )
 
 
@@ -559,10 +689,57 @@ def _axis_labels(viewer):
     return "U", "V"
 
 
-def _plot_pixel_size(figure, fallback):
-    width = getattr(figure, "width", None) or fallback[0]
-    height = getattr(figure, "height", None) or fallback[1]
-    return max(1, int(width)), max(1, int(height))
+def _vec_component(vec, index: int, default: float) -> float:
+    if vec is None:
+        return float(default)
+    return float(vec[index])
+
+
+def _plane_origin_component(plane: SlicePlane, index: int) -> float:
+    if plane.origin is not None:
+        return _vec_component(plane.origin, index, 0.0)
+    if plane.axis == ("x", "y", "z")[index]:
+        return float(plane.value)
+    return 0.0
+
+
+def _plane_from_controls(controls: SimpleNamespace) -> SlicePlane:
+    if controls.plane_mode.value == "custom":
+        return SlicePlane.from_arbitrary(
+            origin=(
+                float(controls.origin_x.value),
+                float(controls.origin_y.value),
+                float(controls.origin_z.value),
+            ),
+            normal=(
+                float(controls.normal_x.value),
+                float(controls.normal_y.value),
+                float(controls.normal_z.value),
+            ),
+            up=(
+                float(controls.up_x.value),
+                float(controls.up_y.value),
+                float(controls.up_z.value),
+            ),
+        )
+    return SlicePlane.from_axis(controls.axis.value, float(controls.value.value))
+
+
+def _bounds_from_controls(
+    controls: SimpleNamespace, *, use_extents: bool = False
+) -> Tuple[float, float, float, float]:
+    u0 = float(controls.xmin.value)
+    u1 = float(controls.xmax.value)
+    v0 = float(controls.ymin.value)
+    v1 = float(controls.ymax.value)
+    if not use_extents:
+        return u0, u1, v0, v1
+
+    du = max(1e-15, abs(float(controls.extend_u.value)))
+    dv = max(1e-15, abs(float(controls.extend_v.value)))
+    cu = 0.5 * (u0 + u1)
+    cv = 0.5 * (v0 + v1)
+    return cu - 0.5 * du, cu + 0.5 * du, cv - 0.5 * dv, cv + 0.5 * dv
 
 
 def _plot_dimensions(extent, fallback):
@@ -644,9 +821,7 @@ install()
 
 
 def _widget_text_value(widget, default: str = "") -> str:
-    value = getattr(widget, "value_input", None)
-    if value is None:
-        value = getattr(widget, "value", "")
+    value = getattr(widget, "value", "")
     value = str(value).strip()
     return value or default
 

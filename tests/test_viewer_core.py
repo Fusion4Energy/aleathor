@@ -13,6 +13,59 @@ def test_slice_plane_axis_mapping():
     assert SlicePlane.from_axis("x", 3.0).to_world(1.0, 2.0) == (3.0, 1.0, 2.0)
 
 
+def test_panel_custom_plane_helpers():
+    from types import SimpleNamespace
+
+    from aleathor.viewer import SlicePlane
+    from aleathor.viewer.backends.panel_bokeh import (
+        _bounds_from_controls,
+        _plane_from_controls,
+        _plane_origin_component,
+    )
+
+    assert _plane_origin_component(SlicePlane.from_axis("z", 2.5), 2) == 2.5
+
+    def widget(value):
+        return SimpleNamespace(value=value)
+
+    controls = SimpleNamespace(
+        plane_mode=widget("custom"),
+        origin_x=widget(1.0),
+        origin_y=widget(2.0),
+        origin_z=widget(3.0),
+        normal_x=widget(1.0),
+        normal_y=widget(0.0),
+        normal_z=widget(0.0),
+        up_x=widget(0.0),
+        up_y=widget(0.0),
+        up_z=widget(1.0),
+        axis=widget("z"),
+        value=widget(9.0),
+    )
+
+    plane = _plane_from_controls(controls)
+
+    assert plane.axis is None
+    assert plane.origin == (1.0, 2.0, 3.0)
+    assert plane.normal == (1.0, 0.0, 0.0)
+    assert plane.up == (0.0, 0.0, 1.0)
+
+    controls.plane_mode.value = "axis"
+    plane = _plane_from_controls(controls)
+    assert plane.axis == "z"
+    assert plane.value == 9.0
+
+    controls.xmin = widget(0.0)
+    controls.xmax = widget(10.0)
+    controls.ymin = widget(-2.0)
+    controls.ymax = widget(2.0)
+    controls.extend_u = widget(20.0)
+    controls.extend_v = widget(10.0)
+
+    assert _bounds_from_controls(controls) == (0.0, 10.0, -2.0, 2.0)
+    assert _bounds_from_controls(controls, use_extents=True) == (-5.0, 15.0, -5.0, 5.0)
+
+
 def test_render_service_returns_rgba_image(simple_model, bounds_xy):
     from aleathor.viewer import RenderRequest, SlicePlane, SliceRenderService
 
@@ -99,6 +152,43 @@ def test_render_line_by_overrides_color_by():
         pixel_size=(2, 2),
         color_by="material",
         line_by="cell",
+    ))
+
+    assert len(result.contour_segments) == 2
+
+
+def test_render_auto_line_by_is_independent_of_color_by():
+    from aleathor.viewer import RenderRequest, SlicePlane, SliceRenderService
+
+    class Slice:
+        def grid(self, **kwargs):
+            return {
+                "nx": 2,
+                "ny": 2,
+                "x_min": 0.0,
+                "x_max": 2.0,
+                "y_min": 0.0,
+                "y_max": 2.0,
+                "cell_ids": [1, 2, 1, 2],
+                "material_ids": [1, 1, 1, 1],
+            }
+
+    class Mapper:
+        def map_grid(self, model, grid, color_by="material"):
+            import numpy as np
+
+            return np.zeros((2, 2, 4), dtype=np.uint8), []
+
+    class Model:
+        slice = Slice()
+
+    service = SliceRenderService(Model(), color_mapper=Mapper())
+    result = service.render(RenderRequest(
+        plane=SlicePlane.from_axis("z", 0.0),
+        bounds=(0.0, 2.0, 0.0, 2.0),
+        pixel_size=(2, 2),
+        color_by="material",
+        line_by=None,
     ))
 
     assert len(result.contour_segments) == 2
@@ -367,6 +457,21 @@ def test_panel_label_source_data():
     }
 
 
+def test_panel_legend_text_uses_horizontal_wrapping_layout():
+    from aleathor.viewer.colors import LegendEntry
+    from aleathor.viewer.backends.panel_bokeh import _legend_text
+
+    text = _legend_text([
+        LegendEntry(1, "Cell <1>", (10, 20, 30, 255)),
+        LegendEntry(2, "Cell 2", (40, 50, 60, 128)),
+    ])
+
+    assert "display:flex" in text
+    assert "flex-wrap:wrap" in text
+    assert "Cell &lt;1&gt;" in text
+    assert "Cell <1>" not in text
+
+
 def test_panel_set_bounds_widgets_suppresses_control_events():
     from aleathor.viewer.backends.panel_bokeh import PanelBokehBackend
 
@@ -411,7 +516,7 @@ def test_panel_legend_text_contains_entries():
     text = _legend_text([LegendEntry(value=1, label="1", color=(10, 20, 30, 255))])
 
     assert "Legend" in text
-    assert "`1`" in text
+    assert "<code>1</code>" in text
     assert "rgba(10,20,30,1)" in text
 
 
@@ -460,6 +565,31 @@ def test_panel_pick_point_collects_when_requested(simple_model):
     assert backend.collected_source.data == {"x": [0.0], "y": [0.0]}
 
 
+def test_panel_tap_collects_when_collect_mode_enabled(simple_model):
+    from types import SimpleNamespace
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.backends.panel_bokeh import PanelBokehBackend
+
+    class Source:
+        data = {}
+
+    class Inspection:
+        object = ""
+
+    backend = PanelBokehBackend()
+    backend._viewer = SliceViewer(simple_model, pixel_size=(4, 4))
+    backend._viewer.collect(True)
+    backend.selection_source = Source()
+    backend.collected_source = Source()
+    backend.inspection = Inspection()
+
+    backend._tap(SimpleNamespace(x=0.0, y=0.0))
+
+    assert len(backend._viewer.selections) == 1
+    assert backend.collected_source.data == {"x": [0.0], "y": [0.0]}
+
+
 def test_panel_right_click_source_update_collects(simple_model):
     from aleathor.viewer import SliceViewer
     from aleathor.viewer.backends.panel_bokeh import PanelBokehBackend
@@ -482,12 +612,12 @@ def test_panel_right_click_source_update_collects(simple_model):
     assert len(backend._viewer.selections) == 1
 
 
-def test_panel_widget_text_value_prefers_live_input():
+def test_panel_widget_text_value_prefers_committed_value():
     from aleathor.viewer.backends.panel_bokeh import _widget_text_value
 
     class Widget:
-        value = "old"
-        value_input = "new"
+        value = "new"
+        value_input = "old"
 
     assert _widget_text_value(Widget()) == "new"
 
@@ -507,6 +637,26 @@ def test_panel_backend_can_render_itself_when_unregistered(simple_model):
 
     assert result is not None
     assert "image" in backend.source.data
+
+
+def test_panel_ranges_update_preserves_requested_sample_size(simple_model):
+    from types import SimpleNamespace
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.backends.panel_bokeh import PanelBokehBackend
+
+    class Backend(PanelBokehBackend):
+        def _render_current_view(self):
+            return SimpleNamespace()
+
+    backend = Backend()
+    backend._viewer = SliceViewer(simple_model, pixel_size=(1000, 1000))
+    backend.figure = SimpleNamespace(width=129, height=143)
+
+    backend._ranges_updated(SimpleNamespace(x0=-1.0, x1=1.0, y0=-2.0, y1=2.0))
+
+    assert backend._viewer.state.bounds == (-1.0, 1.0, -2.0, 2.0)
+    assert backend._viewer.state.pixel_size == (1000, 1000)
 
 
 def test_selection_set_add_and_points():
