@@ -29,7 +29,7 @@ def test_panel_custom_plane_helpers():
         return SimpleNamespace(value=value)
 
     controls = SimpleNamespace(
-        plane_mode=widget("custom"),
+        plane_mode=widget("Custom"),
         origin_x=widget(1.0),
         origin_y=widget(2.0),
         origin_z=widget(3.0),
@@ -64,6 +64,50 @@ def test_panel_custom_plane_helpers():
 
     assert _bounds_from_controls(controls) == (0.0, 10.0, -2.0, 2.0)
     assert _bounds_from_controls(controls, use_extents=True) == (-5.0, 15.0, -5.0, 5.0)
+
+
+def test_panel_custom_plane_accepts_display_label_value():
+    from types import SimpleNamespace
+
+    from aleathor.viewer.backends.panel_bokeh import _plane_from_controls
+
+    def widget(value):
+        return SimpleNamespace(value=value)
+
+    controls = SimpleNamespace(
+        plane_mode=widget("Custom"),
+        origin_x=widget(0.0),
+        origin_y=widget(0.0),
+        origin_z=widget(0.0),
+        normal_x=widget(0.98),
+        normal_y=widget(0.17),
+        normal_z=widget(0.0),
+        up_x=widget(0.0),
+        up_y=widget(0.0),
+        up_z=widget(1.0),
+        axis=widget("z"),
+        value=widget(0.0),
+    )
+
+    plane = _plane_from_controls(controls)
+
+    assert plane.axis is None
+    assert plane.normal == (0.98, 0.17, 0.0)
+
+
+def test_panel_plane_mode_widget_uses_label_value_mapping(simple_model):
+    import panel as pn
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.backends.panel_bokeh import PanelBokehBackend
+
+    backend = PanelBokehBackend()
+    viewer = SliceViewer(simple_model, pixel_size=(4, 4))
+
+    controls = backend._make_control_widgets(pn, viewer)
+
+    assert controls.plane_mode.options == {"Axis": "axis", "Custom": "custom"}
+    assert controls.plane_mode.value == "axis"
 
 
 def test_render_service_returns_rgba_image(simple_model, bounds_xy):
@@ -497,6 +541,40 @@ def test_panel_legend_text_uses_horizontal_wrapping_layout():
     assert "Cell <1>" not in text
 
 
+def test_panel_plane_status_text_reports_active_plane():
+    from aleathor.viewer import SlicePlane
+    from aleathor.viewer.backends.panel_bokeh import _plane_status_text
+
+    assert _plane_status_text(SlicePlane.from_axis("z", 2.5)) == "Plane: `Axis z = 2.5`"
+
+    text = _plane_status_text(SlicePlane.from_arbitrary(
+        origin=(0.0, 0.0, 0.0),
+        normal=(0.984808, 0.173648, 0.0),
+        up=(0.0, 0.0, 1.0),
+    ))
+
+    assert "Plane: `Custom`" in text
+    assert "normal=`(0.984808, 0.173648, 0)`" in text
+    assert "up=`(0, 0, 1)`" in text
+
+
+def test_panel_fullscreen_helpers_target_viewer_root():
+    from aleathor.viewer.backends.panel_bokeh import (
+        _fullscreen_css,
+        _fullscreen_toggle_js,
+    )
+
+    css = _fullscreen_css()
+    js = _fullscreen_toggle_js()
+
+    assert ".aleathor-panel-viewer-root:fullscreen" in css
+    assert 'closest(".aleathor-panel-viewer-root")' in js
+    assert "requestFullscreen" in js
+    assert "exitFullscreen" in js
+    assert "fullscreenchange" in js
+    assert 'new Event("resize")' in js
+
+
 def test_panel_set_bounds_widgets_suppresses_control_events():
     from aleathor.viewer.backends.panel_bokeh import PanelBokehBackend
 
@@ -694,6 +772,79 @@ def test_panel_backend_can_render_itself_when_unregistered(simple_model):
 
     assert result is not None
     assert "image" in backend.source.data
+
+
+def test_panel_apply_controls_renders_custom_plane(simple_model):
+    from types import SimpleNamespace
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.backends.panel_bokeh import PanelBokehBackend
+
+    def widget(value):
+        return SimpleNamespace(value=value)
+
+    backend = PanelBokehBackend()
+    viewer = SliceViewer(simple_model, pixel_size=(12, 12))
+    viewer.state.axis = "x"
+    viewer.state.value = 7.0
+    backend._viewer = viewer
+    controls = SimpleNamespace(
+        color_by=widget("material"),
+        line_by=widget("auto"),
+        universe_depth=widget(-1),
+        error_mode=widget("none"),
+        max_pixels=widget(1_000_000),
+        label_by=widget("none"),
+        label_min_pixels=widget(100),
+        axis=widget("z"),
+        value=widget(0.0),
+        xmin=widget(-10.0),
+        xmax=widget(10.0),
+        ymin=widget(-10.0),
+        ymax=widget(10.0),
+        extend_u=widget(20.0),
+        extend_v=widget(20.0),
+        plane_mode=widget("custom"),
+        origin_x=widget(0.0),
+        origin_y=widget(0.0),
+        origin_z=widget(0.0),
+        normal_x=widget(0.984808),
+        normal_y=widget(0.173648),
+        normal_z=widget(0.0),
+        up_x=widget(0.0),
+        up_y=widget(0.0),
+        up_z=widget(1.0),
+    )
+
+    result = backend._apply_controls(controls, viewer)
+
+    assert result is not None
+    assert viewer.plane.axis is None
+    assert viewer.plane.normal == (0.984808, 0.173648, 0.0)
+    assert viewer.state.axis == "x"
+    assert viewer.state.value == 7.0
+    assert result.image_rgba.shape == (12, 12, 4)
+
+
+def test_panel_render_reports_invalid_custom_plane_without_raising():
+    from aleathor.viewer.backends.panel_bokeh import PanelBokehBackend
+
+    class Viewer:
+        def render(self):
+            raise ValueError("up vector cannot be parallel to normal")
+
+    class Status:
+        object = ""
+
+    backend = PanelBokehBackend()
+    backend._viewer = Viewer()
+    backend.status = Status()
+
+    result = backend._render_current_view()
+
+    assert result is None
+    assert "Render failed" in backend.status.object
+    assert "parallel" in backend.status.object
 
 
 def test_panel_ranges_update_preserves_requested_sample_size(simple_model):

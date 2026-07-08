@@ -41,6 +41,7 @@ class PanelBokehBackend:
         self.status = None
         self.legend = None
         self.inspection = None
+        self.fullscreen_button = None
         self.layout = None
         self.controls = None
         self.plane_controls = None
@@ -62,7 +63,7 @@ class PanelBokehBackend:
                 "Install with: pip install 'aleathor[panel]'"
             ) from exc
 
-        pn.extension()
+        pn.extension(raw_css=[_fullscreen_css()])
         self._viewer = viewer
         result = viewer.render()
 
@@ -181,7 +182,7 @@ class PanelBokehBackend:
         self.figure.yaxis.formatter = formatter
 
     def _make_panes(self, pn, result) -> None:
-        self.status = pn.pane.Markdown(_status(result))
+        self.status = pn.pane.Markdown(_status(result, self._viewer))
         self.legend = pn.pane.Markdown(_legend_text(result.legend))
         self.inspection = pn.pane.Markdown("No point selected.")
 
@@ -190,8 +191,15 @@ class PanelBokehBackend:
             pn.Column(self.controls, self.status, self.inspection, width=320),
             pn.pane.Bokeh(self.figure, sizing_mode="scale_width"),
             sizing_mode="scale_width",
+            css_classes=["aleathor-panel-viewer-main"],
         )
-        return pn.Column(self.plane_controls, main, self.legend, sizing_mode="scale_width")
+        return pn.Column(
+            self.plane_controls,
+            main,
+            self.legend,
+            sizing_mode="scale_width",
+            css_classes=["aleathor-panel-viewer-root"],
+        )
 
     def _wire_figure_events(self, RangesUpdate, Tap, Press, CustomJS) -> None:
         self.figure.on_event(RangesUpdate, self._ranges_updated)
@@ -210,7 +218,7 @@ class PanelBokehBackend:
             self._set_ranges(result.extent)
             self.figure.xaxis.axis_label, self.figure.yaxis.axis_label = _axis_labels(self._viewer)
         if self.status is not None:
-            self.status.object = _status(result)
+            self.status.object = _status(result, self._viewer)
         if self.legend is not None:
             self.legend.object = _legend_text(result.legend)
 
@@ -224,7 +232,12 @@ class PanelBokehBackend:
     def _render_current_view(self):
         if self._viewer is None:
             return None
-        result = self._viewer.render()
+        try:
+            result = self._viewer.render()
+        except (RuntimeError, ValueError) as exc:
+            if self.status is not None:
+                self.status.object = f"Render failed: `{exc}`"
+            return None
         self.update_image(result)
         return result
 
@@ -245,7 +258,7 @@ class PanelBokehBackend:
             plane_mode=widgets.RadioButtonGroup(
                 name="Plane",
                 value="custom" if viewer.plane.axis is None else "axis",
-                options=[("Axis", "axis"), ("Custom", "custom")],
+                options={"Axis": "axis", "Custom": "custom"},
                 width=180,
             ),
             axis=widgets.RadioButtonGroup(
@@ -302,6 +315,7 @@ class PanelBokehBackend:
             extend_u=widgets.FloatInput(name="Extend U", value=u_max - u_min),
             extend_v=widgets.FloatInput(name="Extend V", value=v_max - v_min),
             refresh=widgets.Button(name="Refresh", button_type="primary"),
+            fullscreen=widgets.Button(name="Fullscreen", button_type="default"),
             zoom_in=widgets.Button(name="Zoom in"),
             zoom_out=widgets.Button(name="Zoom out"),
             reset_aspect=widgets.Button(name="Reset aspect"),
@@ -330,8 +344,9 @@ class PanelBokehBackend:
         viewer.state.max_pixels = int(controls.max_pixels.value)
         viewer.state.label_by = controls.label_by.value
         viewer.state.label_min_pixels = int(controls.label_min_pixels.value)
-        viewer.state.axis = controls.axis.value
-        viewer.state.value = float(controls.value.value)
+        if _plane_mode_value(controls) != "custom":
+            viewer.state.axis = controls.axis.value
+            viewer.state.value = float(controls.value.value)
         if update_bounds:
             viewer.state.bounds = _bounds_from_controls(controls, use_extents=use_extents)
         viewer._plane = _plane_from_controls(controls)
@@ -342,6 +357,9 @@ class PanelBokehBackend:
 
         def _set_collect_mode(event):
             viewer.collect(event.new)
+
+        self.fullscreen_button = controls.fullscreen
+        controls.fullscreen.js_on_click(code=_fullscreen_toggle_js())
 
         for name in (
             "plane_mode", "axis", "value", "origin_x", "origin_y", "origin_z",
@@ -382,7 +400,7 @@ class PanelBokehBackend:
                 pn, "Inspect", controls.inspect_u, controls.inspect_v,
                 controls.inspect, controls.collect_points, controls.group_name,
                 pn.Row(controls.save_group, controls.clear_selection)),
-            controls.refresh,
+            pn.Row(controls.refresh, controls.fullscreen),
         )
 
     def _build_plane_layout(self, pn, controls: SimpleNamespace):
@@ -612,9 +630,95 @@ class PanelBokehBackend:
         return f"\n- Collected: `{count}` point(s)"
 
 
-def _status(result) -> str:
+def _fullscreen_css() -> str:
+    return """
+.aleathor-panel-viewer-root:fullscreen {
+    box-sizing: border-box;
+    width: 100vw;
+    height: 100vh;
+    overflow: auto;
+    padding: 8px;
+    background: white;
+}
+
+.aleathor-panel-viewer-root:fullscreen .aleathor-panel-viewer-main {
+    min-height: calc(100vh - 150px);
+}
+"""
+
+
+def _fullscreen_toggle_js() -> str:
+    return """
+function find_view(model) {
+    const index = (window.Bokeh && window.Bokeh.index) || {}
+    for (const id in index) {
+        const view = index[id]
+        if (view.model === model || (view.model && view.model.id === model.id)) {
+            return view
+        }
+    }
+    return null
+}
+
+function request_resize() {
+    setTimeout(() => window.dispatchEvent(new Event("resize")), 50)
+    setTimeout(() => window.dispatchEvent(new Event("resize")), 250)
+}
+
+const view = find_view(cb_obj)
+let root = null
+if (view != null && view.el != null && view.el.closest != null) {
+    root = view.el.closest(".aleathor-panel-viewer-root")
+}
+if (root == null) {
+    root = document.querySelector(".aleathor-panel-viewer-root")
+}
+if (root == null || document.fullscreenEnabled === false) {
+    return
+}
+
+if (root.dataset.aleathorFullscreenBound !== "1") {
+    root.dataset.aleathorFullscreenBound = "1"
+    document.addEventListener("fullscreenchange", () => {
+        const active = document.fullscreenElement === root
+        if ("label" in cb_obj) {
+            cb_obj.label = active ? "Exit fullscreen" : "Fullscreen"
+        }
+        request_resize()
+    })
+}
+
+if (document.fullscreenElement === root) {
+    document.exitFullscreen()
+} else {
+    root.requestFullscreen().then(request_resize).catch(() => {})
+}
+"""
+
+
+def _status(result, viewer=None) -> str:
     w, h = result.stats.resolution
-    return f"{w} x {h} samples, {result.stats.elapsed_s:.3f} s"
+    plane_text = ""
+    if viewer is not None:
+        plane_text = f"\n\n{_plane_status_text(viewer.plane)}"
+    return f"{w} x {h} samples, {result.stats.elapsed_s:.3f} s{plane_text}"
+
+
+def _plane_status_text(plane: SlicePlane) -> str:
+    if plane.axis is not None:
+        return f"Plane: `Axis {plane.axis} = {plane.value:g}`"
+    return (
+        "Plane: `Custom` "
+        f"origin=`{_format_vec3(plane.origin)}` "
+        f"normal=`{_format_vec3(plane.normal)}` "
+        f"up=`{_format_vec3(plane.up)}`"
+    )
+
+
+def _format_vec3(vec) -> str:
+    if vec is None:
+        return "None"
+    return f"({float(vec[0]):.6g}, {float(vec[1]):.6g}, {float(vec[2]):.6g})"
 
 
 def _legend_text(legend) -> str:
@@ -721,8 +825,18 @@ def _plane_origin_component(plane: SlicePlane, index: int) -> float:
     return 0.0
 
 
+def _plane_mode_value(controls: SimpleNamespace) -> str:
+    value = getattr(controls.plane_mode, "value", "axis")
+    if isinstance(value, tuple) and len(value) >= 2:
+        value = value[1]
+    value = str(value).strip().lower()
+    if value in ("custom", "axis"):
+        return value
+    return "axis"
+
+
 def _plane_from_controls(controls: SimpleNamespace) -> SlicePlane:
-    if controls.plane_mode.value == "custom":
+    if _plane_mode_value(controls) == "custom":
         return SlicePlane.from_arbitrary(
             origin=(
                 float(controls.origin_x.value),
