@@ -29,7 +29,6 @@ def test_panel_custom_plane_helpers():
         return SimpleNamespace(value=value)
 
     controls = SimpleNamespace(
-        plane_mode=widget("Custom"),
         origin_x=widget(1.0),
         origin_y=widget(2.0),
         origin_z=widget(3.0),
@@ -39,8 +38,6 @@ def test_panel_custom_plane_helpers():
         up_x=widget(0.0),
         up_y=widget(0.0),
         up_z=widget(1.0),
-        axis=widget("z"),
-        value=widget(9.0),
     )
 
     plane = _plane_from_controls(controls)
@@ -49,11 +46,6 @@ def test_panel_custom_plane_helpers():
     assert plane.origin == (1.0, 2.0, 3.0)
     assert plane.normal == (1.0, 0.0, 0.0)
     assert plane.up == (0.0, 0.0, 1.0)
-
-    controls.plane_mode.value = "axis"
-    plane = _plane_from_controls(controls)
-    assert plane.axis == "z"
-    assert plane.value == 9.0
 
     controls.xmin = widget(0.0)
     controls.xmax = widget(10.0)
@@ -66,36 +58,15 @@ def test_panel_custom_plane_helpers():
     assert _bounds_from_controls(controls, use_extents=True) == (-5.0, 15.0, -5.0, 5.0)
 
 
-def test_panel_custom_plane_accepts_display_label_value():
-    from types import SimpleNamespace
+def test_panel_plane_preset_vectors():
+    from aleathor.viewer.backends.panel_bokeh import _plane_preset_vectors
 
-    from aleathor.viewer.backends.panel_bokeh import _plane_from_controls
-
-    def widget(value):
-        return SimpleNamespace(value=value)
-
-    controls = SimpleNamespace(
-        plane_mode=widget("Custom"),
-        origin_x=widget(0.0),
-        origin_y=widget(0.0),
-        origin_z=widget(0.0),
-        normal_x=widget(0.98),
-        normal_y=widget(0.17),
-        normal_z=widget(0.0),
-        up_x=widget(0.0),
-        up_y=widget(0.0),
-        up_z=widget(1.0),
-        axis=widget("z"),
-        value=widget(0.0),
-    )
-
-    plane = _plane_from_controls(controls)
-
-    assert plane.axis is None
-    assert plane.normal == (0.98, 0.17, 0.0)
+    assert _plane_preset_vectors("x") == ((1.0, 0.0, 0.0), (0.0, 0.0, 1.0))
+    assert _plane_preset_vectors("y") == ((0.0, 1.0, 0.0), (0.0, 0.0, 1.0))
+    assert _plane_preset_vectors("z") == ((0.0, 0.0, 1.0), (0.0, 1.0, 0.0))
 
 
-def test_panel_plane_mode_widget_uses_label_value_mapping(simple_model):
+def test_panel_plane_widgets_use_xyz_presets(simple_model):
     import panel as pn
 
     from aleathor.viewer import SliceViewer
@@ -106,8 +77,9 @@ def test_panel_plane_mode_widget_uses_label_value_mapping(simple_model):
 
     controls = backend._make_control_widgets(pn, viewer)
 
-    assert controls.plane_mode.options == {"Axis": "axis", "Custom": "custom"}
-    assert controls.plane_mode.value == "axis"
+    assert controls.preset_x.name == "X"
+    assert controls.preset_y.name == "Y"
+    assert controls.preset_z.name == "Z"
 
 
 def test_render_service_returns_rgba_image(simple_model, bounds_xy):
@@ -796,15 +768,12 @@ def test_panel_apply_controls_renders_custom_plane(simple_model):
         max_pixels=widget(1_000_000),
         label_by=widget("none"),
         label_min_pixels=widget(100),
-        axis=widget("z"),
-        value=widget(0.0),
         xmin=widget(-10.0),
         xmax=widget(10.0),
         ymin=widget(-10.0),
         ymax=widget(10.0),
         extend_u=widget(20.0),
         extend_v=widget(20.0),
-        plane_mode=widget("custom"),
         origin_x=widget(0.0),
         origin_y=widget(0.0),
         origin_z=widget(0.0),
@@ -824,6 +793,55 @@ def test_panel_apply_controls_renders_custom_plane(simple_model):
     assert viewer.state.axis == "x"
     assert viewer.state.value == 7.0
     assert result.image_rgba.shape == (12, 12, 4)
+
+
+def test_panel_plane_preset_buttons_set_normal_and_up(simple_model):
+    from types import SimpleNamespace
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.backends.panel_bokeh import PanelBokehBackend
+
+    class Backend(PanelBokehBackend):
+        def _render_current_view(self):
+            return SimpleNamespace()
+
+    def widget(value):
+        return SimpleNamespace(value=value)
+
+    backend = Backend()
+    viewer = SliceViewer(simple_model, pixel_size=(4, 4))
+    backend._viewer = viewer
+    controls = SimpleNamespace(
+        color_by=widget("material"),
+        line_by=widget("auto"),
+        universe_depth=widget(-1),
+        error_mode=widget("none"),
+        max_pixels=widget(1_000_000),
+        label_by=widget("none"),
+        label_min_pixels=widget(100),
+        xmin=widget(-10.0),
+        xmax=widget(10.0),
+        ymin=widget(-10.0),
+        ymax=widget(10.0),
+        extend_u=widget(20.0),
+        extend_v=widget(20.0),
+        origin_x=widget(0.0),
+        origin_y=widget(0.0),
+        origin_z=widget(0.0),
+        normal_x=widget(0.0),
+        normal_y=widget(0.0),
+        normal_z=widget(1.0),
+        up_x=widget(0.0),
+        up_y=widget(1.0),
+        up_z=widget(0.0),
+    )
+
+    backend._set_plane_preset_from_controls(controls, viewer, "x")
+
+    assert (controls.normal_x.value, controls.normal_y.value, controls.normal_z.value) == (1.0, 0.0, 0.0)
+    assert (controls.up_x.value, controls.up_y.value, controls.up_z.value) == (0.0, 0.0, 1.0)
+    assert viewer.plane.normal == (1.0, 0.0, 0.0)
+    assert viewer.plane.up == (0.0, 0.0, 1.0)
 
 
 def test_panel_render_reports_invalid_custom_plane_without_raising():

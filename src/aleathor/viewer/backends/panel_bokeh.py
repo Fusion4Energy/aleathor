@@ -194,7 +194,6 @@ class PanelBokehBackend:
             css_classes=["aleathor-panel-viewer-main"],
         )
         return pn.Column(
-            self.plane_controls,
             main,
             self.legend,
             sizing_mode="scale_width",
@@ -248,22 +247,16 @@ class PanelBokehBackend:
             controls.xmin, controls.xmax, controls.ymin, controls.ymax,
             controls.extend_u, controls.extend_v)
         self._wire_control_events(controls, viewer)
-        self.plane_controls = self._build_plane_layout(pn, controls)
+        self.plane_controls = None
         return self._build_control_layout(pn, controls)
 
     def _make_control_widgets(self, pn, viewer) -> SimpleNamespace:
         widgets = pn.widgets
         u_min, u_max, v_min, v_max = viewer.state.normalized_bounds()
         return SimpleNamespace(
-            plane_mode=widgets.RadioButtonGroup(
-                name="Plane",
-                value="custom" if viewer.plane.axis is None else "axis",
-                options={"Axis": "axis", "Custom": "custom"},
-                width=180,
-            ),
-            axis=widgets.RadioButtonGroup(
-                name="Axis", value=viewer.plane.axis or "z", options=["x", "y", "z"], width=160),
-            value=widgets.FloatInput(name="Slice value", value=viewer.plane.value, width=140),
+            preset_x=widgets.Button(name="X"),
+            preset_y=widgets.Button(name="Y"),
+            preset_z=widgets.Button(name="Z"),
             origin_x=widgets.FloatInput(
                 name="Origin X", value=_plane_origin_component(viewer.plane, 0), width=110),
             origin_y=widgets.FloatInput(
@@ -344,9 +337,6 @@ class PanelBokehBackend:
         viewer.state.max_pixels = int(controls.max_pixels.value)
         viewer.state.label_by = controls.label_by.value
         viewer.state.label_min_pixels = int(controls.label_min_pixels.value)
-        if _plane_mode_value(controls) != "custom":
-            viewer.state.axis = controls.axis.value
-            viewer.state.value = float(controls.value.value)
         if update_bounds:
             viewer.state.bounds = _bounds_from_controls(controls, use_extents=use_extents)
         viewer._plane = _plane_from_controls(controls)
@@ -362,7 +352,7 @@ class PanelBokehBackend:
         controls.fullscreen.js_on_click(code=_fullscreen_toggle_js())
 
         for name in (
-            "plane_mode", "axis", "value", "origin_x", "origin_y", "origin_z",
+            "origin_x", "origin_y", "origin_z",
             "normal_x", "normal_y", "normal_z", "up_x", "up_y", "up_z",
             "color_by", "line_by", "universe_depth", "error_mode",
             "max_pixels", "label_by", "label_min_pixels",
@@ -375,6 +365,9 @@ class PanelBokehBackend:
             (controls.zoom_in, lambda _event: self._zoom_from_controls(controls, viewer, 0.5)),
             (controls.zoom_out, lambda _event: self._zoom_from_controls(controls, viewer, 2.0)),
             (controls.reset_aspect, lambda _event: self._reset_aspect_from_controls(controls, viewer)),
+            (controls.preset_x, lambda _event: self._set_plane_preset_from_controls(controls, viewer, "x")),
+            (controls.preset_y, lambda _event: self._set_plane_preset_from_controls(controls, viewer, "y")),
+            (controls.preset_z, lambda _event: self._set_plane_preset_from_controls(controls, viewer, "z")),
             (controls.pan_left, lambda _event: self._pan_from_controls(controls, viewer, -0.25, 0.0)),
             (controls.pan_right, lambda _event: self._pan_from_controls(controls, viewer, 0.25, 0.0)),
             (controls.pan_up, lambda _event: self._pan_from_controls(controls, viewer, 0.0, 0.25)),
@@ -387,6 +380,15 @@ class PanelBokehBackend:
 
     def _build_control_layout(self, pn, controls: SimpleNamespace):
         return pn.Column(
+            _control_section(
+                pn, "Plane",
+                pn.Row(controls.preset_x, controls.preset_y, controls.preset_z),
+                _vector_control_group(
+                    pn, "Origin", controls.origin_x, controls.origin_y, controls.origin_z),
+                _vector_control_group(
+                    pn, "Normal", controls.normal_x, controls.normal_y, controls.normal_z),
+                _vector_control_group(
+                    pn, "Up", controls.up_x, controls.up_y, controls.up_z)),
             _control_section(
                 pn, "Display", controls.color_by, controls.line_by,
                 controls.universe_depth, controls.error_mode, controls.max_pixels),
@@ -402,24 +404,6 @@ class PanelBokehBackend:
                 pn.Row(controls.save_group, controls.clear_selection)),
             pn.Row(controls.refresh, controls.fullscreen),
         )
-
-    def _build_plane_layout(self, pn, controls: SimpleNamespace):
-        axis_controls = pn.Row(
-            controls.plane_mode,
-            controls.axis,
-            controls.value,
-            sizing_mode="stretch_width",
-        )
-        custom_controls = pn.Row(
-            _vector_control_group(
-                pn, "Origin", controls.origin_x, controls.origin_y, controls.origin_z),
-            _vector_control_group(
-                pn, "Normal", controls.normal_x, controls.normal_y, controls.normal_z),
-            _vector_control_group(
-                pn, "Up", controls.up_x, controls.up_y, controls.up_z),
-            sizing_mode="stretch_width",
-        )
-        return _control_section(pn, "Plane", axis_controls, custom_controls)
 
     def _apply_controls(
         self, controls: SimpleNamespace, viewer, _event=None, *, update_bounds=True
@@ -443,6 +427,18 @@ class PanelBokehBackend:
         _recenter_arbitrary_plane_viewport(viewer)
         self._render_current_view()
         self._sync_viewport_controls_from_state(viewer)
+
+    def _set_plane_preset_from_controls(
+        self, controls: SimpleNamespace, viewer, axis: str
+    ) -> None:
+        normal, up = _plane_preset_vectors(axis)
+        self._syncing_controls = True
+        try:
+            controls.normal_x.value, controls.normal_y.value, controls.normal_z.value = normal
+            controls.up_x.value, controls.up_y.value, controls.up_z.value = up
+        finally:
+            self._syncing_controls = False
+        self._apply_controls(controls, viewer)
 
     def _pan_from_controls(
         self, controls: SimpleNamespace, viewer, fu: float, fv: float
@@ -825,36 +821,35 @@ def _plane_origin_component(plane: SlicePlane, index: int) -> float:
     return 0.0
 
 
-def _plane_mode_value(controls: SimpleNamespace) -> str:
-    value = getattr(controls.plane_mode, "value", "axis")
-    if isinstance(value, tuple) and len(value) >= 2:
-        value = value[1]
-    value = str(value).strip().lower()
-    if value in ("custom", "axis"):
-        return value
-    return "axis"
-
-
 def _plane_from_controls(controls: SimpleNamespace) -> SlicePlane:
-    if _plane_mode_value(controls) == "custom":
-        return SlicePlane.from_arbitrary(
-            origin=(
-                float(controls.origin_x.value),
-                float(controls.origin_y.value),
-                float(controls.origin_z.value),
-            ),
-            normal=(
-                float(controls.normal_x.value),
-                float(controls.normal_y.value),
-                float(controls.normal_z.value),
-            ),
-            up=(
-                float(controls.up_x.value),
-                float(controls.up_y.value),
-                float(controls.up_z.value),
-            ),
+    return SlicePlane.from_arbitrary(
+        origin=(
+            float(controls.origin_x.value),
+            float(controls.origin_y.value),
+            float(controls.origin_z.value),
+        ),
+        normal=(
+            float(controls.normal_x.value),
+            float(controls.normal_y.value),
+            float(controls.normal_z.value),
+        ),
+        up=(
+            float(controls.up_x.value),
+            float(controls.up_y.value),
+            float(controls.up_z.value),
         )
-    return SlicePlane.from_axis(controls.axis.value, float(controls.value.value))
+    )
+
+
+def _plane_preset_vectors(axis: str):
+    axis = str(axis).lower()
+    if axis == "x":
+        return (1.0, 0.0, 0.0), (0.0, 0.0, 1.0)
+    if axis == "y":
+        return (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)
+    if axis == "z":
+        return (0.0, 0.0, 1.0), (0.0, 1.0, 0.0)
+    raise ValueError("axis preset must be 'x', 'y', or 'z'")
 
 
 def _bounds_from_controls(
