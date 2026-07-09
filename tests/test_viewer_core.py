@@ -608,13 +608,61 @@ def test_panel_selection_marker_updates_source():
     assert backend.selection_source.data == {"x": [1.5], "y": [-2.0]}
 
 
-def test_panel_secondary_button_detection():
-    from aleathor.viewer.backends.panel_bokeh import _is_secondary_button_event
+def test_panel_context_menu_inspect_action_does_not_collect(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.backends.panel_bokeh import PanelBokehBackend
 
-    class Event:
-        button = 2
+    class Source:
+        data = {}
 
-    assert _is_secondary_button_event(Event())
+    class Inspection:
+        object = ""
+
+    backend = PanelBokehBackend()
+    backend._viewer = SliceViewer(simple_model, pixel_size=(4, 4))
+    backend.selection_source = Source()
+    backend.collected_source = Source()
+    backend.inspection = Inspection()
+
+    backend._right_click_source_updated(
+        "data", {}, {"x": [0.0], "y": [0.0], "serial": [1], "action": ["inspect"]})
+
+    assert len(backend._viewer.selections) == 0
+
+
+def test_panel_context_menu_collect_then_clear(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.backends.panel_bokeh import PanelBokehBackend
+
+    class Source:
+        data = {}
+
+    class Inspection:
+        object = ""
+
+    backend = PanelBokehBackend()
+    backend._viewer = SliceViewer(simple_model, pixel_size=(4, 4))
+    backend.selection_source = Source()
+    backend.collected_source = Source()
+    backend.inspection = Inspection()
+
+    backend._right_click_source_updated(
+        "data", {}, {"x": [0.0], "y": [0.0], "serial": [1], "action": ["collect"]})
+    assert len(backend._viewer.selections) == 1
+
+    backend._right_click_source_updated(
+        "data", {}, {"x": [0.0], "y": [0.0], "serial": [2], "action": ["clear"]})
+    assert len(backend._viewer.selections) == 0
+    assert "cleared" in backend.inspection.object.lower()
+
+
+def test_panel_menu_action_js_bakes_action(simple_model):
+    from aleathor.viewer.backends.panel_bokeh import (
+        _menu_action_js, _right_click_capture_js)
+
+    assert '"collect"' in _menu_action_js("collect")
+    assert '"clear"' in _menu_action_js("clear")
+    assert "pos.data" in _right_click_capture_js()
 
 
 def test_panel_pick_point_collects_when_requested(simple_model):

@@ -36,6 +36,7 @@ class PanelBokehBackend:
         self.selection_source = None
         self.collected_source = None
         self.right_click_source = None
+        self.right_click_pos = None
         self.label_source = None
         self.label_renderer = None
         self.status = None
@@ -56,7 +57,7 @@ class PanelBokehBackend:
             import panel as pn
             from bokeh.models import BasicTickFormatter, ColumnDataSource, CustomJS
             from bokeh.plotting import figure
-            from bokeh.events import Press, RangesUpdate, Tap
+            from bokeh.events import RangesUpdate, Tap
         except ImportError as exc:
             raise ImportError(
                 "The panel viewer backend requires panel and bokeh. "
@@ -74,7 +75,7 @@ class PanelBokehBackend:
         self._make_panes(pn, result)
         self.controls = self._build_controls(pn, viewer)
         self.layout = self._build_layout(pn)
-        self._wire_figure_events(RangesUpdate, Tap, Press, CustomJS)
+        self._wire_figure_events(RangesUpdate, Tap, CustomJS)
         return self.layout
 
     def _make_sources(self, ColumnDataSource, result) -> None:
@@ -83,7 +84,12 @@ class PanelBokehBackend:
         self.label_source = ColumnDataSource(_label_source_data(result))
         self.selection_source = ColumnDataSource({"x": [], "y": []})
         self.collected_source = ColumnDataSource({"x": [], "y": []})
-        self.right_click_source = ColumnDataSource({"x": [], "y": [], "serial": []})
+        # right_click_pos is written by the contextmenu capture listener (JS only,
+        # no Python callback); right_click_source is the action channel written by
+        # the context-menu item callbacks and observed by Python.
+        self.right_click_pos = ColumnDataSource({"x": [], "y": []})
+        self.right_click_source = ColumnDataSource(
+            {"x": [], "y": [], "serial": [], "action": []})
 
     def _update_sources(self, result) -> None:
         if self.source is not None:
@@ -200,15 +206,34 @@ class PanelBokehBackend:
             css_classes=["aleathor-panel-viewer-root"],
         )
 
-    def _wire_figure_events(self, RangesUpdate, Tap, Press, CustomJS) -> None:
+    def _wire_figure_events(self, RangesUpdate, Tap, CustomJS) -> None:
         self.figure.on_event(RangesUpdate, self._ranges_updated)
         self.figure.on_event(Tap, self._tap)
-        self.figure.on_event(Press, self._press)
         self.right_click_source.on_change("data", self._right_click_source_updated)
+        # Capture the right-click position into right_click_pos (JS only). The
+        # actual action is chosen from the context menu below, whose item
+        # callbacks read that position and write to right_click_source.
         self.figure.js_on_event("document_ready", CustomJS(
-            args={"plot": self.figure, "source": self.right_click_source},
-            code=_right_click_bridge_js(),
+            args={"plot": self.figure, "pos": self.right_click_pos},
+            code=_right_click_capture_js(),
         ))
+        self.figure.context_menu = self._build_context_menu(CustomJS)
+
+    def _build_context_menu(self, CustomJS):
+        from bokeh.models import DividerItem, Menu, MenuItem
+
+        def _item(label, action):
+            return MenuItem(label=label, action=CustomJS(
+                args={"pos": self.right_click_pos, "out": self.right_click_source},
+                code=_menu_action_js(action),
+            ))
+
+        return Menu(items=[
+            _item("Inspect here", "inspect"),
+            _item("Collect point here", "collect"),
+            DividerItem(),
+            _item("Clear collected points", "clear"),
+        ])
 
     def update_image(self, result):
         self._update_sources(result)
@@ -546,20 +571,21 @@ class PanelBokehBackend:
             return
         self._pick_point(float(event.x), float(event.y), collect=self._viewer.collect_mode)
 
-    def _press(self, event):
-        if self._viewer is None:
-            return
-        if _is_secondary_button_event(event):
-            self._pick_point(float(event.x), float(event.y), collect=True)
-
     def _right_click_source_updated(self, attr, old, new) -> None:
         if self._viewer is None:
+            return
+        actions = new.get("action", [])
+        action = actions[-1] if actions else "collect"
+        if action == "clear":
+            self._viewer.clear_selection()
+            if self.inspection is not None:
+                self.inspection.object = "### Selection\n\nCollected points cleared."
             return
         xs = new.get("x", [])
         ys = new.get("y", [])
         if not xs or not ys:
             return
-        self._pick_point(float(xs[-1]), float(ys[-1]), collect=True)
+        self._pick_point(float(xs[-1]), float(ys[-1]), collect=(action == "collect"))
 
     def _pick_point(self, u: float, v: float, *, collect: bool) -> None:
         if self._viewer is None:
@@ -920,22 +946,15 @@ def _recenter_arbitrary_plane_viewport(viewer) -> None:
     viewer.state.bounds = (-0.5 * width, 0.5 * width, -0.5 * height, 0.5 * height)
 
 
-def _is_secondary_button_event(event) -> bool:
-    button = getattr(event, "button", None)
-    if button in (2, "right", "secondary"):
-        return True
-    buttons = getattr(event, "buttons", None)
-    if buttons == 2:
-        return True
-    event_values = getattr(event, "event_values", None)
-    if isinstance(event_values, dict):
-        button = event_values.get("button")
-        buttons = event_values.get("buttons")
-        return button in (2, "right", "secondary") or buttons == 2
-    return False
+def _right_click_capture_js() -> str:
+    """Capture the right-click position (in data coords) into the ``pos`` source.
 
-
-def _right_click_bridge_js() -> str:
+    This only records where the user right-clicked; it does not trigger any
+    action. Bokeh shows ``Plot.context_menu`` on the same event, and the menu
+    item callbacks (see ``_menu_action_js``) read this position. The
+    ``Bokeh.index`` / ``frame.x_scale.invert`` access is the same pattern
+    BokehJS uses internally and is current in Bokeh 3.x.
+    """
     return """
 const install = () => {
     const view = Bokeh.index[plot.id]
@@ -953,16 +972,32 @@ const install = () => {
         const rect = el.getBoundingClientRect()
         const sx = event.clientX - rect.left
         const sy = event.clientY - rect.top
-        const x = view.frame.x_scale.invert(sx)
-        const y = view.frame.y_scale.invert(sy)
-        const serials = source.data.serial || []
-        const serial = serials.length == 0 ? 1 : serials[serials.length - 1] + 1
-        source.data = {x: [x], y: [y], serial: [serial]}
-        source.change.emit()
+        pos.data = {x: [view.frame.x_scale.invert(sx)], y: [view.frame.y_scale.invert(sy)]}
+        pos.change.emit()
     })
 }
 install()
 """
+
+
+def _menu_action_js(action: str) -> str:
+    """CustomJS for a context-menu item: emit the captured position + action.
+
+    Reads the last right-click position from ``pos`` and writes it, with the
+    chosen ``action`` and a bumped serial, to ``out`` (observed by Python in
+    ``_right_click_source_updated``). The serial guarantees a ``data`` change
+    even when the same point/action is chosen twice.
+    """
+    return """
+const xs = pos.data.x || []
+const ys = pos.data.y || []
+const x = xs.length ? xs[xs.length - 1] : 0
+const y = ys.length ? ys[ys.length - 1] : 0
+const serials = out.data.serial || []
+const serial = serials.length == 0 ? 1 : serials[serials.length - 1] + 1
+out.data = {x: [x], y: [y], serial: [serial], action: ["__ACTION__"]}
+out.change.emit()
+""".replace("__ACTION__", action)
 
 
 def _widget_text_value(widget, default: str = "") -> str:
