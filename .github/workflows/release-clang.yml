@@ -40,7 +40,7 @@ jobs:
       matrix:
         include:
           - variant: openmp
-            cibw_env: 'CONDA_CLANG=1 USE_OPENMP=1 LIBOMP_PREFIX="C:\Program Files\LLVM" MPLBACKEND=Agg'
+            cibw_env: 'CONDA_CLANG=1 USE_OPENMP=1 LIBOMP_PREFIX="C:/Program Files/LLVM" MPLBACKEND=Agg'
             openmp_enabled: "1"
             build_tag: "1openmp"
           - variant: serial
