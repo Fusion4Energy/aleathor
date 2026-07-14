@@ -65,6 +65,11 @@ class SliceViewer:
         backend = self._make_backend()
         displayable = backend.show(self)
         if getattr(backend, "single_document", False):
+            for item in self._backends:
+                if getattr(item, "single_document", False):
+                    close = getattr(item, "close", None)
+                    if close is not None:
+                        close()
             self._backends = [
                 item for item in self._backends
                 if not getattr(item, "single_document", False)
@@ -73,14 +78,19 @@ class SliceViewer:
         return displayable
 
     def close(self) -> None:
+        for backend in self._backends:
+            close = getattr(backend, "close", None)
+            if close is not None:
+                close()
         self._backends.clear()
 
-    def render(self):
+    def build_render_request(self, pixel_size: Optional[Tuple[int, int]] = None):
+        """Capture the current viewer state in an immutable render request."""
         self._request_id += 1
-        request = RenderRequest(
+        return RenderRequest(
             plane=self._plane,
             bounds=self.state.normalized_bounds(),
-            pixel_size=self.state.normalized_pixel_size(),
+            pixel_size=(pixel_size or self.state.normalized_pixel_size()),
             color_by=self.state.color_by,
             line_by=self.state.line_by,
             universe_depth=self.state.universe_depth,
@@ -91,7 +101,9 @@ class SliceViewer:
             label_min_pixels=self.state.label_min_pixels,
             request_id=self._request_id,
         )
-        return self.render_service.render(request)
+
+    def render(self):
+        return self.render_service.render(self.build_render_request())
 
     def refresh(self):
         result = self.render()

@@ -975,6 +975,89 @@ def test_panel_render_reports_invalid_custom_plane_without_raising():
     assert "parallel" in backend.status.object
 
 
+def test_panel_async_render_updates_preview_then_final(simple_model):
+    import asyncio
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.backends.panel_bokeh import PanelBokehBackend
+
+    backend = PanelBokehBackend()
+    backend._viewer = SliceViewer(simple_model, pixel_size=(8, 6))
+    request = backend._viewer.build_render_request()
+    backend._latest_render_id = request.request_id
+    resolutions = []
+    backend.update_image = lambda result: resolutions.append(result.stats.resolution)
+
+    result = asyncio.run(backend._render_progressively(request))
+    backend.close()
+
+    assert resolutions == [(4, 3), (8, 6)]
+    assert result.stats.resolution == (8, 6)
+
+
+def test_panel_async_render_ignores_stale_request(simple_model):
+    import asyncio
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.backends.panel_bokeh import PanelBokehBackend
+
+    backend = PanelBokehBackend()
+    backend._viewer = SliceViewer(simple_model, pixel_size=(8, 6))
+    request = backend._viewer.build_render_request()
+    backend._latest_render_id = request.request_id + 1
+    updates = []
+    backend.update_image = updates.append
+
+    result = asyncio.run(backend._render_progressively(request))
+
+    assert result is None
+    assert updates == []
+    assert backend._render_executor is None
+
+
+def test_panel_render_recenters_plot_range_when_image_extent_moves(simple_model):
+    from types import SimpleNamespace
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.backends.panel_bokeh import PanelBokehBackend
+
+    viewer = SliceViewer(
+        simple_model, bounds=(-2.0, 2.0, -3.0, 3.0), pixel_size=(8, 6))
+    result = viewer.render()
+    backend = PanelBokehBackend()
+    backend._viewer = viewer
+    backend.figure = SimpleNamespace(
+        x_range=SimpleNamespace(start=-1.0, end=3.0),
+        y_range=SimpleNamespace(start=-2.0, end=4.0),
+        xaxis=SimpleNamespace(axis_label=""),
+        yaxis=SimpleNamespace(axis_label=""),
+        width=8,
+        height=6,
+    )
+
+    backend.update_image(result)
+
+    assert (
+        backend.figure.x_range.start,
+        backend.figure.x_range.end,
+        backend.figure.y_range.start,
+        backend.figure.y_range.end,
+    ) == result.extent
+
+
+def test_panel_close_shuts_down_async_render_worker():
+    from aleathor.viewer.backends.panel_bokeh import PanelBokehBackend
+
+    backend = PanelBokehBackend()
+    executor = backend._ensure_render_executor()
+
+    backend.close()
+
+    assert backend._closed is True
+    assert backend._render_executor is None
+    assert executor._shutdown is True
+
+
 def test_panel_ranges_update_preserves_requested_sample_size(simple_model):
     from types import SimpleNamespace
 
@@ -1089,6 +1172,75 @@ def test_panel_ranges_update_syncs_custom_plane_origin_controls(simple_model):
     assert backend._controls.origin_x.value == 14.0
     assert backend._controls.origin_y.value == 21.0
     assert backend._controls.origin_z.value == 30.0
+
+
+def test_panel_ranges_update_syncs_axis_plane_origin_controls(simple_model):
+    from types import SimpleNamespace
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.backends.panel_bokeh import PanelBokehBackend
+
+    class Backend(PanelBokehBackend):
+        def _render_current_view(self):
+            return SimpleNamespace()
+
+    def widget(value=0.0):
+        return SimpleNamespace(value=value)
+
+    expected_origins = {
+        "x": (7.0, 4.0, 1.0),
+        "y": (4.0, 7.0, 1.0),
+        "z": (4.0, 1.0, 7.0),
+    }
+    for axis, expected in expected_origins.items():
+        backend = Backend()
+        backend.figure = SimpleNamespace()
+        backend._viewer = SliceViewer(
+            simple_model, axis=axis, value=7.0,
+            bounds=(-2.0, 2.0, -2.0, 2.0), pixel_size=(4, 4))
+        backend._controls = SimpleNamespace(
+            origin_x=widget(), origin_y=widget(), origin_z=widget())
+        backend._bounds_widgets = (
+            widget(), widget(), widget(), widget(), widget(), widget())
+
+        backend._ranges_updated(
+            SimpleNamespace(x0=2.0, x1=6.0, y0=-1.0, y1=3.0))
+
+        assert (
+            backend._controls.origin_x.value,
+            backend._controls.origin_y.value,
+            backend._controls.origin_z.value,
+        ) == expected
+
+
+def test_panel_zoom_controls_preserve_axis_plane(simple_model):
+    from types import SimpleNamespace
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.backends.panel_bokeh import PanelBokehBackend
+
+    def widget(value):
+        return SimpleNamespace(value=value)
+
+    viewer = SliceViewer(
+        simple_model, axis="z", value=7.0,
+        bounds=(-2.0, 2.0, -2.0, 2.0), pixel_size=(4, 4))
+    backend = PanelBokehBackend()
+    backend._viewer = viewer
+    controls = SimpleNamespace(
+        color_by=widget("material"), line_by=widget("auto"),
+        universe_depth=widget(-1), label_by=widget("none"),
+        label_min_pixels=widget(100),
+        xmin=widget(-2.0), xmax=widget(2.0),
+        ymin=widget(-2.0), ymax=widget(2.0),
+        extend_u=widget(4.0), extend_v=widget(4.0),
+    )
+
+    backend._zoom_from_controls(controls, viewer, 0.5)
+
+    assert viewer.plane.axis == "z"
+    assert viewer.plane.value == 7.0
+    assert viewer.state.bounds == (-1.0, 1.0, -1.0, 1.0)
 
 
 def test_selection_set_add_and_points():

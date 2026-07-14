@@ -6,7 +6,11 @@
 
 from __future__ import annotations
 
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from html import escape
+from math import cos, radians, sin
 from types import SimpleNamespace
 from typing import Tuple
 
@@ -54,6 +58,10 @@ class PanelBokehBackend:
         self._controls = None
         self._pn = None
         self._pending_range_callback = None
+        self._programmatic_bounds = None
+        self._render_executor = None
+        self._latest_render_id = 0
+        self._closed = False
 
     def show(self, viewer):
         try:
@@ -254,7 +262,8 @@ class PanelBokehBackend:
             self.contour_renderer.visible = result.contour_mode == "vector"
         if self.figure is not None:
             self._set_dimensions(result.extent)
-            self._set_ranges(result.extent)
+            if not self._ranges_match(result.extent):
+                self._set_ranges(result.extent)
             self.figure.xaxis.axis_label, self.figure.yaxis.axis_label = _axis_labels(self._viewer)
         if self.status is not None:
             self.status.object = _status(result, self._viewer)
@@ -264,9 +273,66 @@ class PanelBokehBackend:
     def update_legend(self, legend):
         return None
 
-    def set_busy(self, busy: bool) -> None:
-        if busy and self.status is not None:
-            self.status.object = "Rendering..."
+    def close(self) -> None:
+        self._closed = True
+        self._latest_render_id += 1
+        self._cancel_pending_range_render()
+        executor = self._render_executor
+        self._render_executor = None
+        if executor is not None:
+            executor.shutdown(wait=False, cancel_futures=True)
+
+    def _request_progressive_render(self):
+        """Render a preview and final image without blocking Panel's event loop."""
+        self._cancel_pending_range_render()
+        if self._viewer is None:
+            return None
+
+        # Unit tests and direct backend use do not have a Panel event loop.
+        # Keep that path deterministic and return the final result directly.
+        execute = getattr(getattr(self._pn, "state", None), "execute", None)
+        if execute is None:
+            return self._render_current_view()
+
+        request = self._viewer.build_render_request()
+        self._latest_render_id = request.request_id
+        self._closed = False
+
+        async def _render_in_background():
+            await self._render_progressively(request)
+
+        execute(_render_in_background)
+        return None
+
+    async def _render_progressively(self, request):
+        if self._closed or request.request_id != self._latest_render_id:
+            return None
+        executor = self._ensure_render_executor()
+        loop = asyncio.get_running_loop()
+        preview_size = _preview_pixel_size(request.pixel_size)
+        requests = []
+        if preview_size != request.pixel_size:
+            requests.append(replace(request, pixel_size=preview_size))
+        requests.append(request)
+
+        try:
+            for current in requests:
+                result = await loop.run_in_executor(
+                    executor, self._viewer.render_service.render, current)
+                if self._closed or request.request_id != self._latest_render_id:
+                    return None
+                self.update_image(result)
+        except (RuntimeError, ValueError) as exc:
+            if request.request_id == self._latest_render_id and self.status is not None:
+                self.status.object = f"Render failed: `{exc}`"
+            return None
+        return result
+
+    def _ensure_render_executor(self):
+        if self._render_executor is None:
+            self._render_executor = ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="aleathor-panel-render")
+        return self._render_executor
 
     def _render_current_view(self):
         self._cancel_pending_range_render()
@@ -294,16 +360,18 @@ class PanelBokehBackend:
     def _make_control_widgets(self, pn, viewer) -> SimpleNamespace:
         widgets = pn.widgets
         u_min, u_max, v_min, v_max = viewer.state.normalized_bounds()
+        origin = _view_origin(viewer)
         return SimpleNamespace(
             preset_x=widgets.Button(name="X"),
             preset_y=widgets.Button(name="Y"),
             preset_z=widgets.Button(name="Z"),
             origin_x=widgets.FloatInput(
-                name="Origin X", value=_plane_origin_component(viewer.plane, 0), width=110),
+                name="Origin X", value=origin[0], width=110),
             origin_y=widgets.FloatInput(
-                name="Origin Y", value=_plane_origin_component(viewer.plane, 1), width=110),
+                name="Origin Y", value=origin[1], width=110),
             origin_z=widgets.FloatInput(
-                name="Origin Z", value=_plane_origin_component(viewer.plane, 2), width=110),
+                name="Origin Z", value=origin[2], width=110),
+            vertical_angle=widgets.FloatInput(name="Vertical angle (°)", value=0.0),
             normal_x=widgets.FloatInput(
                 name="Normal X", value=_vec_component(viewer.plane.normal, 0, 0.0), width=110),
             normal_y=widgets.FloatInput(
@@ -316,6 +384,7 @@ class PanelBokehBackend:
                 name="Up Y", value=_vec_component(viewer.plane.up, 1, 1.0), width=110),
             up_z=widgets.FloatInput(
                 name="Up Z", value=_vec_component(viewer.plane.up, 2, 0.0), width=110),
+            replot_plane=widgets.Button(name="Update view", button_type="primary"),
             color_by=widgets.Select(
                 name="Color by",
                 value=viewer.state.color_by,
@@ -368,7 +437,8 @@ class PanelBokehBackend:
         )
 
     def _sync_state_from_controls(
-        self, controls: SimpleNamespace, viewer, update_bounds=True, use_extents=False
+        self, controls: SimpleNamespace, viewer, update_bounds=True,
+        use_extents=False, update_plane=True,
     ) -> None:
         viewer.state.color_by = controls.color_by.value
         viewer.state.line_by = (
@@ -380,11 +450,14 @@ class PanelBokehBackend:
         viewer.state.label_min_pixels = int(controls.label_min_pixels.value)
         if update_bounds:
             viewer.state.bounds = _bounds_from_controls(controls, use_extents=use_extents)
-        viewer._plane = _plane_from_controls(controls)
+        if update_plane:
+            viewer._plane = _plane_from_controls(controls)
 
     def _wire_control_events(self, controls: SimpleNamespace, viewer) -> None:
         def _apply(event):
-            self._apply_controls(controls, viewer, event)
+            self._apply_controls(
+                controls, viewer, event,
+                update_plane=getattr(event, "obj", None) is controls.replot_plane)
 
         def _set_collect_mode(event):
             viewer.collect(event.new)
@@ -393,15 +466,26 @@ class PanelBokehBackend:
         controls.fullscreen.js_on_click(code=_fullscreen_toggle_js())
 
         for name in (
-            "origin_x", "origin_y", "origin_z",
-            "normal_x", "normal_y", "normal_z", "up_x", "up_y", "up_z",
             "color_by", "line_by", "universe_depth", # "error_mode", "max_pixels", 
             "label_by", "label_min_pixels",
             "extend_u", "extend_v",
         ):
             getattr(controls, name).param.watch(_apply, "value")
+        def _vertical_angle(event):
+            angle = radians(float(event.new) % 360.0)
+            self._syncing_controls = True
+            try:
+                controls.normal_x.value = -sin(angle)
+                controls.normal_y.value = cos(angle)
+                controls.normal_z.value = 0.0
+                controls.up_x.value, controls.up_y.value, controls.up_z.value = 0.0, 0.0, 1.0
+            finally:
+                self._syncing_controls = False
+            self._apply_controls(controls, viewer, update_plane=True)
+        controls.vertical_angle.param.watch(_vertical_angle, "value")
         controls.collect_points.param.watch(_set_collect_mode, "value")
         for button, callback in (
+            (controls.replot_plane, _apply),
             (controls.refresh, _apply),
             (controls.zoom_in, lambda _event: self._zoom_from_controls(controls, viewer, 0.5)),
             (controls.zoom_out, lambda _event: self._zoom_from_controls(controls, viewer, 2.0)),
@@ -426,10 +510,12 @@ class PanelBokehBackend:
                 pn.Row(controls.preset_x, controls.preset_y, controls.preset_z),
                 _vector_control_group(
                     pn, "Origin", controls.origin_x, controls.origin_y, controls.origin_z),
+                controls.vertical_angle,
                 _vector_control_group(
                     pn, "Normal", controls.normal_x, controls.normal_y, controls.normal_z),
                 _vector_control_group(
-                    pn, "Up", controls.up_x, controls.up_y, controls.up_z)),
+                    pn, "Up", controls.up_x, controls.up_y, controls.up_z),
+                controls.replot_plane),
             _control_section(
                 pn, "Display", controls.color_by, controls.line_by,
                 controls.universe_depth, # controls.error_mode, controls.max_pixels
@@ -449,26 +535,27 @@ class PanelBokehBackend:
         )
 
     def _apply_controls(
-        self, controls: SimpleNamespace, viewer, _event=None, *, update_bounds=True
+        self, controls: SimpleNamespace, viewer, _event=None, *,
+        update_bounds=True, update_plane=True,
     ):
         if self._viewer is None or self._syncing_controls:
             return None
-        self.set_busy(True)
         event_obj = getattr(_event, "obj", None)
         use_extents = event_obj is controls.extend_u or event_obj is controls.extend_v
         self._sync_state_from_controls(
-            controls, viewer, update_bounds=update_bounds, use_extents=use_extents)
-        result = self._render_current_view()
+            controls, viewer, update_bounds=update_bounds, use_extents=use_extents,
+            update_plane=update_plane)
+        result = self._request_progressive_render()
         self._sync_bounds_from_state(viewer)
         return result
 
     def _zoom_from_controls(
         self, controls: SimpleNamespace, viewer, factor: float
     ) -> None:
-        self._sync_state_from_controls(controls, viewer)
+        self._sync_state_from_controls(controls, viewer, update_plane=False)
         _apply_zoom(viewer, factor)
         _recenter_arbitrary_plane_viewport(viewer)
-        self._render_current_view()
+        self._request_progressive_render()
         self._sync_viewport_controls_from_state(viewer)
 
     def _set_plane_preset_from_controls(
@@ -481,12 +568,12 @@ class PanelBokehBackend:
             controls.up_x.value, controls.up_y.value, controls.up_z.value = up
         finally:
             self._syncing_controls = False
-        self._apply_controls(controls, viewer)
+        self._apply_controls(controls, viewer, update_plane=True)
 
     def _pan_from_controls(
         self, controls: SimpleNamespace, viewer, fu: float, fv: float
     ) -> None:
-        self._sync_state_from_controls(controls, viewer)
+        self._sync_state_from_controls(controls, viewer, update_plane=False)
         u0, u1, v0, v1 = viewer.state.normalized_bounds()
         viewer.state.bounds = (
             u0 + (u1 - u0) * fu,
@@ -495,13 +582,13 @@ class PanelBokehBackend:
             v1 + (v1 - v0) * fv,
         )
         _recenter_arbitrary_plane_viewport(viewer)
-        self._render_current_view()
+        self._request_progressive_render()
         self._sync_viewport_controls_from_state(viewer)
 
     def _reset_aspect_from_controls(self, controls: SimpleNamespace, viewer) -> None:
-        self._sync_state_from_controls(controls, viewer)
+        self._sync_state_from_controls(controls, viewer, update_plane=False)
         self._set_dimensions(viewer.state.normalized_bounds())
-        self._render_current_view()
+        self._request_progressive_render()
         self._sync_bounds_from_state(viewer)
 
     def _inspect_from_controls(self, controls: SimpleNamespace, viewer) -> None:
@@ -528,13 +615,18 @@ class PanelBokehBackend:
 
     def _sync_viewport_controls_from_state(self, viewer) -> None:
         self._sync_bounds_from_state(viewer)
-        self._set_origin_widgets_from_plane(viewer.plane)
+        self._set_origin_widgets_from_viewer(viewer)
 
     def _ranges_updated(self, event):
         if self._updating_ranges or self._viewer is None or self.figure is None:
             return
         bounds = (float(event.x0), float(event.x1), float(event.y0), float(event.y1))
-        self.set_busy(True)
+        if self._programmatic_bounds is not None:
+            expected = self._programmatic_bounds
+            if all(abs(actual - wanted) <= 1e-12 for actual, wanted in zip(bounds, expected)):
+                self._programmatic_bounds = None
+                return
+            self._programmatic_bounds = None
         self._viewer.state.bounds = bounds
         _recenter_arbitrary_plane_viewport(self._viewer)
         self._sync_viewport_controls_from_state(self._viewer)
@@ -558,12 +650,12 @@ class PanelBokehBackend:
         doc = getattr(getattr(self._pn, "state", None), "curdoc", None)
         if doc is None:
             # Preserve deterministic behavior in non-Panel contexts and tests.
-            self._render_current_view()
+            self._request_progressive_render()
             return
 
         def _render_when_settled():
             self._pending_range_callback = None
-            self._render_current_view()
+            self._request_progressive_render()
 
         self._pending_range_callback = doc.add_timeout_callback(
             _render_when_settled, self._RANGE_RENDER_DEBOUNCE_MS)
@@ -581,14 +673,15 @@ class PanelBokehBackend:
         finally:
             self._syncing_controls = False
 
-    def _set_origin_widgets_from_plane(self, plane: SlicePlane) -> None:
-        if self._controls is None or plane.axis is not None:
+    def _set_origin_widgets_from_viewer(self, viewer) -> None:
+        if self._controls is None:
             return
+        origin = _view_origin(viewer)
         self._syncing_controls = True
         try:
-            self._controls.origin_x.value = _plane_origin_component(plane, 0)
-            self._controls.origin_y.value = _plane_origin_component(plane, 1)
-            self._controls.origin_z.value = _plane_origin_component(plane, 2)
+            self._controls.origin_x.value = origin[0]
+            self._controls.origin_y.value = origin[1]
+            self._controls.origin_z.value = origin[2]
         finally:
             self._syncing_controls = False
 
@@ -596,6 +689,7 @@ class PanelBokehBackend:
         if self.figure is None:
             return
         x0, x1, y0, y1 = extent
+        self._programmatic_bounds = (x0, x1, y0, y1)
         self._updating_ranges = True
         try:
             self.figure.x_range.start = x0
@@ -604,6 +698,19 @@ class PanelBokehBackend:
             self.figure.y_range.end = y1
         finally:
             self._updating_ranges = False
+
+    def _ranges_match(self, extent: Tuple[float, float, float, float]) -> bool:
+        if self.figure is None:
+            return False
+        current = (
+            self.figure.x_range.start,
+            self.figure.x_range.end,
+            self.figure.y_range.start,
+            self.figure.y_range.end,
+        )
+        if any(value is None for value in current):
+            return False
+        return bool(np.allclose(current, extent, rtol=1e-12, atol=1e-12))
 
     def _set_dimensions(self, extent: Tuple[float, float, float, float]) -> None:
         if self.figure is None or self._viewer is None:
@@ -893,6 +1000,15 @@ def _plane_origin_component(plane: SlicePlane, index: int) -> float:
     return 0.0
 
 
+def _view_origin(viewer) -> Tuple[float, float, float]:
+    """Return the plane point at the center of the current viewport."""
+    plane = viewer.plane
+    if plane.axis is None:
+        return tuple(float(value) for value in plane.origin)
+    u0, u1, v0, v1 = viewer.state.normalized_bounds()
+    return plane.to_world(0.5 * (u0 + u1), 0.5 * (v0 + v1))
+
+
 def _plane_from_controls(controls: SimpleNamespace) -> SlicePlane:
     return SlicePlane.from_arbitrary(
         origin=(
@@ -960,6 +1076,12 @@ def _plot_dimensions(extent, fallback):
         height = fallback_height
         width = max(1, int(round(height * target)))
     return width, height
+
+
+def _preview_pixel_size(pixel_size: Tuple[int, int]) -> Tuple[int, int]:
+    """Return a preview with one quarter of the final pixel count."""
+    width, height = pixel_size
+    return max(1, int(width) // 2), max(1, int(height) // 2)
 
 
 def _apply_zoom(viewer, factor: float) -> None:
