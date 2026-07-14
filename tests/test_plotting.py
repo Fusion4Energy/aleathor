@@ -155,6 +155,36 @@ class TestPlotSliceFilled:
         assert values == {0, 1, 2}
         plt.close('all')
 
+    def test_model_plots_keep_category_colors_stable(self, simple_model, bounds_xy):
+        """A category retains its color when another slice has fewer IDs."""
+        import matplotlib.pyplot as plt
+        from matplotlib.colors import to_rgba
+
+        # The small view sees only material 2, so the old per-plot palette
+        # would give it the first color here and the second color below.
+        first = simple_model.plot(
+            axis='z', value=0, bounds=(7, 9, 7, 9), resolution=(20, 20),
+            color_by='material', show_contours=False, show_legend=True,
+        )
+        first_legend = {
+            text.get_text(): to_rgba(handle.get_facecolor())
+            for text, handle in zip(first.get_legend().get_texts(), first.get_legend().legend_handles)
+        }
+
+        second = simple_model.plot(
+            axis='z', value=0, bounds=bounds_xy, resolution=(40, 40),
+            color_by='material', show_contours=False, show_legend=True,
+        )
+        second_legend = {
+            text.get_text(): to_rgba(handle.get_facecolor())
+            for text, handle in zip(second.get_legend().get_texts(), second.get_legend().legend_handles)
+        }
+
+        assert first_legend.keys() & second_legend.keys()
+        for material_id in first_legend.keys() & second_legend.keys():
+            assert second_legend[material_id] == first_legend[material_id]
+        plt.close('all')
+
     def test_legend_option(self, simple_model, bounds_xy):
         """Categorical colors should show an outside legend."""
         import matplotlib.pyplot as plt

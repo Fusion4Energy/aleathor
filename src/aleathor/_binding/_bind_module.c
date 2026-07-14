@@ -427,6 +427,7 @@ static struct PyModuleDef mod_module = {
 };
 
 PyMODINIT_FUNC PyInit__alea(void) {
+    import_array();
     /* Initialize types */
     if (PyType_Ready(&AleaTHORSystemType) < 0) return NULL;
     if (PyType_Ready(&AleaTHORVoidResultType) < 0) return NULL;

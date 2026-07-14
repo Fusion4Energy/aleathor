@@ -40,6 +40,15 @@ class TestFindCellsGridZ:
         assert 'material_ids' in result
         assert isinstance(result['material_ids'], np.ndarray)
 
+    def test_id_arrays_keep_the_c_allocation(self, simple_model, bounds_xy):
+        """Grid IDs are direct NumPy views, not copies through Python bytes."""
+        result = simple_model.slice.grid(
+            axis="z", value=0, bounds=bounds_xy, resolution=(10, 10)
+        )
+
+        assert type(result["cell_ids"].base).__name__ == "PyCapsule"
+        assert type(result["material_ids"].base).__name__ == "PyCapsule"
+
     def test_grid_dimensions_correct(self, simple_model, bounds_xy):
         """Grid should have correct number of elements."""
         nx, ny = 20, 15

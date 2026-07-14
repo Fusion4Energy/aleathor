@@ -53,23 +53,6 @@ def _element_symbol(z: int) -> str:
     return f"Z{z}"
 
 
-def _grid_buffers_to_numpy(grid: Dict[str, Any]) -> Dict[str, Any]:
-    """Wrap the binding's internal raw grid buffers as NumPy arrays."""
-    import numpy as np
-
-    for key, dtype in (
-        ("cell_ids", np.intc),
-        ("material_ids", np.intc),
-        ("secondary_cell_ids", np.intc),
-        ("errors", np.uint8),
-        ("coverage", np.uint8),
-    ):
-        value = grid.get(key)
-        if isinstance(value, bytes):
-            grid[key] = np.frombuffer(value, dtype=dtype)
-    return grid
-
-
 class Material:
     """Material definition backed by the C system.
 
@@ -408,7 +391,7 @@ class SliceApi:
                 error_mode=error_mode,
                 _as_buffers=True,
             )
-            return _grid_buffers_to_numpy(result)
+            return result
         if axis == "y":
             x_min, x_max, z_min, z_max = bounds
             nx, nz = resolution
@@ -418,7 +401,7 @@ class SliceApi:
                 error_mode=error_mode,
                 _as_buffers=True,
             )
-            return _grid_buffers_to_numpy(result)
+            return result
         if axis == "x":
             y_min, y_max, z_min, z_max = bounds
             ny, nz = resolution
@@ -428,7 +411,7 @@ class SliceApi:
                 error_mode=error_mode,
                 _as_buffers=True,
             )
-            return _grid_buffers_to_numpy(result)
+            return result
 
         if origin is None or normal is None:
             raise ValueError("origin and normal are required for an arbitrary slice")
@@ -442,7 +425,7 @@ class SliceApi:
             error_mode=error_mode,
             _as_buffers=True,
         )
-        return _grid_buffers_to_numpy(result)
+        return result
 
     def labels(self, grid_result, min_pixels=100, label_by='cell'):
         """Find optimal cell/material label positions for a slice grid."""
@@ -497,7 +480,8 @@ class MeshApi:
             kwargs.update(x_min=bounds[0], x_max=bounds[1],
                           y_min=bounds[2], y_max=bounds[3],
                           z_min=bounds[4], z_max=bounds[5])
-        return model._sys.mesh_sample(**kwargs)
+        result = model._sys.mesh_sample(_as_buffers=True, **kwargs)
+        return result
 
 
 class IdApi:

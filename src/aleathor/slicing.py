@@ -132,7 +132,7 @@ def find_label_positions(
         raise ValueError(f"label_by must be 'cell' or 'material', got {label_by!r}")
     ids = grid_result[key]
     model._ensure_sys()
-    return model._sys.find_label_positions(list(ids), nu, nv, min_pixels)
+    return model._sys.find_label_positions(ids, nu, nv, min_pixels)
 
 
 def find_surface_label_positions(

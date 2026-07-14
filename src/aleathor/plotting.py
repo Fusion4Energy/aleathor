@@ -107,6 +107,50 @@ def _material_palette(n: int):
     return [cmap(i / max(n - 1, 1)) for i in range(n)]
 
 
+class _CategoricalColorRegistry:
+    """Keep categorical slice colors stable for one model.
+
+    Matplotlib colormaps normally assign colors from the set of IDs visible in
+    an individual grid.  That makes a material change color when another
+    material enters or leaves a later slice.  This registry instead assigns a
+    palette entry the first time an ID is plotted and retains that assignment.
+    """
+
+    def __init__(self) -> None:
+        self._colors: Dict[str, Dict[int, Any]] = {}
+        self._next_index: Dict[str, int] = {}
+
+    def colors_for(self, color_by: str, values) -> list:
+        colors = self._colors.setdefault(color_by, {})
+        next_index = self._next_index.get(color_by, 0)
+        assigned = []
+        base_palette = _material_palette(20)
+        for value in values:
+            value = int(value)
+            color = colors.get(value)
+            if color is None:
+                if next_index < len(base_palette):
+                    color = base_palette[next_index]
+                else:
+                    # A fixed irrational stride gives reproducible, well-spaced
+                    # colors without changing assignments already in use.
+                    color = plt.cm.gist_ncar((next_index * 0.61803398875) % 1.0)
+                colors[value] = color
+                next_index += 1
+            assigned.append(color)
+        self._next_index[color_by] = next_index
+        return assigned
+
+
+def _model_color_registry(model: 'Model') -> _CategoricalColorRegistry:
+    """Return the categorical color registry retained by ``model``."""
+    registry = getattr(model, '_plot_color_registry', None)
+    if registry is None:
+        registry = _CategoricalColorRegistry()
+        model._plot_color_registry = registry
+    return registry
+
+
 _COLOR_BY_ALIASES = {
     'cell': 'cell',
     'cells': 'cell',
@@ -170,48 +214,33 @@ def _color_grid_key(color_by: str) -> str:
 
 
 def _add_color_by_fields(model: 'Model', grid_result: Dict[str, Any]) -> None:
-    """Add derived per-pixel fields that are not returned by the C slice API."""
+    """Add derived fields by looking up each distinct cell only once."""
     cell_ids = grid_result.get('cell_ids')
     if cell_ids is None:
         return
+    ids = np.asarray(cell_ids)
+    unique, inverse = np.unique(ids, return_inverse=True)
+    densities = np.zeros(unique.size, dtype=float)
+    universe_ids = np.full(unique.size, -1, dtype=np.intc)
+    fill_universe_ids = np.zeros(unique.size, dtype=np.intc)
+    importances = np.zeros(unique.size, dtype=float)
 
-    cache: Dict[int, Tuple[float, int, int, float]] = {}
-
-    densities = []
-    universe_ids = []
-    fill_universe_ids = []
-    importances = []
-
-    for cell_id in cell_ids:
+    for index, cell_id in enumerate(unique):
         if cell_id < 0:
-            densities.append(0.0)
-            universe_ids.append(-1)
-            fill_universe_ids.append(0)
-            importances.append(0.0)
             continue
+        try:
+            cell = model.get_cell(int(cell_id))
+        except KeyError:
+            continue
+        densities[index] = getattr(cell, 'density', 0.0)
+        universe_ids[index] = getattr(cell, 'universe', -1)
+        fill_universe_ids[index] = getattr(cell, 'fill', 0) or 0
+        importances[index] = getattr(cell, 'importance', 1.0)
 
-        if cell_id not in cache:
-            try:
-                cell = model.get_cell(cell_id)
-                cache[cell_id] = (
-                    cell.density,
-                    cell.universe,
-                    cell.fill or 0,
-                    getattr(cell, 'importance', 1.0),
-                )
-            except KeyError:
-                cache[cell_id] = (0.0, -1, 0, 0.0)
-
-        density, universe_id, fill_universe_id, importance = cache[cell_id]
-        densities.append(density)
-        universe_ids.append(universe_id)
-        fill_universe_ids.append(fill_universe_id)
-        importances.append(importance)
-
-    grid_result.setdefault('densities', densities)
-    grid_result.setdefault('universe_ids', universe_ids)
-    grid_result.setdefault('fill_universe_ids', fill_universe_ids)
-    grid_result.setdefault('importances', importances)
+    grid_result.setdefault('densities', densities[inverse])
+    grid_result.setdefault('universe_ids', universe_ids[inverse])
+    grid_result.setdefault('fill_universe_ids', fill_universe_ids[inverse])
+    grid_result.setdefault('importances', importances[inverse])
 
 
 def _categorical_image_data(masked_data):
@@ -827,7 +856,8 @@ def plot_slice_filled(grid_result: Dict[str, Any],
                       overlay_vmin: Optional[float] = None,
                       overlay_vmax: Optional[float] = None,
                       overlay_label: Optional[str] = None,
-                      contour_by: Optional[str] = None) -> 'Axes':
+                      contour_by: Optional[str] = None,
+                      _color_registry: Optional[_CategoricalColorRegistry] = None) -> 'Axes':
     """Plot slice with grid-based contours (recommended approach).
 
     Contours are detected by finding boundaries between adjacent pixels with
@@ -998,7 +1028,10 @@ def plot_slice_filled(grid_result: Dict[str, Any],
             from matplotlib.colors import BoundaryNorm, ListedColormap
 
             plot_data, category_values = _categorical_image_data(masked_data)
-            category_colors = _material_palette(len(category_values))[:len(category_values)]
+            if _color_registry is None:
+                category_colors = _material_palette(len(category_values))[:len(category_values)]
+            else:
+                category_colors = _color_registry.colors_for(color_by, category_values)
             cmap_obj = ListedColormap(category_colors)
             cmap_obj.set_bad(color='white')
             norm = BoundaryNorm(np.arange(-0.5, len(category_values) + 0.5),
@@ -2194,6 +2227,7 @@ def plot(model: 'Model',
         overlay_vmax=overlay_vmax,
         overlay_label=overlay_label,
         contour_by=contour_by,
+        _color_registry=_model_color_registry(model),
         **kwargs
     )
 
@@ -2353,6 +2387,8 @@ def _eval_nuclide_reaction(nuclide, reaction, grid):
         raise TypeError("reaction must be a name or MT integer, not bool")
     if isinstance(reaction, int):
         label = _MT_LABELS.get(reaction, f"MT={reaction}")
+        if hasattr(nuclide, "xs_values"):
+            return label, nuclide.xs_values(reaction, grid)
         return label, [nuclide.xs_reaction(reaction, e) for e in grid]
 
     key = str(reaction).lower()
@@ -2363,7 +2399,11 @@ def _eval_nuclide_reaction(nuclide, reaction, grid):
         )
     method_name, mt = _NAMED_REACTIONS[key]
     if mt is not None:
+        if hasattr(nuclide, "xs_values"):
+            return key, nuclide.xs_values(mt, grid)
         return key, [nuclide.xs_reaction(mt, e) for e in grid]
+    if hasattr(nuclide, "xs_values"):
+        return key, nuclide.xs_values(key, grid)
     method = getattr(nuclide, method_name)
     return key, [method(e) for e in grid]
 

@@ -180,6 +180,22 @@ class Nuclide:
         """Heating number (MeV*barn) at energy (MeV)."""
         return self._nuc.xs_heating(energy)
 
+    def xs_values(self, reaction, energies):
+        """Evaluate a reaction over energies in one C call."""
+        import numpy as np
+        values = np.ascontiguousarray(energies, dtype=float)
+        if isinstance(reaction, bool):
+            raise TypeError("reaction must be a name or MT integer, not bool")
+        if isinstance(reaction, int):
+            return self._nuc.xs_values(3, reaction, values)
+        kinds = {"total": (0, 0), "absorption": (1, 0), "elastic": (2, 0),
+                 "fission": (3, 18), "capture": (3, 102), "heating": (4, 0)}
+        try:
+            kind, mt = kinds[str(reaction).lower()]
+        except KeyError as exc:
+            raise ValueError(f"unknown reaction {reaction!r}") from exc
+        return self._nuc.xs_values(kind, mt, values)
+
     def heating_per_collision(self, energy: float) -> float:
         """Average energy deposited per collision (MeV)."""
         return self._nuc.heating_per_collision(energy)

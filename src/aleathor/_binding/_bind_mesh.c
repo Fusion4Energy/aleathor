@@ -68,15 +68,16 @@ static PyObject* AleaTHORSystem_mesh_sample(AleaTHORSystemObject* self, PyObject
     double x_min = 0, x_max = 0, y_min = 0, y_max = 0, z_min = 0, z_max = 0;
     int void_material_id = 0;
     double auto_pad = 0.01;
+    int as_buffers = 0;
 
     static char* kwlist[] = {"nx", "ny", "nz",
                              "x_min", "x_max", "y_min", "y_max", "z_min", "z_max",
-                             "void_material_id", "auto_pad", NULL};
+                             "void_material_id", "auto_pad", "_as_buffers", NULL};
 
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|iiiddddddid", kwlist,
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|iiiddddddidp", kwlist,
             &nx, &ny, &nz,
             &x_min, &x_max, &y_min, &y_max, &z_min, &z_max,
-            &void_material_id, &auto_pad)) return NULL;
+            &void_material_id, &auto_pad, &as_buffers)) return NULL;
     if (!self->sys) {
         PyErr_SetString(PyExc_RuntimeError, "System not initialized");
         return NULL;
@@ -106,16 +107,26 @@ static PyObject* AleaTHORSystem_mesh_sample(AleaTHORSystemObject* self, PyObject
     /* Build result dict */
     Py_ssize_t total = (Py_ssize_t)mesh->nx * mesh->ny * mesh->nz;
 
-    PyObject* mat_ids = PyList_New(total);
-    PyObject* cell_ids = PyList_New(total);
+    PyObject* mat_ids = as_buffers
+        ? grid_array_from_owned_data(mesh->material_ids, total, NPY_INT)
+        : PyList_New(total);
+    PyObject* cell_ids = as_buffers
+        ? grid_array_from_owned_data(mesh->cell_ids, total, NPY_INT)
+        : PyList_New(total);
     if (!mat_ids || !cell_ids) {
         Py_XDECREF(mat_ids); Py_XDECREF(cell_ids);
+        if (as_buffers) {
+            mesh->material_ids = NULL;
+            mesh->cell_ids = NULL;
+        }
         alea_mesh_result_free(mesh);
         return NULL;
     }
-    for (Py_ssize_t i = 0; i < total; i++) {
-        PyList_SET_ITEM(mat_ids, i, PyLong_FromLong(mesh->material_ids[i]));
-        PyList_SET_ITEM(cell_ids, i, PyLong_FromLong(mesh->cell_ids[i]));
+    if (!as_buffers) {
+        for (Py_ssize_t i = 0; i < total; i++) {
+            PyList_SET_ITEM(mat_ids, i, PyLong_FromLong(mesh->material_ids[i]));
+            PyList_SET_ITEM(cell_ids, i, PyLong_FromLong(mesh->cell_ids[i]));
+        }
     }
 
     /* Node positions */
@@ -125,6 +136,10 @@ static PyObject* AleaTHORSystem_mesh_sample(AleaTHORSystemObject* self, PyObject
     if (!x_nodes || !y_nodes || !z_nodes) {
         Py_XDECREF(mat_ids); Py_XDECREF(cell_ids);
         Py_XDECREF(x_nodes); Py_XDECREF(y_nodes); Py_XDECREF(z_nodes);
+        if (as_buffers) {
+            mesh->material_ids = NULL;
+            mesh->cell_ids = NULL;
+        }
         alea_mesh_result_free(mesh);
         return NULL;
     }
@@ -145,6 +160,11 @@ static PyObject* AleaTHORSystem_mesh_sample(AleaTHORSystemObject* self, PyObject
         "ny", mesh->ny,
         "nz", mesh->nz);
 
+    if (as_buffers) {
+        /* Ownership moved into the NumPy arrays' base capsules. */
+        mesh->material_ids = NULL;
+        mesh->cell_ids = NULL;
+    }
     alea_mesh_result_free(mesh);
     return result;
 }

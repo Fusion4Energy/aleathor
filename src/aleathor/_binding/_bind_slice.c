@@ -122,19 +122,98 @@ static int parse_grid_error_mode(const char* error_mode,
     return -1;
 }
 
-/* Return a contiguous byte buffer for the internal plotting fast path.  The
- * public slice.grid() API continues to return lists; model.plot() asks for
- * these buffers and wraps them with numpy.frombuffer without creating one
- * Python integer per sample. */
-static PyObject* grid_buffer_from_array(const void* values,
-                                        Py_ssize_t count,
-                                        size_t item_size) {
-    if (count < 0 || (size_t)count > PY_SSIZE_T_MAX / item_size) {
+/* Transfer a malloc-owned result buffer into a one-dimensional NumPy array.
+ * The array's base capsule frees the C allocation when the last Python view
+ * dies, so no intermediate bytes object or full-grid copy is needed. */
+static void free_grid_array_data(PyObject* capsule) {
+    free(PyCapsule_GetPointer(capsule, "aleathor.grid_array"));
+}
+
+static PyObject* grid_array_from_owned_data(void* values, Py_ssize_t count,
+                                            int typenum) {
+    if (count < 0) {
+        free(values);
         PyErr_SetString(PyExc_OverflowError, "grid is too large");
         return NULL;
     }
-    return PyBytes_FromStringAndSize((const char*)values,
-                                     count * (Py_ssize_t)item_size);
+    npy_intp dims[1] = {count};
+    PyObject* array = PyArray_SimpleNewFromData(1, dims, typenum, values);
+    if (!array) {
+        free(values);
+        return NULL;
+    }
+    PyObject* capsule = PyCapsule_New(values, "aleathor.grid_array",
+                                      free_grid_array_data);
+    if (!capsule) {
+        Py_DECREF(array);
+        free(values);
+        return NULL;
+    }
+    if (PyArray_SetBaseObject((PyArrayObject*)array, capsule) < 0) {
+        Py_DECREF(capsule);
+        Py_DECREF(array);
+        free(values);
+        return NULL;
+    }
+    return array;
+}
+
+static int copy_int_values(PyObject* source, int* target, Py_ssize_t count,
+                           const char* name) {
+    if (PyList_Check(source)) {
+        if (PyList_Size(source) != count) goto bad_size;
+        for (Py_ssize_t i = 0; i < count; i++) {
+            target[i] = (int)PyLong_AsLong(PyList_GET_ITEM(source, i));
+            if (PyErr_Occurred()) return -1;
+        }
+        return 0;
+    }
+    Py_buffer view;
+    if (PyObject_GetBuffer(source, &view, PyBUF_CONTIG_RO) != 0) {
+        PyErr_Clear();
+        PyErr_Format(PyExc_TypeError, "%s must be a list or contiguous int buffer", name);
+        return -1;
+    }
+    if (view.len != count * (Py_ssize_t)sizeof(*target)) {
+        PyBuffer_Release(&view);
+        goto bad_size;
+    }
+    memcpy(target, view.buf, (size_t)view.len);
+    PyBuffer_Release(&view);
+    return 0;
+
+bad_size:
+    PyErr_Format(PyExc_ValueError, "%s size must equal grid dimensions", name);
+    return -1;
+}
+
+static int copy_u8_values(PyObject* source, uint8_t* target, Py_ssize_t count,
+                          const char* name) {
+    if (PyList_Check(source)) {
+        if (PyList_Size(source) != count) goto bad_size;
+        for (Py_ssize_t i = 0; i < count; i++) {
+            target[i] = (uint8_t)PyLong_AsLong(PyList_GET_ITEM(source, i));
+            if (PyErr_Occurred()) return -1;
+        }
+        return 0;
+    }
+    Py_buffer view;
+    if (PyObject_GetBuffer(source, &view, PyBUF_CONTIG_RO) != 0) {
+        PyErr_Clear();
+        PyErr_Format(PyExc_TypeError, "%s must be a list or contiguous uint8 buffer", name);
+        return -1;
+    }
+    if (view.len != count * (Py_ssize_t)sizeof(*target)) {
+        PyBuffer_Release(&view);
+        goto bad_size;
+    }
+    memcpy(target, view.buf, (size_t)view.len);
+    PyBuffer_Release(&view);
+    return 0;
+
+bad_size:
+    PyErr_Format(PyExc_ValueError, "%s size must equal grid dimensions", name);
+    return -1;
 }
 
 /* After find_cells_grid_coverage has produced cell_ids + coverage + errors,
@@ -726,10 +805,10 @@ static PyObject* AleaTHORSystem_find_cells_grid(AleaTHORSystemObject* self, PyOb
 
     /* Build result lists */
     PyObject* cell_list = as_buffers
-        ? grid_buffer_from_array(cell_ids, nu * nv, sizeof(*cell_ids))
+        ? grid_array_from_owned_data(cell_ids, nu * nv, NPY_INT)
         : PyList_New(nu * nv);
     PyObject* mat_list = as_buffers
-        ? grid_buffer_from_array(mat_ids, nu * nv, sizeof(*mat_ids))
+        ? grid_array_from_owned_data(mat_ids, nu * nv, NPY_INT)
         : PyList_New(nu * nv);
     if (!as_buffers) {
         for (int i = 0; i < nu * nv; i++) {
@@ -741,7 +820,7 @@ static PyObject* AleaTHORSystem_find_cells_grid(AleaTHORSystemObject* self, PyOb
     PyObject* error_list = NULL;
     if (detect_errors && errors) {
         error_list = as_buffers
-            ? grid_buffer_from_array(errors, nu * nv, sizeof(*errors))
+            ? grid_array_from_owned_data(errors, nu * nv, NPY_UBYTE)
             : PyList_New(nu * nv);
         if (!as_buffers) {
             for (int i = 0; i < nu * nv; i++) {
@@ -754,10 +833,10 @@ static PyObject* AleaTHORSystem_find_cells_grid(AleaTHORSystemObject* self, PyOb
     PyObject* component_list = NULL;
     if (detect_errors && coverage) {
         coverage_list = as_buffers
-            ? grid_buffer_from_array(coverage, nu * nv, sizeof(*coverage))
+            ? grid_array_from_owned_data(coverage, nu * nv, NPY_UBYTE)
             : PyList_New(nu * nv);
         secondary_list = as_buffers
-            ? grid_buffer_from_array(secondary_ids, nu * nv, sizeof(*secondary_ids))
+            ? grid_array_from_owned_data(secondary_ids, nu * nv, NPY_INT)
             : PyList_New(nu * nv);
         if (!as_buffers) {
             for (int i = 0; i < nu * nv; i++) {
@@ -769,11 +848,9 @@ static PyObject* AleaTHORSystem_find_cells_grid(AleaTHORSystemObject* self, PyOb
                                                 coverage, nu, nv);
     }
 
-    free(cell_ids);
-    free(mat_ids);
-    free(errors);
-    free(coverage);
-    free(secondary_ids);
+    if (!as_buffers) {
+        free(cell_ids); free(mat_ids); free(errors); free(coverage); free(secondary_ids);
+    }
 
     PyObject* result = PyDict_New();
     PyDict_SetItemString(result, "cell_ids", cell_list);
@@ -876,10 +953,10 @@ static PyObject* AleaTHORSystem_find_cells_grid_z(AleaTHORSystemObject* self, Py
 
     /* Create lists for results */
     PyObject* cell_list = as_buffers
-        ? grid_buffer_from_array(cell_ids, nx * ny, sizeof(*cell_ids))
+        ? grid_array_from_owned_data(cell_ids, nx * ny, NPY_INT)
         : PyList_New(nx * ny);
     PyObject* mat_list = as_buffers
-        ? grid_buffer_from_array(mat_ids, nx * ny, sizeof(*mat_ids))
+        ? grid_array_from_owned_data(mat_ids, nx * ny, NPY_INT)
         : PyList_New(nx * ny);
     if (!as_buffers) {
         for (int i = 0; i < nx * ny; i++) {
@@ -891,7 +968,7 @@ static PyObject* AleaTHORSystem_find_cells_grid_z(AleaTHORSystemObject* self, Py
     PyObject* error_list = NULL;
     if (detect_errors && errors) {
         error_list = as_buffers
-            ? grid_buffer_from_array(errors, nx * ny, sizeof(*errors))
+            ? grid_array_from_owned_data(errors, nx * ny, NPY_UBYTE)
             : PyList_New(nx * ny);
         if (!as_buffers) {
             for (int i = 0; i < nx * ny; i++) {
@@ -904,10 +981,10 @@ static PyObject* AleaTHORSystem_find_cells_grid_z(AleaTHORSystemObject* self, Py
     PyObject* component_list = NULL;
     if (detect_errors && coverage) {
         coverage_list = as_buffers
-            ? grid_buffer_from_array(coverage, nx * ny, sizeof(*coverage))
+            ? grid_array_from_owned_data(coverage, nx * ny, NPY_UBYTE)
             : PyList_New(nx * ny);
         secondary_list = as_buffers
-            ? grid_buffer_from_array(secondary_ids, nx * ny, sizeof(*secondary_ids))
+            ? grid_array_from_owned_data(secondary_ids, nx * ny, NPY_INT)
             : PyList_New(nx * ny);
         if (!as_buffers) {
             for (int i = 0; i < nx * ny; i++) {
@@ -919,11 +996,9 @@ static PyObject* AleaTHORSystem_find_cells_grid_z(AleaTHORSystemObject* self, Py
                                                 coverage, nx, ny);
     }
 
-    free(cell_ids);
-    free(mat_ids);
-    free(errors);
-    free(coverage);
-    free(secondary_ids);
+    if (!as_buffers) {
+        free(cell_ids); free(mat_ids); free(errors); free(coverage); free(secondary_ids);
+    }
 
     PyObject* result = PyDict_New();
     PyDict_SetItemString(result, "cell_ids", cell_list);
@@ -1022,8 +1097,8 @@ static PyObject* AleaTHORSystem_find_cells_grid_y(AleaTHORSystemObject* self, Py
                                                errors);
     }
 
-    PyObject* cell_list = as_buffers ? grid_buffer_from_array(cell_ids, nx * nz, sizeof(*cell_ids)) : PyList_New(nx * nz);
-    PyObject* mat_list = as_buffers ? grid_buffer_from_array(mat_ids, nx * nz, sizeof(*mat_ids)) : PyList_New(nx * nz);
+    PyObject* cell_list = as_buffers ? grid_array_from_owned_data(cell_ids, nx * nz, NPY_INT) : PyList_New(nx * nz);
+    PyObject* mat_list = as_buffers ? grid_array_from_owned_data(mat_ids, nx * nz, NPY_INT) : PyList_New(nx * nz);
     if (!as_buffers) for (int i = 0; i < nx * nz; i++) {
         PyList_SET_ITEM(cell_list, i, PyLong_FromLong(cell_ids[i]));
         PyList_SET_ITEM(mat_list, i, PyLong_FromLong(mat_ids[i]));
@@ -1031,7 +1106,7 @@ static PyObject* AleaTHORSystem_find_cells_grid_y(AleaTHORSystemObject* self, Py
 
     PyObject* error_list = NULL;
     if (detect_errors && errors) {
-        error_list = as_buffers ? grid_buffer_from_array(errors, nx * nz, sizeof(*errors)) : PyList_New(nx * nz);
+        error_list = as_buffers ? grid_array_from_owned_data(errors, nx * nz, NPY_UBYTE) : PyList_New(nx * nz);
         if (!as_buffers) for (int i = 0; i < nx * nz; i++) {
             PyList_SET_ITEM(error_list, i, PyLong_FromLong(errors[i]));
         }
@@ -1040,8 +1115,8 @@ static PyObject* AleaTHORSystem_find_cells_grid_y(AleaTHORSystemObject* self, Py
     PyObject* secondary_list = NULL;
     PyObject* component_list = NULL;
     if (detect_errors && coverage) {
-        coverage_list = as_buffers ? grid_buffer_from_array(coverage, nx * nz, sizeof(*coverage)) : PyList_New(nx * nz);
-        secondary_list = as_buffers ? grid_buffer_from_array(secondary_ids, nx * nz, sizeof(*secondary_ids)) : PyList_New(nx * nz);
+        coverage_list = as_buffers ? grid_array_from_owned_data(coverage, nx * nz, NPY_UBYTE) : PyList_New(nx * nz);
+        secondary_list = as_buffers ? grid_array_from_owned_data(secondary_ids, nx * nz, NPY_INT) : PyList_New(nx * nz);
         if (!as_buffers) for (int i = 0; i < nx * nz; i++) {
             PyList_SET_ITEM(coverage_list, i, PyLong_FromLong(coverage[i]));
             PyList_SET_ITEM(secondary_list, i, PyLong_FromLong(secondary_ids[i]));
@@ -1050,11 +1125,9 @@ static PyObject* AleaTHORSystem_find_cells_grid_y(AleaTHORSystemObject* self, Py
                                                 coverage, nx, nz);
     }
 
-    free(cell_ids);
-    free(mat_ids);
-    free(errors);
-    free(coverage);
-    free(secondary_ids);
+    if (!as_buffers) {
+        free(cell_ids); free(mat_ids); free(errors); free(coverage); free(secondary_ids);
+    }
 
     PyObject* result = PyDict_New();
     PyDict_SetItemString(result, "cell_ids", cell_list);
@@ -1153,8 +1226,8 @@ static PyObject* AleaTHORSystem_find_cells_grid_x(AleaTHORSystemObject* self, Py
                                                errors);
     }
 
-    PyObject* cell_list = as_buffers ? grid_buffer_from_array(cell_ids, ny * nz, sizeof(*cell_ids)) : PyList_New(ny * nz);
-    PyObject* mat_list = as_buffers ? grid_buffer_from_array(mat_ids, ny * nz, sizeof(*mat_ids)) : PyList_New(ny * nz);
+    PyObject* cell_list = as_buffers ? grid_array_from_owned_data(cell_ids, ny * nz, NPY_INT) : PyList_New(ny * nz);
+    PyObject* mat_list = as_buffers ? grid_array_from_owned_data(mat_ids, ny * nz, NPY_INT) : PyList_New(ny * nz);
     if (!as_buffers) for (int i = 0; i < ny * nz; i++) {
         PyList_SET_ITEM(cell_list, i, PyLong_FromLong(cell_ids[i]));
         PyList_SET_ITEM(mat_list, i, PyLong_FromLong(mat_ids[i]));
@@ -1162,7 +1235,7 @@ static PyObject* AleaTHORSystem_find_cells_grid_x(AleaTHORSystemObject* self, Py
 
     PyObject* error_list = NULL;
     if (detect_errors && errors) {
-        error_list = as_buffers ? grid_buffer_from_array(errors, ny * nz, sizeof(*errors)) : PyList_New(ny * nz);
+        error_list = as_buffers ? grid_array_from_owned_data(errors, ny * nz, NPY_UBYTE) : PyList_New(ny * nz);
         if (!as_buffers) for (int i = 0; i < ny * nz; i++) {
             PyList_SET_ITEM(error_list, i, PyLong_FromLong(errors[i]));
         }
@@ -1171,8 +1244,8 @@ static PyObject* AleaTHORSystem_find_cells_grid_x(AleaTHORSystemObject* self, Py
     PyObject* secondary_list = NULL;
     PyObject* component_list = NULL;
     if (detect_errors && coverage) {
-        coverage_list = as_buffers ? grid_buffer_from_array(coverage, ny * nz, sizeof(*coverage)) : PyList_New(ny * nz);
-        secondary_list = as_buffers ? grid_buffer_from_array(secondary_ids, ny * nz, sizeof(*secondary_ids)) : PyList_New(ny * nz);
+        coverage_list = as_buffers ? grid_array_from_owned_data(coverage, ny * nz, NPY_UBYTE) : PyList_New(ny * nz);
+        secondary_list = as_buffers ? grid_array_from_owned_data(secondary_ids, ny * nz, NPY_INT) : PyList_New(ny * nz);
         if (!as_buffers) for (int i = 0; i < ny * nz; i++) {
             PyList_SET_ITEM(coverage_list, i, PyLong_FromLong(coverage[i]));
             PyList_SET_ITEM(secondary_list, i, PyLong_FromLong(secondary_ids[i]));
@@ -1181,11 +1254,9 @@ static PyObject* AleaTHORSystem_find_cells_grid_x(AleaTHORSystemObject* self, Py
                                                 coverage, ny, nz);
     }
 
-    free(cell_ids);
-    free(mat_ids);
-    free(errors);
-    free(coverage);
-    free(secondary_ids);
+    if (!as_buffers) {
+        free(cell_ids); free(mat_ids); free(errors); free(coverage); free(secondary_ids);
+    }
 
     PyObject* result = PyDict_New();
     PyDict_SetItemString(result, "cell_ids", cell_list);
@@ -1232,24 +1303,11 @@ static PyObject* AleaTHORSystem_find_label_positions(AleaTHORSystemObject* self,
         return NULL;
     }
 
-    /* Convert Python list to C array */
-    if (!PyList_Check(ids_obj)) {
-        PyErr_SetString(PyExc_TypeError, "ids must be a list");
-        return NULL;
-    }
-
-    Py_ssize_t list_size = PyList_Size(ids_obj);
-    if (list_size != width * height) {
-        PyErr_SetString(PyExc_ValueError, "ids list size must equal width * height");
-        return NULL;
-    }
-
     int* ids = malloc(width * height * sizeof(int));
     if (!ids) return PyErr_NoMemory();
-
-    for (Py_ssize_t i = 0; i < list_size; i++) {
-        PyObject* item = PyList_GET_ITEM(ids_obj, i);
-        ids[i] = (int)PyLong_AsLong(item);
+    if (copy_int_values(ids_obj, ids, (Py_ssize_t)width * height, "ids") < 0) {
+        free(ids);
+        return NULL;
     }
 
     /* Call C function */
@@ -1303,19 +1361,16 @@ static PyObject* AleaTHORSystem_check_grid_overlaps(AleaTHORSystemObject* self, 
     if (!PyArg_ParseTuple(normal_obj, "ddd", &nx, &ny, &nz)) return NULL;
     if (!PyArg_ParseTuple(up_obj, "ddd", &ux, &uy, &uz)) return NULL;
 
-    if (!PyList_Check(cell_ids_obj) || !PyList_Check(errors_obj)) {
-        PyErr_SetString(PyExc_TypeError, "cell_ids and errors must be lists");
-        return NULL;
-    }
-
     Py_ssize_t size = nu * nv;
     int* cell_ids = malloc(size * sizeof(int));
     uint8_t* errors = malloc(size * sizeof(uint8_t));
     if (!cell_ids || !errors) { free(cell_ids); free(errors); return PyErr_NoMemory(); }
 
-    for (Py_ssize_t i = 0; i < size; i++) {
-        cell_ids[i] = (int)PyLong_AsLong(PyList_GET_ITEM(cell_ids_obj, i));
-        errors[i] = (uint8_t)PyLong_AsLong(PyList_GET_ITEM(errors_obj, i));
+    if (copy_int_values(cell_ids_obj, cell_ids, size, "cell_ids") < 0 ||
+        copy_u8_values(errors_obj, errors, size, "errors") < 0) {
+        free(cell_ids);
+        free(errors);
+        return NULL;
     }
 
     alea_slice_view_t view;

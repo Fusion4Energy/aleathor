@@ -629,7 +629,7 @@ plot_slice_filled(
 ) -> Axes
 ```
 
-Grid-based filled plot with contour lines. The recommended way to visualize geometry slices. Low-level grids natively support `color_by="cell"` and `color_by="material"`; derived fields such as density and universe are added automatically by `model.plot()`. Use `show_legend=True` for categorical colors and `show_colorbar=True` for continuous colors.
+Grid-based filled plot with contour lines. The recommended way to visualize geometry slices. Low-level grids natively support `color_by="cell"` and `color_by="material"`; derived fields such as density and universe are added automatically by `model.plot()`. `model.plot()` retains categorical cell/material/universe/fill colors for the lifetime of a model, including across slice positions and `plot_views()` calls. Use `show_legend=True` for categorical colors and `show_colorbar=True` for continuous colors.
 
 ### plot_ray_path
 
@@ -746,8 +746,8 @@ Sample the geometry on a structured mesh without writing to file. Returns a dict
 
 | Key | Type | Description |
 |-----|------|-------------|
-| `material_ids` | `list[int]` | Material at each element (nx*ny*nz, Z-major order) |
-| `cell_ids` | `list[int]` | Cell ID at each element |
+| `material_ids` | `numpy.ndarray` (`intc`) | Material at each element (nx*ny*nz, Z-major order) |
+| `cell_ids` | `numpy.ndarray` (`intc`) | Cell ID at each element |
 | `x_nodes` | `list[float]` | X node positions (nx+1 values) |
 | `y_nodes` | `list[float]` | Y node positions (ny+1 values) |
 | `z_nodes` | `list[float]` | Z node positions (nz+1 values) |

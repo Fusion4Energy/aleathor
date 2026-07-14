@@ -18,6 +18,13 @@
 #include <Python.h>
 #include <structmember.h>
 #include <stdint.h>
+#define NPY_NO_DEPRECATED_API NPY_1_7_API_VERSION
+#include <numpy/arrayobject.h>
+/* numpy/complex.h defines I as the imaginary-unit macro; libalea's public
+ * quadric API has a parameter named I. */
+#ifdef I
+#undef I
+#endif
 #ifdef _OPENMP
 #include <omp.h>
 #endif
