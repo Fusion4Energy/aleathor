@@ -105,42 +105,40 @@ def _grid_shape(grid: Dict[str, Any]) -> Tuple[int, int]:
     raise ValueError("cannot determine grid shape")
 
 
-def _ensure_color_fields(model, grid: Dict[str, Any]) -> None:
+def ensure_cell_fields(model, grid: Dict[str, Any]) -> None:
+    """Add derived fields by looking up each distinct cell only once."""
+    required = ("densities", "universe_ids", "fill_universe_ids", "importances")
+    if all(key in grid for key in required):
+        return
     cell_ids = grid.get("cell_ids")
     if cell_ids is None:
         return
-    cache = {}
-    densities = []
-    universe_ids = []
-    fill_ids = []
-    importances = []
-    for cell_id in cell_ids:
+    ids = np.asarray(cell_ids)
+    unique, inverse = np.unique(ids, return_inverse=True)
+    densities = np.zeros(unique.size, dtype=float)
+    universe_ids = np.full(unique.size, -1, dtype=np.intc)
+    fill_ids = np.zeros(unique.size, dtype=np.intc)
+    importances = np.zeros(unique.size, dtype=float)
+    for index, cell_id in enumerate(unique):
         if cell_id < 0:
-            densities.append(0.0)
-            universe_ids.append(-1)
-            fill_ids.append(0)
-            importances.append(0.0)
             continue
-        if cell_id not in cache:
-            try:
-                cell = model.get_cell(cell_id)
-                cache[cell_id] = (
-                    cell.density,
-                    cell.universe,
-                    cell.fill or 0,
-                    getattr(cell, "importance", 1.0),
-                )
-            except KeyError:
-                cache[cell_id] = (0.0, -1, 0, 0.0)
-        density, universe_id, fill_id, importance = cache[cell_id]
-        densities.append(density)
-        universe_ids.append(universe_id)
-        fill_ids.append(fill_id)
-        importances.append(importance)
-    grid.setdefault("densities", densities)
-    grid.setdefault("universe_ids", universe_ids)
-    grid.setdefault("fill_universe_ids", fill_ids)
-    grid.setdefault("importances", importances)
+        try:
+            cell = model.get_cell(int(cell_id))
+            densities[index] = getattr(cell, "density", 0.0)
+            universe_ids[index] = getattr(cell, "universe", -1)
+            fill_ids[index] = getattr(cell, "fill", 0) or 0
+            importances[index] = getattr(cell, "importance", 1.0)
+        except KeyError:
+            continue
+    grid.setdefault("densities", densities[inverse])
+    grid.setdefault("universe_ids", universe_ids[inverse])
+    grid.setdefault("fill_universe_ids", fill_ids[inverse])
+    grid.setdefault("importances", importances[inverse])
+
+
+def _ensure_color_fields(model, grid: Dict[str, Any]) -> None:
+    """Backward-compatible private alias for derived viewer fields."""
+    ensure_cell_fields(model, grid)
 
 
 class ColorMapper:

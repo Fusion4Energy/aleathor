@@ -27,6 +27,7 @@ class PanelBokehBackend:
     # latest Panel backend live for a SliceViewer; call viewer.show() again to
     # create a fresh display in another notebook cell.
     single_document = True
+    _RANGE_RENDER_DEBOUNCE_MS = 100
 
     def __init__(self):
         self.figure = None
@@ -51,6 +52,8 @@ class PanelBokehBackend:
         self._syncing_controls = False
         self._bounds_widgets = None
         self._controls = None
+        self._pn = None
+        self._pending_range_callback = None
 
     def show(self, viewer):
         try:
@@ -65,6 +68,7 @@ class PanelBokehBackend:
             ) from exc
 
         pn.extension(raw_css=[_fullscreen_css()])
+        self._pn = pn
         self._viewer = viewer
         result = viewer.render()
 
@@ -237,6 +241,8 @@ class PanelBokehBackend:
 
     def update_image(self, result):
         self._update_sources(result)
+        if self.contour_renderer is not None:
+            self.contour_renderer.visible = result.contour_mode == "vector"
         if self.figure is not None:
             self._set_dimensions(result.extent)
             self._set_ranges(result.extent)
@@ -254,6 +260,7 @@ class PanelBokehBackend:
             self.status.object = "Rendering..."
 
     def _render_current_view(self):
+        self._cancel_pending_range_render()
         if self._viewer is None:
             return None
         try:
@@ -521,8 +528,36 @@ class PanelBokehBackend:
         self.set_busy(True)
         self._viewer.state.bounds = bounds
         _recenter_arbitrary_plane_viewport(self._viewer)
-        self._render_current_view()
         self._sync_viewport_controls_from_state(self._viewer)
+        self._schedule_range_render()
+
+    def _cancel_pending_range_render(self) -> None:
+        callback = self._pending_range_callback
+        if callback is None:
+            return
+        doc = getattr(getattr(self._pn, "state", None), "curdoc", None)
+        if doc is not None:
+            try:
+                doc.remove_timeout_callback(callback)
+            except (KeyError, ValueError):
+                pass
+        self._pending_range_callback = None
+
+    def _schedule_range_render(self) -> None:
+        """Coalesce noisy Bokeh range events into one settled render."""
+        self._cancel_pending_range_render()
+        doc = getattr(getattr(self._pn, "state", None), "curdoc", None)
+        if doc is None:
+            # Preserve deterministic behavior in non-Panel contexts and tests.
+            self._render_current_view()
+            return
+
+        def _render_when_settled():
+            self._pending_range_callback = None
+            self._render_current_view()
+
+        self._pending_range_callback = doc.add_timeout_callback(
+            _render_when_settled, self._RANGE_RENDER_DEBOUNCE_MS)
 
     def _set_bounds_widgets(self, u0, u1, v0, v1) -> None:
         if self._bounds_widgets is None:

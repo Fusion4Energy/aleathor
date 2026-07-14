@@ -115,6 +115,53 @@ def test_render_service_can_disable_contours(simple_model, bounds_xy):
     assert result.contour_segments == []
 
 
+def test_render_service_raster_contours_do_not_create_segments(simple_model, bounds_xy):
+    from aleathor.viewer import RenderRequest, SlicePlane, SliceRenderService
+
+    service = SliceRenderService(simple_model)
+    result = service.render(RenderRequest(
+        plane=SlicePlane.from_axis("z", 0.0),
+        bounds=bounds_xy,
+        pixel_size=(20, 15),
+        color_by="material",
+        contour_mode="raster",
+    ))
+
+    assert result.contour_mode == "raster"
+    assert result.contour_segments == []
+    assert result.stats.contours_s >= 0.0
+
+
+def test_render_service_auto_uses_raster_for_dense_contours():
+    import numpy as np
+    from aleathor.viewer import RenderRequest, SlicePlane, SliceRenderService
+
+    class Slice:
+        def grid(self, **kwargs):
+            n = 101
+            values = np.indices((n, n)).sum(axis=0).ravel() % 2
+            return {
+                "nx": n, "ny": n,
+                "x_min": 0.0, "x_max": float(n),
+                "y_min": 0.0, "y_max": float(n),
+                "cell_ids": values,
+                "material_ids": values,
+            }
+
+    class Model:
+        slice = Slice()
+
+    service = SliceRenderService(Model())
+    result = service.render(RenderRequest(
+        plane=SlicePlane.from_axis("z", 0.0),
+        bounds=(0.0, 101.0, 0.0, 101.0),
+        pixel_size=(101, 101),
+    ))
+
+    assert result.contour_mode == "raster"
+    assert result.contour_segments == []
+
+
 def test_grid_contour_segments_detect_boundaries():
     from aleathor.viewer.render import _grid_contour_segments
 
@@ -931,6 +978,47 @@ def test_panel_ranges_update_preserves_requested_sample_size(simple_model):
 
     assert backend._viewer.state.bounds == (-1.0, 1.0, -2.0, 2.0)
     assert backend._viewer.state.pixel_size == (1000, 1000)
+
+
+def test_panel_range_updates_are_coalesced_with_a_document(simple_model):
+    from types import SimpleNamespace
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.backends.panel_bokeh import PanelBokehBackend
+
+    class Document:
+        def __init__(self):
+            self.callbacks = []
+
+        def add_timeout_callback(self, callback, timeout):
+            self.callbacks.append((callback, timeout))
+            return callback
+
+        def remove_timeout_callback(self, callback):
+            self.callbacks = [item for item in self.callbacks if item[0] is not callback]
+
+    class Backend(PanelBokehBackend):
+        def __init__(self):
+            super().__init__()
+            self.renders = 0
+
+        def _render_current_view(self):
+            self.renders += 1
+
+    doc = Document()
+    backend = Backend()
+    backend._pn = SimpleNamespace(state=SimpleNamespace(curdoc=doc))
+    backend._viewer = SliceViewer(simple_model, pixel_size=(4, 4))
+    backend.figure = SimpleNamespace()
+
+    backend._ranges_updated(SimpleNamespace(x0=0.0, x1=1.0, y0=0.0, y1=1.0))
+    backend._ranges_updated(SimpleNamespace(x0=1.0, x1=2.0, y0=1.0, y1=2.0))
+
+    assert backend.renders == 0
+    assert len(doc.callbacks) == 1
+    callback, timeout = doc.callbacks[0]
+    assert timeout == backend._RANGE_RENDER_DEBOUNCE_MS
+    callback()
+    assert backend.renders == 1
 
 
 def test_panel_recenter_custom_plane_viewport_updates_origin(simple_model):

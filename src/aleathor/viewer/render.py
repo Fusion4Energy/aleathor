@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from .cache import GridCache
-from .colors import ColorMapper, LegendEntry
+from .colors import ColorMapper, LegendEntry, ensure_cell_fields
 from .plane import SlicePlane
 
 
@@ -29,6 +29,7 @@ class RenderRequest:
     error_mode: str = "none"
     max_pixels: int = 1_000_000
     show_contours: bool = True
+    contour_mode: str = "auto"
     label_by: str = "none"
     label_min_pixels: int = 100
     request_id: int = 0
@@ -39,6 +40,12 @@ class RenderStats:
     elapsed_s: float
     resolution: Tuple[int, int]
     cells_sampled: int
+    sample_s: float = 0.0
+    color_s: float = 0.0
+    contours_s: float = 0.0
+    labels_s: float = 0.0
+    contour_segments: int = 0
+    contour_mode: str = "none"
 
 
 @dataclass
@@ -51,6 +58,7 @@ class RenderResult:
     grid_ref: Optional[str] = None
     contour_segments: Optional[List[Tuple[Tuple[float, float], Tuple[float, float]]]] = None
     labels: Optional[List[Dict[str, Any]]] = None
+    contour_mode: str = "none"
 
 
 class SliceRenderService:
@@ -69,18 +77,28 @@ class SliceRenderService:
             request.device_pixel_ratio,
             request.max_pixels,
         )
+        phase_started = perf_counter()
         grid = self._sample_grid(request, resolution)
+        sample_s = perf_counter() - phase_started
+        phase_started = perf_counter()
         image, legend = self.color_mapper.map_grid(
             self.model, grid, color_by=request.color_by)
         if request.error_mode != "none":
             image = self.color_mapper.apply_errors(image, grid)
+        color_s = perf_counter() - phase_started
         grid_ref = self.cache.put(grid)
         contour_segments = []
+        contour_mode = "none"
+        phase_started = perf_counter()
         if request.show_contours:
-            contour_segments = _grid_contour_segments(
-                grid, _normalized_line_by(request.line_by, request.color_by), self.model)
+            contour_segments, contour_mode = _render_contours(
+                image, grid, _normalized_line_by(request.line_by, request.color_by),
+                self.model, request.contour_mode)
+        contours_s = perf_counter() - phase_started
+        phase_started = perf_counter()
         labels = _grid_labels(
             self.model, grid, request.label_by, request.label_min_pixels)
+        labels_s = perf_counter() - phase_started
         return RenderResult(
             request_id=request.request_id,
             image_rgba=image,
@@ -90,10 +108,17 @@ class SliceRenderService:
                 elapsed_s=perf_counter() - started,
                 resolution=resolution,
                 cells_sampled=resolution[0] * resolution[1],
+                sample_s=sample_s,
+                color_s=color_s,
+                contours_s=contours_s,
+                labels_s=labels_s,
+                contour_segments=len(contour_segments),
+                contour_mode=contour_mode,
             ),
             grid_ref=grid_ref,
             contour_segments=contour_segments,
             labels=labels,
+            contour_mode=contour_mode,
         )
 
     def _sample_grid(
@@ -127,10 +152,8 @@ class SliceRenderService:
 def grid_array(grid: Dict[str, Any], key: str) -> np.ndarray:
     """Return ``grid[key]`` as an ndarray, converting and caching it in place.
 
-    The sampler returns per-pixel fields as Python lists. The color mapper and
-    the contour pass both consume them; converting on first access and storing
-    the array back means each field is turned into an ndarray at most once,
-    only when actually used (e.g. coloring by cell never converts material_ids).
+    Grid fields are normally NumPy arrays. The fallback also accepts external
+    list-based grids used by callers and tests.
     """
     value = grid[key]
     if not isinstance(value, np.ndarray):
@@ -156,36 +179,95 @@ def _capped_resolution(
     return max(1, int(width * factor)), max(1, int(height * factor))
 
 
-def _grid_contour_segments(
-    grid: Dict[str, Any],
-    color_by: str,
-    model=None,
-) -> List[Tuple[Tuple[float, float], Tuple[float, float]]]:
+_VECTOR_CONTOUR_SEGMENT_LIMIT = 10_000
+
+
+def _grid_boundary_masks(
+    grid: Dict[str, Any], color_by: str, model=None,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Return horizontal and vertical boundary masks for a sampled grid."""
     n_horiz, n_vert, h_min, h_max, v_min, v_max = _grid_geometry(grid)
     contour_ids = _contour_ids(grid, color_by, model)
-    ids = np.asarray(contour_ids).reshape(n_vert, n_horiz)  # already an ndarray
+    ids = np.asarray(contour_ids).reshape(n_vert, n_horiz)
+    horizontal = ids[:-1, :] != ids[1:, :]
+    vertical = ids[:, :-1] != ids[:, 1:]
+    return horizontal, vertical
+
+
+def _boundary_masks_to_segments(
+    horizontal: np.ndarray,
+    vertical: np.ndarray,
+    h_min: float, h_max: float, v_min: float, v_max: float,
+) -> List[Tuple[Tuple[float, float], Tuple[float, float]]]:
+    """Convert boundary masks to Bokeh's small-vector contour format."""
+    n_vert = horizontal.shape[0] + 1
+    n_horiz = horizontal.shape[1] if horizontal.ndim == 2 else vertical.shape[1] + 1
     dx = (h_max - h_min) / n_horiz
     dy = (v_max - v_min) / n_vert
     segments: List[Tuple[Tuple[float, float], Tuple[float, float]]] = []
 
     # Horizontal boundary segments between vertically adjacent cells. np.nonzero
     # returns indices in row-major (y, x) order, matching the original loops.
-    if n_vert > 1:
-        yb, xb = np.nonzero(ids[:-1, :] != ids[1:, :])
+    if horizontal.size:
+        yb, xb = np.nonzero(horizontal)
         x0 = (h_min + xb * dx).tolist()
         x1 = (h_min + (xb + 1) * dx).tolist()
         yv = (v_min + (yb + 1) * dy).tolist()
         segments.extend(zip(zip(x0, yv), zip(x1, yv)))
 
     # Vertical boundary segments between horizontally adjacent cells.
-    if n_horiz > 1:
-        yb, xb = np.nonzero(ids[:, :-1] != ids[:, 1:])
+    if vertical.size:
+        yb, xb = np.nonzero(vertical)
         xh = (h_min + (xb + 1) * dx).tolist()
         y0 = (v_min + yb * dy).tolist()
         y1 = (v_min + (yb + 1) * dy).tolist()
         segments.extend(zip(zip(xh, y0), zip(xh, y1)))
 
     return segments
+
+
+def _grid_contour_segments(
+    grid: Dict[str, Any],
+    color_by: str,
+    model=None,
+) -> List[Tuple[Tuple[float, float], Tuple[float, float]]]:
+    """Return vector contour segments for a sampled grid."""
+    _, _, h_min, h_max, v_min, v_max = _grid_geometry(grid)
+    horizontal, vertical = _grid_boundary_masks(grid, color_by, model)
+    return _boundary_masks_to_segments(
+        horizontal, vertical, h_min, h_max, v_min, v_max)
+
+
+def _composite_raster_contours(
+    image: np.ndarray, horizontal: np.ndarray, vertical: np.ndarray,
+) -> None:
+    """Overlay grid boundaries in-place without creating Bokeh line objects."""
+    edge = np.zeros(image.shape[:2], dtype=bool)
+    if horizontal.size:
+        edge[1:, :] |= horizontal
+    if vertical.size:
+        edge[:, 1:] |= vertical
+    image[edge] = (0, 0, 0, 255)
+
+
+def _render_contours(
+    image: np.ndarray, grid: Dict[str, Any], color_by: str, model,
+    mode: str,
+) -> Tuple[List[Tuple[Tuple[float, float], Tuple[float, float]]], str]:
+    """Render contours as Bokeh vectors or raster pixels according to policy."""
+    mode = str(mode).lower()
+    if mode not in {"auto", "vector", "raster"}:
+        raise ValueError("contour_mode must be 'auto', 'vector', or 'raster'")
+    horizontal, vertical = _grid_boundary_masks(grid, color_by, model)
+    count = int(horizontal.sum() + vertical.sum())
+    if mode == "auto":
+        mode = "raster" if count > _VECTOR_CONTOUR_SEGMENT_LIMIT else "vector"
+    if mode == "raster":
+        _composite_raster_contours(image, horizontal, vertical)
+        return [], "raster"
+    _, _, h_min, h_max, v_min, v_max = _grid_geometry(grid)
+    return _boundary_masks_to_segments(
+        horizontal, vertical, h_min, h_max, v_min, v_max), "vector"
 
 
 def _grid_geometry(grid: Dict[str, Any]) -> Tuple[int, int, float, float, float, float]:
@@ -229,32 +311,8 @@ def _contour_ids(grid: Dict[str, Any], color_by: str, model=None):
 
 
 def _ensure_line_fields(grid: Dict[str, Any], model) -> None:
-    if "universe_ids" in grid and "fill_universe_ids" in grid:
-        return
-    cell_ids = grid.get("cell_ids")
-    if cell_ids is None or model is None:
-        return
-
-    universe_ids = []
-    fill_universe_ids = []
-    cache = {}
-    for cell_id in cell_ids:
-        if cell_id < 0:
-            universe_ids.append(-1)
-            fill_universe_ids.append(0)
-            continue
-        if cell_id not in cache:
-            try:
-                cell = model.get_cell(cell_id)
-                cache[cell_id] = (cell.universe, cell.fill or 0)
-            except Exception:
-                cache[cell_id] = (-1, 0)
-        universe_id, fill_universe_id = cache[cell_id]
-        universe_ids.append(universe_id)
-        fill_universe_ids.append(fill_universe_id)
-
-    grid.setdefault("universe_ids", universe_ids)
-    grid.setdefault("fill_universe_ids", fill_universe_ids)
+    if model is not None:
+        ensure_cell_fields(model, grid)
 
 
 def _grid_labels(
