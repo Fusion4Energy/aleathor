@@ -53,6 +53,23 @@ def _element_symbol(z: int) -> str:
     return f"Z{z}"
 
 
+def _grid_buffers_to_numpy(grid: Dict[str, Any]) -> Dict[str, Any]:
+    """Wrap the binding's internal raw grid buffers as NumPy arrays."""
+    import numpy as np
+
+    for key, dtype in (
+        ("cell_ids", np.intc),
+        ("material_ids", np.intc),
+        ("secondary_cell_ids", np.intc),
+        ("errors", np.uint8),
+        ("coverage", np.uint8),
+    ):
+        value = grid.get(key)
+        if isinstance(value, bytes):
+            grid[key] = np.frombuffer(value, dtype=dtype)
+    return grid
+
+
 class Material:
     """Material definition backed by the C system.
 
@@ -368,7 +385,8 @@ class SliceApi:
         cell/material IDs, ``"fast"`` adds fast coverage/error arrays, and
         ``"full"`` uses exact coverage, boundary ambiguity filtering,
         component classification, and analytical ``'error_lines'`` when
-        available.
+        available. Per-pixel fields are returned as one-dimensional NumPy
+        arrays (``intc`` IDs and ``uint8`` diagnostics).
         """
         model = self._model
         model._ensure_query_caches()
@@ -384,27 +402,33 @@ class SliceApi:
         if axis == "z":
             x_min, x_max, y_min, y_max = bounds
             nx, ny = resolution
-            return model._sys.find_cells_grid_z(
+            result = model._sys.find_cells_grid_z(
                 value, x_min, x_max, y_min, y_max, nx, ny,
                 universe_depth=universe_depth,
                 error_mode=error_mode,
+                _as_buffers=True,
             )
+            return _grid_buffers_to_numpy(result)
         if axis == "y":
             x_min, x_max, z_min, z_max = bounds
             nx, nz = resolution
-            return model._sys.find_cells_grid_y(
+            result = model._sys.find_cells_grid_y(
                 value, x_min, x_max, z_min, z_max, nx, nz,
                 universe_depth=universe_depth,
                 error_mode=error_mode,
+                _as_buffers=True,
             )
+            return _grid_buffers_to_numpy(result)
         if axis == "x":
             y_min, y_max, z_min, z_max = bounds
             ny, nz = resolution
-            return model._sys.find_cells_grid_x(
+            result = model._sys.find_cells_grid_x(
                 value, y_min, y_max, z_min, z_max, ny, nz,
                 universe_depth=universe_depth,
                 error_mode=error_mode,
+                _as_buffers=True,
             )
+            return _grid_buffers_to_numpy(result)
 
         if origin is None or normal is None:
             raise ValueError("origin and normal are required for an arbitrary slice")
@@ -412,11 +436,13 @@ class SliceApi:
             up = (0, 0, 1)
         u_min, u_max, v_min, v_max = bounds
         nu, nv = resolution
-        return model._sys.find_cells_grid(
+        result = model._sys.find_cells_grid(
             origin, normal, up, u_min, u_max, v_min, v_max, nu, nv,
             universe_depth=universe_depth,
             error_mode=error_mode,
+            _as_buffers=True,
         )
+        return _grid_buffers_to_numpy(result)
 
     def labels(self, grid_result, min_pixels=100, label_by='cell'):
         """Find optimal cell/material label positions for a slice grid."""

@@ -122,6 +122,21 @@ static int parse_grid_error_mode(const char* error_mode,
     return -1;
 }
 
+/* Return a contiguous byte buffer for the internal plotting fast path.  The
+ * public slice.grid() API continues to return lists; model.plot() asks for
+ * these buffers and wraps them with numpy.frombuffer without creating one
+ * Python integer per sample. */
+static PyObject* grid_buffer_from_array(const void* values,
+                                        Py_ssize_t count,
+                                        size_t item_size) {
+    if (count < 0 || (size_t)count > PY_SSIZE_T_MAX / item_size) {
+        PyErr_SetString(PyExc_OverflowError, "grid is too large");
+        return NULL;
+    }
+    return PyBytes_FromStringAndSize((const char*)values,
+                                     count * (Py_ssize_t)item_size);
+}
+
 /* After find_cells_grid_coverage has produced cell_ids + coverage + errors,
  * build coverage-driven analytical error segments for plotting.
  *
@@ -626,15 +641,16 @@ static PyObject* AleaTHORSystem_find_cells_grid(AleaTHORSystemObject* self, PyOb
     int nu, nv;
     int universe_depth = -1;  /* Default: innermost cell */
     const char* error_mode = "none";
+    int as_buffers = 0;
     int detect_errors = 0;
     int full_errors = 0;
 
     static char* kwlist[] = {"origin", "normal", "up", "u_min", "u_max", "v_min", "v_max", "nu", "nv",
-                             "universe_depth", "error_mode", NULL};
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOddddii|iz", kwlist,
+                             "universe_depth", "error_mode", "_as_buffers", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOddddii|izp", kwlist,
             &origin_obj, &normal_obj, &up_obj,
             &u_min, &u_max, &v_min, &v_max, &nu, &nv,
-            &universe_depth, &error_mode)) return NULL;
+            &universe_depth, &error_mode, &as_buffers)) return NULL;
     if (parse_grid_error_mode(error_mode, &detect_errors, &full_errors) < 0)
         return NULL;
 
@@ -709,29 +725,45 @@ static PyObject* AleaTHORSystem_find_cells_grid(AleaTHORSystemObject* self, PyOb
     }
 
     /* Build result lists */
-    PyObject* cell_list = PyList_New(nu * nv);
-    PyObject* mat_list = PyList_New(nu * nv);
-    for (int i = 0; i < nu * nv; i++) {
-        PyList_SET_ITEM(cell_list, i, PyLong_FromLong(cell_ids[i]));
-        PyList_SET_ITEM(mat_list, i, PyLong_FromLong(mat_ids[i]));
+    PyObject* cell_list = as_buffers
+        ? grid_buffer_from_array(cell_ids, nu * nv, sizeof(*cell_ids))
+        : PyList_New(nu * nv);
+    PyObject* mat_list = as_buffers
+        ? grid_buffer_from_array(mat_ids, nu * nv, sizeof(*mat_ids))
+        : PyList_New(nu * nv);
+    if (!as_buffers) {
+        for (int i = 0; i < nu * nv; i++) {
+            PyList_SET_ITEM(cell_list, i, PyLong_FromLong(cell_ids[i]));
+            PyList_SET_ITEM(mat_list, i, PyLong_FromLong(mat_ids[i]));
+        }
     }
 
     PyObject* error_list = NULL;
     if (detect_errors && errors) {
-        error_list = PyList_New(nu * nv);
-        for (int i = 0; i < nu * nv; i++) {
-            PyList_SET_ITEM(error_list, i, PyLong_FromLong(errors[i]));
+        error_list = as_buffers
+            ? grid_buffer_from_array(errors, nu * nv, sizeof(*errors))
+            : PyList_New(nu * nv);
+        if (!as_buffers) {
+            for (int i = 0; i < nu * nv; i++) {
+                PyList_SET_ITEM(error_list, i, PyLong_FromLong(errors[i]));
+            }
         }
     }
     PyObject* coverage_list = NULL;
     PyObject* secondary_list = NULL;
     PyObject* component_list = NULL;
     if (detect_errors && coverage) {
-        coverage_list = PyList_New(nu * nv);
-        secondary_list = PyList_New(nu * nv);
-        for (int i = 0; i < nu * nv; i++) {
-            PyList_SET_ITEM(coverage_list, i, PyLong_FromLong(coverage[i]));
-            PyList_SET_ITEM(secondary_list, i, PyLong_FromLong(secondary_ids[i]));
+        coverage_list = as_buffers
+            ? grid_buffer_from_array(coverage, nu * nv, sizeof(*coverage))
+            : PyList_New(nu * nv);
+        secondary_list = as_buffers
+            ? grid_buffer_from_array(secondary_ids, nu * nv, sizeof(*secondary_ids))
+            : PyList_New(nu * nv);
+        if (!as_buffers) {
+            for (int i = 0; i < nu * nv; i++) {
+                PyList_SET_ITEM(coverage_list, i, PyLong_FromLong(coverage[i]));
+                PyList_SET_ITEM(secondary_list, i, PyLong_FromLong(secondary_ids[i]));
+            }
         }
         component_list = build_error_components(cell_ids, secondary_ids,
                                                 coverage, nu, nv);
@@ -779,14 +811,15 @@ static PyObject* AleaTHORSystem_find_cells_grid_z(AleaTHORSystemObject* self, Py
     int nx, ny;
     int universe_depth = -1;  /* Default: innermost cell */
     const char* error_mode = "none";
+    int as_buffers = 0;
     int detect_errors = 0;
     int full_errors = 0;
 
     static char* kwlist[] = {"z", "x_min", "x_max", "y_min", "y_max", "nx", "ny",
-                             "universe_depth", "error_mode", NULL};
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "dddddii|iz", kwlist,
+                             "universe_depth", "error_mode", "_as_buffers", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "dddddii|izp", kwlist,
             &z, &x_min, &x_max, &y_min, &y_max, &nx, &ny,
-            &universe_depth, &error_mode)) return NULL;
+            &universe_depth, &error_mode, &as_buffers)) return NULL;
     if (parse_grid_error_mode(error_mode, &detect_errors, &full_errors) < 0)
         return NULL;
 
@@ -842,29 +875,45 @@ static PyObject* AleaTHORSystem_find_cells_grid_z(AleaTHORSystemObject* self, Py
     }
 
     /* Create lists for results */
-    PyObject* cell_list = PyList_New(nx * ny);
-    PyObject* mat_list = PyList_New(nx * ny);
-    for (int i = 0; i < nx * ny; i++) {
-        PyList_SET_ITEM(cell_list, i, PyLong_FromLong(cell_ids[i]));
-        PyList_SET_ITEM(mat_list, i, PyLong_FromLong(mat_ids[i]));
+    PyObject* cell_list = as_buffers
+        ? grid_buffer_from_array(cell_ids, nx * ny, sizeof(*cell_ids))
+        : PyList_New(nx * ny);
+    PyObject* mat_list = as_buffers
+        ? grid_buffer_from_array(mat_ids, nx * ny, sizeof(*mat_ids))
+        : PyList_New(nx * ny);
+    if (!as_buffers) {
+        for (int i = 0; i < nx * ny; i++) {
+            PyList_SET_ITEM(cell_list, i, PyLong_FromLong(cell_ids[i]));
+            PyList_SET_ITEM(mat_list, i, PyLong_FromLong(mat_ids[i]));
+        }
     }
 
     PyObject* error_list = NULL;
     if (detect_errors && errors) {
-        error_list = PyList_New(nx * ny);
-        for (int i = 0; i < nx * ny; i++) {
-            PyList_SET_ITEM(error_list, i, PyLong_FromLong(errors[i]));
+        error_list = as_buffers
+            ? grid_buffer_from_array(errors, nx * ny, sizeof(*errors))
+            : PyList_New(nx * ny);
+        if (!as_buffers) {
+            for (int i = 0; i < nx * ny; i++) {
+                PyList_SET_ITEM(error_list, i, PyLong_FromLong(errors[i]));
+            }
         }
     }
     PyObject* coverage_list = NULL;
     PyObject* secondary_list = NULL;
     PyObject* component_list = NULL;
     if (detect_errors && coverage) {
-        coverage_list = PyList_New(nx * ny);
-        secondary_list = PyList_New(nx * ny);
-        for (int i = 0; i < nx * ny; i++) {
-            PyList_SET_ITEM(coverage_list, i, PyLong_FromLong(coverage[i]));
-            PyList_SET_ITEM(secondary_list, i, PyLong_FromLong(secondary_ids[i]));
+        coverage_list = as_buffers
+            ? grid_buffer_from_array(coverage, nx * ny, sizeof(*coverage))
+            : PyList_New(nx * ny);
+        secondary_list = as_buffers
+            ? grid_buffer_from_array(secondary_ids, nx * ny, sizeof(*secondary_ids))
+            : PyList_New(nx * ny);
+        if (!as_buffers) {
+            for (int i = 0; i < nx * ny; i++) {
+                PyList_SET_ITEM(coverage_list, i, PyLong_FromLong(coverage[i]));
+                PyList_SET_ITEM(secondary_list, i, PyLong_FromLong(secondary_ids[i]));
+            }
         }
         component_list = build_error_components(cell_ids, secondary_ids,
                                                 coverage, nx, ny);
@@ -910,14 +959,15 @@ static PyObject* AleaTHORSystem_find_cells_grid_y(AleaTHORSystemObject* self, Py
     int nx, nz;
     int universe_depth = -1;  /* Default: innermost cell */
     const char* error_mode = "none";
+    int as_buffers = 0;
     int detect_errors = 0;
     int full_errors = 0;
 
     static char* kwlist[] = {"y", "x_min", "x_max", "z_min", "z_max", "nx", "nz",
-                             "universe_depth", "error_mode", NULL};
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "dddddii|iz", kwlist,
+                             "universe_depth", "error_mode", "_as_buffers", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "dddddii|izp", kwlist,
             &y, &x_min, &x_max, &z_min, &z_max, &nx, &nz,
-            &universe_depth, &error_mode)) return NULL;
+            &universe_depth, &error_mode, &as_buffers)) return NULL;
     if (parse_grid_error_mode(error_mode, &detect_errors, &full_errors) < 0)
         return NULL;
 
@@ -972,17 +1022,17 @@ static PyObject* AleaTHORSystem_find_cells_grid_y(AleaTHORSystemObject* self, Py
                                                errors);
     }
 
-    PyObject* cell_list = PyList_New(nx * nz);
-    PyObject* mat_list = PyList_New(nx * nz);
-    for (int i = 0; i < nx * nz; i++) {
+    PyObject* cell_list = as_buffers ? grid_buffer_from_array(cell_ids, nx * nz, sizeof(*cell_ids)) : PyList_New(nx * nz);
+    PyObject* mat_list = as_buffers ? grid_buffer_from_array(mat_ids, nx * nz, sizeof(*mat_ids)) : PyList_New(nx * nz);
+    if (!as_buffers) for (int i = 0; i < nx * nz; i++) {
         PyList_SET_ITEM(cell_list, i, PyLong_FromLong(cell_ids[i]));
         PyList_SET_ITEM(mat_list, i, PyLong_FromLong(mat_ids[i]));
     }
 
     PyObject* error_list = NULL;
     if (detect_errors && errors) {
-        error_list = PyList_New(nx * nz);
-        for (int i = 0; i < nx * nz; i++) {
+        error_list = as_buffers ? grid_buffer_from_array(errors, nx * nz, sizeof(*errors)) : PyList_New(nx * nz);
+        if (!as_buffers) for (int i = 0; i < nx * nz; i++) {
             PyList_SET_ITEM(error_list, i, PyLong_FromLong(errors[i]));
         }
     }
@@ -990,9 +1040,9 @@ static PyObject* AleaTHORSystem_find_cells_grid_y(AleaTHORSystemObject* self, Py
     PyObject* secondary_list = NULL;
     PyObject* component_list = NULL;
     if (detect_errors && coverage) {
-        coverage_list = PyList_New(nx * nz);
-        secondary_list = PyList_New(nx * nz);
-        for (int i = 0; i < nx * nz; i++) {
+        coverage_list = as_buffers ? grid_buffer_from_array(coverage, nx * nz, sizeof(*coverage)) : PyList_New(nx * nz);
+        secondary_list = as_buffers ? grid_buffer_from_array(secondary_ids, nx * nz, sizeof(*secondary_ids)) : PyList_New(nx * nz);
+        if (!as_buffers) for (int i = 0; i < nx * nz; i++) {
             PyList_SET_ITEM(coverage_list, i, PyLong_FromLong(coverage[i]));
             PyList_SET_ITEM(secondary_list, i, PyLong_FromLong(secondary_ids[i]));
         }
@@ -1040,14 +1090,15 @@ static PyObject* AleaTHORSystem_find_cells_grid_x(AleaTHORSystemObject* self, Py
     int ny, nz;
     int universe_depth = -1;  /* Default: innermost cell */
     const char* error_mode = "none";
+    int as_buffers = 0;
     int detect_errors = 0;
     int full_errors = 0;
 
     static char* kwlist[] = {"x", "y_min", "y_max", "z_min", "z_max", "ny", "nz",
-                             "universe_depth", "error_mode", NULL};
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "dddddii|iz", kwlist,
+                             "universe_depth", "error_mode", "_as_buffers", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "dddddii|izp", kwlist,
             &x, &y_min, &y_max, &z_min, &z_max, &ny, &nz,
-            &universe_depth, &error_mode)) return NULL;
+            &universe_depth, &error_mode, &as_buffers)) return NULL;
     if (parse_grid_error_mode(error_mode, &detect_errors, &full_errors) < 0)
         return NULL;
 
@@ -1102,17 +1153,17 @@ static PyObject* AleaTHORSystem_find_cells_grid_x(AleaTHORSystemObject* self, Py
                                                errors);
     }
 
-    PyObject* cell_list = PyList_New(ny * nz);
-    PyObject* mat_list = PyList_New(ny * nz);
-    for (int i = 0; i < ny * nz; i++) {
+    PyObject* cell_list = as_buffers ? grid_buffer_from_array(cell_ids, ny * nz, sizeof(*cell_ids)) : PyList_New(ny * nz);
+    PyObject* mat_list = as_buffers ? grid_buffer_from_array(mat_ids, ny * nz, sizeof(*mat_ids)) : PyList_New(ny * nz);
+    if (!as_buffers) for (int i = 0; i < ny * nz; i++) {
         PyList_SET_ITEM(cell_list, i, PyLong_FromLong(cell_ids[i]));
         PyList_SET_ITEM(mat_list, i, PyLong_FromLong(mat_ids[i]));
     }
 
     PyObject* error_list = NULL;
     if (detect_errors && errors) {
-        error_list = PyList_New(ny * nz);
-        for (int i = 0; i < ny * nz; i++) {
+        error_list = as_buffers ? grid_buffer_from_array(errors, ny * nz, sizeof(*errors)) : PyList_New(ny * nz);
+        if (!as_buffers) for (int i = 0; i < ny * nz; i++) {
             PyList_SET_ITEM(error_list, i, PyLong_FromLong(errors[i]));
         }
     }
@@ -1120,9 +1171,9 @@ static PyObject* AleaTHORSystem_find_cells_grid_x(AleaTHORSystemObject* self, Py
     PyObject* secondary_list = NULL;
     PyObject* component_list = NULL;
     if (detect_errors && coverage) {
-        coverage_list = PyList_New(ny * nz);
-        secondary_list = PyList_New(ny * nz);
-        for (int i = 0; i < ny * nz; i++) {
+        coverage_list = as_buffers ? grid_buffer_from_array(coverage, ny * nz, sizeof(*coverage)) : PyList_New(ny * nz);
+        secondary_list = as_buffers ? grid_buffer_from_array(secondary_ids, ny * nz, sizeof(*secondary_ids)) : PyList_New(ny * nz);
+        if (!as_buffers) for (int i = 0; i < ny * nz; i++) {
             PyList_SET_ITEM(coverage_list, i, PyLong_FromLong(coverage[i]));
             PyList_SET_ITEM(secondary_list, i, PyLong_FromLong(secondary_ids[i]));
         }

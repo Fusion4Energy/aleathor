@@ -216,16 +216,10 @@ def _add_color_by_fields(model: 'Model', grid_result: Dict[str, Any]) -> None:
 
 def _categorical_image_data(masked_data):
     """Map arbitrary category IDs to dense color indices for imshow."""
-    values = np.asarray(masked_data.compressed())
-    unique = sorted(set(values.tolist()))
-    index_for_value = {value: i for i, value in enumerate(unique)}
-
-    display_data = np.ma.masked_all(masked_data.shape, dtype=int)
     mask = np.ma.getmaskarray(masked_data)
     raw = np.asarray(masked_data.data)
-    for value, index in index_for_value.items():
-        display_data[(~mask) & (raw == value)] = index
-
+    unique = np.unique(masked_data.compressed())
+    display_data = np.ma.array(np.searchsorted(unique, raw), mask=mask)
     return display_data, unique
 
 
@@ -943,8 +937,8 @@ def plot_slice_filled(grid_result: Dict[str, Any],
         raise ValueError("Cannot determine grid dimensions from result")
 
     # Reshape ID arrays
-    cell_ids = np.array(grid_result['cell_ids']).reshape(n_vert, n_horiz)
-    material_ids = np.array(grid_result['material_ids']).reshape(n_vert, n_horiz)
+    cell_ids = np.asarray(grid_result['cell_ids']).reshape(n_vert, n_horiz)
+    material_ids = np.asarray(grid_result['material_ids']).reshape(n_vert, n_horiz)
 
     # Resolve contour_by default
     if contour_by is None:
@@ -960,7 +954,7 @@ def plot_slice_filled(grid_result: Dict[str, Any],
             f"grid_result does not contain {color_key!r}; use model.plot(..., "
             f"color_by={color_by!r}) or add that field to the grid result"
         )
-    color_data = np.array(grid_result[color_key]).reshape(n_vert, n_horiz)
+    color_data = np.asarray(grid_result[color_key]).reshape(n_vert, n_horiz)
 
     extent = [h_min, h_max, v_min, v_max]
 
@@ -1034,7 +1028,7 @@ def plot_slice_filled(grid_result: Dict[str, Any],
     # Get errors if present
     errors = None
     if 'errors' in grid_result:
-        errors = np.array(grid_result['errors']).reshape(n_vert, n_horiz)
+        errors = np.asarray(grid_result['errors']).reshape(n_vert, n_horiz)
 
     # Draw contours by detecting boundaries between adjacent regions
     if show_contours:
@@ -1080,85 +1074,62 @@ def _draw_grid_contours(ax, ids: np.ndarray, errors: Optional[np.ndarray],
     dx = (h_max - h_min) / n_horiz
     dy = (v_max - v_min) / n_vert
 
-    # Collect boundary segments by type for efficient drawing
-    normal_h_segs = []  # Horizontal segments (between rows)
-    normal_v_segs = []  # Vertical segments (between columns)
-    overlap_h_segs = []
-    overlap_v_segs = []
-    undefined_h_segs = []
-    undefined_v_segs = []
+    def _boundary_types(id_first, id_second, error_first=None, error_second=None):
+        """Return a boundary mask and its normal/overlap/undefined type."""
+        id_diff = id_first != id_second
+        types = np.zeros(id_first.shape, dtype=np.uint8)
+        if error_first is not None:
+            overlap = ((error_first == GRID_ERROR_OVERLAP) |
+                       (error_second == GRID_ERROR_OVERLAP))
+            undefined = (~overlap &
+                         ((error_first == GRID_ERROR_UNDEFINED) |
+                          (error_second == GRID_ERROR_UNDEFINED)))
+            types[overlap] = GRID_ERROR_OVERLAP
+            types[undefined] = GRID_ERROR_UNDEFINED
+            # An error transition is a contour even when the IDs match.
+            return id_diff | ((types != GRID_ERROR_OK) & (error_first != error_second)), types
+        return id_diff, types
 
-    have_errors = show_errors and errors is not None
+    def _horizontal_segments(mask):
+        y, x = np.nonzero(mask)
+        segments = np.empty((len(x), 2, 2), dtype=float)
+        segments[:, 0, 0] = h_min + x * dx
+        segments[:, 1, 0] = h_min + (x + 1) * dx
+        segments[:, :, 1] = (v_min + (y + 1) * dy)[:, None]
+        return segments
 
-    # Detect horizontal boundaries (between row y and y+1)
-    for y in range(n_vert - 1):
-        for x in range(n_horiz):
-            id_diff = ids[y, x] != ids[y + 1, x]
+    def _vertical_segments(mask):
+        y, x = np.nonzero(mask)
+        segments = np.empty((len(x), 2, 2), dtype=float)
+        segments[:, :, 0] = (h_min + (x + 1) * dx)[:, None]
+        segments[:, 0, 1] = v_min + y * dy
+        segments[:, 1, 1] = v_min + (y + 1) * dy
+        return segments
 
-            # Determine error type from neighbor pair
-            error_type = 0
-            err_transition = False
-            if have_errors:
-                e1, e2 = errors[y, x], errors[y + 1, x]
-                if e1 == GRID_ERROR_OVERLAP or e2 == GRID_ERROR_OVERLAP:
-                    error_type = GRID_ERROR_OVERLAP
-                elif e1 == GRID_ERROR_UNDEFINED or e2 == GRID_ERROR_UNDEFINED:
-                    error_type = GRID_ERROR_UNDEFINED
-                # An error transition (OK<->error or error1<->error2) is itself
-                # a boundary: it must be drawn even when contour_by IDs match,
-                # otherwise an error region that shares an ID with its neighbour
-                # (e.g. undefined mat=0 next to void mat=0) is silently hidden.
-                err_transition = error_type != 0 and e1 != e2
+    horizontal_mask, horizontal_types = _boundary_types(
+        ids[:-1, :], ids[1:, :],
+        errors[:-1, :] if show_errors and errors is not None else None,
+        errors[1:, :] if show_errors and errors is not None else None,
+    )
+    vertical_mask, vertical_types = _boundary_types(
+        ids[:, :-1], ids[:, 1:],
+        errors[:, :-1] if show_errors and errors is not None else None,
+        errors[:, 1:] if show_errors and errors is not None else None,
+    )
 
-            if not id_diff and not err_transition:
-                continue
-
-            x0 = h_min + x * dx
-            x1 = h_min + (x + 1) * dx
-            y_pos = v_min + (y + 1) * dy
-
-            if error_type == GRID_ERROR_OVERLAP:
-                overlap_h_segs.append(((x0, y_pos), (x1, y_pos)))
-            elif error_type == GRID_ERROR_UNDEFINED:
-                undefined_h_segs.append(((x0, y_pos), (x1, y_pos)))
-            else:
-                normal_h_segs.append(((x0, y_pos), (x1, y_pos)))
-
-    # Detect vertical boundaries (between column x and x+1)
-    for y in range(n_vert):
-        for x in range(n_horiz - 1):
-            id_diff = ids[y, x] != ids[y, x + 1]
-
-            error_type = 0
-            err_transition = False
-            if have_errors:
-                e1, e2 = errors[y, x], errors[y, x + 1]
-                if e1 == GRID_ERROR_OVERLAP or e2 == GRID_ERROR_OVERLAP:
-                    error_type = GRID_ERROR_OVERLAP
-                elif e1 == GRID_ERROR_UNDEFINED or e2 == GRID_ERROR_UNDEFINED:
-                    error_type = GRID_ERROR_UNDEFINED
-                err_transition = error_type != 0 and e1 != e2
-
-            if not id_diff and not err_transition:
-                continue
-
-            x_pos = h_min + (x + 1) * dx
-            y0 = v_min + y * dy
-            y1 = v_min + (y + 1) * dy
-
-            if error_type == GRID_ERROR_OVERLAP:
-                overlap_v_segs.append(((x_pos, y0), (x_pos, y1)))
-            elif error_type == GRID_ERROR_UNDEFINED:
-                undefined_v_segs.append(((x_pos, y0), (x_pos, y1)))
-            else:
-                normal_v_segs.append(((x_pos, y0), (x_pos, y1)))
+    def _segments_for(error_type):
+        horizontal = _horizontal_segments(
+            horizontal_mask & (horizontal_types == error_type))
+        vertical = _vertical_segments(
+            vertical_mask & (vertical_types == error_type))
+        return np.concatenate((horizontal, vertical))
 
     # Draw segments using LineCollection for efficiency
     from matplotlib.collections import LineCollection
 
     # Normal boundaries
-    all_normal = normal_h_segs + normal_v_segs
-    if all_normal:
+    all_normal = _segments_for(GRID_ERROR_OK)
+    if len(all_normal):
         lc = LineCollection(all_normal, colors=contour_color, linewidths=contour_width,
                            linestyles=contour_style)
         ax.add_collection(lc)
@@ -1166,14 +1137,14 @@ def _draw_grid_contours(ax, ids: np.ndarray, errors: Optional[np.ndarray],
     # Error boundaries
     linestyle = '--' if error_contour_style == 'dashed' else '-'
 
-    all_overlap = overlap_h_segs + overlap_v_segs
-    if all_overlap:
+    all_overlap = _segments_for(GRID_ERROR_OVERLAP)
+    if len(all_overlap):
         lc = LineCollection(all_overlap, colors=overlap_color, linewidths=contour_width,
                            linestyles=linestyle)
         ax.add_collection(lc)
 
-    all_undefined = undefined_h_segs + undefined_v_segs
-    if all_undefined:
+    all_undefined = _segments_for(GRID_ERROR_UNDEFINED)
+    if len(all_undefined):
         lc = LineCollection(all_undefined, colors=undefined_color, linewidths=contour_width,
                            linestyles=linestyle)
         ax.add_collection(lc)
