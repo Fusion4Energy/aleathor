@@ -58,7 +58,9 @@ class PanelBokehBackend:
     def show(self, viewer):
         try:
             import panel as pn
-            from bokeh.models import BasicTickFormatter, ColumnDataSource, CustomJS
+            from bokeh.models import (
+                BasicTickFormatter, ColumnDataSource, CustomJS, WheelZoomTool,
+            )
             from bokeh.plotting import figure
             from bokeh.events import RangesUpdate, Tap
         except ImportError as exc:
@@ -73,7 +75,7 @@ class PanelBokehBackend:
         result = viewer.render()
 
         self._make_sources(ColumnDataSource, result)
-        self.figure = self._build_figure(figure, result, viewer)
+        self.figure = self._build_figure(figure, WheelZoomTool, result, viewer)
         self._add_renderers()
         self._style_figure(BasicTickFormatter, viewer)
         self._make_panes(pn, result)
@@ -103,10 +105,10 @@ class PanelBokehBackend:
         if self.label_source is not None:
             self.label_source.data = _label_source_data(result)
 
-    def _build_figure(self, figure, result, viewer):
+    def _build_figure(self, figure, WheelZoomTool, result, viewer):
         x0, x1, y0, y1 = result.extent
         width, height = _plot_dimensions(result.extent, viewer.state.pixel_size)
-        return figure(
+        plot = figure(
             title="viewer",
             x_range=(x0, x1),
             y_range=(y0, y1),
@@ -118,6 +120,13 @@ class PanelBokehBackend:
             active_scroll="wheel_zoom",
             active_tap="tap",
         )
+        # Bokeh otherwise interprets a wheel event over an axis as a
+        # one-dimensional scale operation, which distorts an equal-aspect
+        # geometry slice. Keep wheel zoom available inside the plot only.
+        wheel_zoom = plot.select_one(WheelZoomTool)
+        if wheel_zoom is not None:
+            wheel_zoom.zoom_on_axis = False
+        return plot
 
     def _add_renderers(self) -> None:
         image_renderer = self.figure.image_rgba(

@@ -82,6 +82,21 @@ def test_panel_plane_widgets_use_xyz_presets(simple_model):
     assert controls.preset_z.name == "Z"
 
 
+def test_panel_wheel_zoom_ignores_axis_regions(simple_model):
+    import pytest
+
+    pytest.importorskip("panel")
+    from bokeh.models import WheelZoomTool
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.backends.panel_bokeh import PanelBokehBackend
+
+    backend = PanelBokehBackend()
+    backend.show(SliceViewer(simple_model, pixel_size=(4, 4)))
+
+    assert backend.figure.select_one(WheelZoomTool).zoom_on_axis is False
+
+
 def test_render_service_returns_rgba_image(simple_model, bounds_xy):
     from aleathor.viewer import RenderRequest, SlicePlane, SliceRenderService
 

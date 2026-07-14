@@ -774,7 +774,10 @@ static PyObject* AleaTHORSystem_find_cells_grid(AleaTHORSystemObject* self, PyOb
         return PyErr_NoMemory();
     }
 
-    int grid_rc = detect_errors
+    int grid_rc;
+    sighandler_func old_sigint = install_sigint();
+    Py_BEGIN_ALLOW_THREADS
+    grid_rc = detect_errors
         ? alea_find_cells_grid_coverage(self->sys, &view, nu, nv,
                                         universe_depth,
                                         full_errors
@@ -784,6 +787,11 @@ static PyObject* AleaTHORSystem_find_cells_grid(AleaTHORSystemObject* self, PyOb
                                         coverage, errors)
         : alea_find_cells_grid(self->sys, &view, nu, nv,
                                universe_depth, cell_ids, mat_ids, errors);
+    Py_END_ALLOW_THREADS
+    if (restore_sigint(old_sigint)) {
+        free(cell_ids); free(mat_ids); free(errors); free(coverage); free(secondary_ids);
+        return NULL;
+    }
     if (grid_rc < 0) {
         free(cell_ids); free(mat_ids); free(errors); free(coverage); free(secondary_ids);
         PyErr_SetString(PyExc_RuntimeError, "Grid query failed");
@@ -792,9 +800,16 @@ static PyObject* AleaTHORSystem_find_cells_grid(AleaTHORSystemObject* self, PyOb
 
     PyObject* error_lines_list = NULL;
     if (detect_errors && full_errors && coverage) {
+        old_sigint = install_sigint();
+        Py_BEGIN_ALLOW_THREADS
         alea_filter_grid_boundary_ambiguities(
             self->sys, &view, nu, nv, universe_depth,
             cell_ids, secondary_ids, coverage, errors, NULL);
+        Py_END_ALLOW_THREADS
+        if (restore_sigint(old_sigint)) {
+            free(cell_ids); free(mat_ids); free(errors); free(coverage); free(secondary_ids);
+            return NULL;
+        }
     }
     if (detect_errors && full_errors && errors) {
         error_lines_list = compute_error_lines(self->sys, &view, nu, nv,
@@ -922,7 +937,10 @@ static PyObject* AleaTHORSystem_find_cells_grid_z(AleaTHORSystemObject* self, Py
 
     alea_slice_view_t view;
     alea_slice_view_axis(&view, 2, z, x_min, x_max, y_min, y_max);
-    int grid_rc = detect_errors
+    int grid_rc;
+    sighandler_func old_sigint = install_sigint();
+    Py_BEGIN_ALLOW_THREADS
+    grid_rc = detect_errors
         ? alea_find_cells_grid_coverage(self->sys, &view, nx, ny,
                                         universe_depth,
                                         full_errors
@@ -932,6 +950,11 @@ static PyObject* AleaTHORSystem_find_cells_grid_z(AleaTHORSystemObject* self, Py
                                         coverage, errors)
         : alea_find_cells_grid(self->sys, &view, nx, ny,
                                universe_depth, cell_ids, mat_ids, errors);
+    Py_END_ALLOW_THREADS
+    if (restore_sigint(old_sigint)) {
+        free(cell_ids); free(mat_ids); free(errors); free(coverage); free(secondary_ids);
+        return NULL;
+    }
     if (grid_rc < 0) {
         free(cell_ids); free(mat_ids); free(errors); free(coverage); free(secondary_ids);
         PyErr_SetString(PyExc_RuntimeError, "Grid query failed");
@@ -940,9 +963,16 @@ static PyObject* AleaTHORSystem_find_cells_grid_z(AleaTHORSystemObject* self, Py
 
     PyObject* error_lines_list = NULL;
     if (detect_errors && full_errors && coverage) {
+        old_sigint = install_sigint();
+        Py_BEGIN_ALLOW_THREADS
         alea_filter_grid_boundary_ambiguities(
             self->sys, &view, nx, ny, universe_depth,
             cell_ids, secondary_ids, coverage, errors, NULL);
+        Py_END_ALLOW_THREADS
+        if (restore_sigint(old_sigint)) {
+            free(cell_ids); free(mat_ids); free(errors); free(coverage); free(secondary_ids);
+            return NULL;
+        }
     }
     if (detect_errors && full_errors && errors) {
         error_lines_list = compute_error_lines(self->sys, &view, nx, ny,
@@ -1068,7 +1098,10 @@ static PyObject* AleaTHORSystem_find_cells_grid_y(AleaTHORSystemObject* self, Py
 
     alea_slice_view_t view;
     alea_slice_view_axis(&view, 1, y, x_min, x_max, z_min, z_max);
-    int grid_rc = detect_errors
+    int grid_rc;
+    sighandler_func old_sigint = install_sigint();
+    Py_BEGIN_ALLOW_THREADS
+    grid_rc = detect_errors
         ? alea_find_cells_grid_coverage(self->sys, &view, nx, nz,
                                         universe_depth,
                                         full_errors
@@ -1078,6 +1111,11 @@ static PyObject* AleaTHORSystem_find_cells_grid_y(AleaTHORSystemObject* self, Py
                                         coverage, errors)
         : alea_find_cells_grid(self->sys, &view, nx, nz,
                                universe_depth, cell_ids, mat_ids, errors);
+    Py_END_ALLOW_THREADS
+    if (restore_sigint(old_sigint)) {
+        free(cell_ids); free(mat_ids); free(errors); free(coverage); free(secondary_ids);
+        return NULL;
+    }
     if (grid_rc < 0) {
         free(cell_ids); free(mat_ids); free(errors); free(coverage); free(secondary_ids);
         PyErr_SetString(PyExc_RuntimeError, "Grid query failed");
@@ -1086,9 +1124,16 @@ static PyObject* AleaTHORSystem_find_cells_grid_y(AleaTHORSystemObject* self, Py
 
     PyObject* error_lines_list = NULL;
     if (detect_errors && full_errors && coverage) {
+        old_sigint = install_sigint();
+        Py_BEGIN_ALLOW_THREADS
         alea_filter_grid_boundary_ambiguities(
             self->sys, &view, nx, nz, universe_depth,
             cell_ids, secondary_ids, coverage, errors, NULL);
+        Py_END_ALLOW_THREADS
+        if (restore_sigint(old_sigint)) {
+            free(cell_ids); free(mat_ids); free(errors); free(coverage); free(secondary_ids);
+            return NULL;
+        }
     }
     if (detect_errors && full_errors && errors) {
         error_lines_list = compute_error_lines(self->sys, &view, nx, nz,
@@ -1197,7 +1242,10 @@ static PyObject* AleaTHORSystem_find_cells_grid_x(AleaTHORSystemObject* self, Py
 
     alea_slice_view_t view;
     alea_slice_view_axis(&view, 0, x, y_min, y_max, z_min, z_max);
-    int grid_rc = detect_errors
+    int grid_rc;
+    sighandler_func old_sigint = install_sigint();
+    Py_BEGIN_ALLOW_THREADS
+    grid_rc = detect_errors
         ? alea_find_cells_grid_coverage(self->sys, &view, ny, nz,
                                         universe_depth,
                                         full_errors
@@ -1207,6 +1255,11 @@ static PyObject* AleaTHORSystem_find_cells_grid_x(AleaTHORSystemObject* self, Py
                                         coverage, errors)
         : alea_find_cells_grid(self->sys, &view, ny, nz,
                                universe_depth, cell_ids, mat_ids, errors);
+    Py_END_ALLOW_THREADS
+    if (restore_sigint(old_sigint)) {
+        free(cell_ids); free(mat_ids); free(errors); free(coverage); free(secondary_ids);
+        return NULL;
+    }
     if (grid_rc < 0) {
         free(cell_ids); free(mat_ids); free(errors); free(coverage); free(secondary_ids);
         PyErr_SetString(PyExc_RuntimeError, "Grid query failed");
@@ -1215,9 +1268,16 @@ static PyObject* AleaTHORSystem_find_cells_grid_x(AleaTHORSystemObject* self, Py
 
     PyObject* error_lines_list = NULL;
     if (detect_errors && full_errors && coverage) {
+        old_sigint = install_sigint();
+        Py_BEGIN_ALLOW_THREADS
         alea_filter_grid_boundary_ambiguities(
             self->sys, &view, ny, nz, universe_depth,
             cell_ids, secondary_ids, coverage, errors, NULL);
+        Py_END_ALLOW_THREADS
+        if (restore_sigint(old_sigint)) {
+            free(cell_ids); free(mat_ids); free(errors); free(coverage); free(secondary_ids);
+            return NULL;
+        }
     }
     if (detect_errors && full_errors && errors) {
         error_lines_list = compute_error_lines(self->sys, &view, ny, nz,
