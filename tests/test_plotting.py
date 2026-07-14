@@ -674,6 +674,23 @@ class TestModelPlot:
         assert filepath.exists()
         plt.close('all')
 
+    def test_saved_plot_preserves_requested_grid_resolution(self, simple_model, bounds_xy, tmp_path):
+        """The saved raster must not be limited by the display DPI."""
+        import matplotlib.pyplot as plt
+        import matplotlib.image as mpimg
+
+        resolution = (1000, 1000)
+        filepath = tmp_path / "high_resolution_plot.png"
+        simple_model.plot(
+            axis="z", value=0, bounds=bounds_xy,
+            resolution=resolution, save=str(filepath),
+        )
+
+        image = mpimg.imread(filepath)
+        assert image.shape[1] >= resolution[0]
+        assert image.shape[0] >= resolution[1]
+        plt.close('all')
+
     def test_show_contours_parameter(self, simple_model, bounds_xy):
         """Should support show_contours parameter."""
         import matplotlib.pyplot as plt

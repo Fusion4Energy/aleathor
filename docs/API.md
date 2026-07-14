@@ -520,7 +520,7 @@ model.plot(
     error_mode: str = "none",
     universe_depth: int = -1,
     title: str = None,                 # None uses automatic slice title
-    save: str = None,                  # Save to file
+    save: str = None,                  # Save to file at the grid resolution
     ax=None,                           # Existing matplotlib Axes
     overlay=None,                      # 2D array for tally overlay
     overlay_extent=None,
@@ -535,6 +535,8 @@ model.plot(
 
 Plot geometry slice. If no plane is specified, defaults to `axis="z", value=0`. Returns the matplotlib `Axes`.
 Use `title="..."` to override the automatic slice title, or `title=""` to suppress it.
+For raster exports, `save` preserves the requested `resolution` in the plotted
+slice rather than limiting it to the on-screen Matplotlib DPI.
 
 Use `color_by` to choose the filled-region values: `"cell"` (default), `"material"`, `"density"`, `"universe"`, `"fill"`, or `"importance"`. Categorical fields (`"cell"`, `"material"`, `"universe"`, `"fill"`) are remapped to dense palette indices so sparse IDs do not collapse onto the same matplotlib color. Use `show_legend=True` for categorical fields. Use `show_colorbar=True` for continuous fields (`"density"`, `"importance"`) and overlays; colorbars are horizontal by default.
 

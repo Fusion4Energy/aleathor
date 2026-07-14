@@ -16,6 +16,7 @@ the Model class for convenience.
 """
 
 from __future__ import annotations
+from math import ceil
 from typing import Optional, Tuple, Dict, Any, Set, Union, TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -65,6 +66,30 @@ def _finish_own_figure(fig, own_fig: bool, save: Optional[str]) -> None:
             plt.close(fig)
         else:
             plt.show()
+
+
+def _save_slice_figure(fig, axes, save: str, resolution: Tuple[int, int]) -> None:
+    """Save a slice figure without downsampling its sampled grid.
+
+    Matplotlib rasterises ``imshow`` artists at the output DPI.  A fixed DPI
+    therefore silently reduced a high-resolution slice to the size of its
+    on-screen axes.  Choose an output DPI from the rendered axes dimensions so
+    that every supplied grid pixel has at least one output pixel.
+    """
+    n_horiz, n_vert = resolution
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    figure_dpi = fig.dpi
+    required_dpi = figure_dpi
+    for ax in axes:
+        bbox = ax.get_window_extent(renderer=renderer)
+        width_inches = bbox.width / figure_dpi
+        height_inches = bbox.height / figure_dpi
+        if width_inches > 0:
+            required_dpi = max(required_dpi, ceil(n_horiz / width_inches))
+        if height_inches > 0:
+            required_dpi = max(required_dpi, ceil(n_vert / height_inches))
+    fig.savefig(save, dpi=required_dpi, bbox_inches='tight')
 
 
 def _material_palette(n: int):
@@ -2260,7 +2285,7 @@ def plot(model: 'Model',
                   'S', 'darkred')
 
     if save:
-        fig.savefig(save, dpi=150, bbox_inches='tight')
+        _save_slice_figure(fig, (ax,), save, resolution)
     elif own_fig and not _is_inline_backend():
         plt.show()
 
@@ -2309,7 +2334,16 @@ def plot_views(model: 'Model',
     plt.tight_layout()
 
     if save:
-        fig.savefig(save, dpi=150, bbox_inches='tight')
+        resolution = kwargs.get('resolution', 1000)
+        if isinstance(resolution, int):
+            resolution = (resolution, resolution)
+        else:
+            resolution = tuple(resolution)
+        if len(resolution) != 2:
+            raise ValueError(
+                f"resolution must be an int or (h, v) tuple, got {resolution!r}"
+            )
+        _save_slice_figure(fig, axes, save, resolution)
     elif not _is_inline_backend():
         plt.show()
 
