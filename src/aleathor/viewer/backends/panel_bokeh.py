@@ -103,7 +103,7 @@ class PanelBokehBackend:
         x0, x1, y0, y1 = result.extent
         width, height = _plot_dimensions(result.extent, viewer.state.pixel_size)
         return figure(
-            title="aleathor viewer",
+            title="viewer",
             x_range=(x0, x1),
             y_range=(y0, y1),
             match_aspect=True,
@@ -312,13 +312,13 @@ class PanelBokehBackend:
             ),
             universe_depth=widgets.IntInput(
                 name="Universe depth", value=viewer.state.universe_depth),
-            error_mode=widgets.Select(
-                name="Error mode",
-                value=viewer.state.error_mode,
-                options=["none", "fast", "full"],
-            ),
-            max_pixels=widgets.IntInput(
-                name="Max pixels", value=viewer.state.max_pixels, step=100_000),
+            # error_mode=widgets.Select(
+            #     name="Error mode",
+            #     value=viewer.state.error_mode,
+            #     options=["none", "fast", "full"],
+            # ),
+            # max_pixels=widgets.IntInput(
+            #     name="Max pixels", value=viewer.state.max_pixels, step=100_000),
             label_by=widgets.Select(
                 name="Labels",
                 value=viewer.state.label_by,
@@ -337,10 +337,10 @@ class PanelBokehBackend:
             zoom_in=widgets.Button(name="Zoom in"),
             zoom_out=widgets.Button(name="Zoom out"),
             reset_aspect=widgets.Button(name="Reset aspect"),
-            pan_left=widgets.Button(name="<"),
-            pan_right=widgets.Button(name=">"),
-            pan_up=widgets.Button(name="^"),
-            pan_down=widgets.Button(name="v"),
+            # pan_left=widgets.Button(name="<"),
+            # pan_right=widgets.Button(name=">"),
+            # pan_up=widgets.Button(name="^"),
+            # pan_down=widgets.Button(name="v"),
             inspect_u=widgets.FloatInput(name="U", value=0.0, width=120),
             inspect_v=widgets.FloatInput(name="V", value=0.0, width=120),
             inspect=widgets.Button(name="Inspect"),
@@ -358,8 +358,8 @@ class PanelBokehBackend:
         viewer.state.line_by = (
             None if controls.line_by.value == "auto" else controls.line_by.value)
         viewer.state.universe_depth = int(controls.universe_depth.value)
-        viewer.state.error_mode = controls.error_mode.value
-        viewer.state.max_pixels = int(controls.max_pixels.value)
+        # viewer.state.error_mode = controls.error_mode.value
+        # viewer.state.max_pixels = int(controls.max_pixels.value)
         viewer.state.label_by = controls.label_by.value
         viewer.state.label_min_pixels = int(controls.label_min_pixels.value)
         if update_bounds:
@@ -379,8 +379,8 @@ class PanelBokehBackend:
         for name in (
             "origin_x", "origin_y", "origin_z",
             "normal_x", "normal_y", "normal_z", "up_x", "up_y", "up_z",
-            "color_by", "line_by", "universe_depth", "error_mode",
-            "max_pixels", "label_by", "label_min_pixels",
+            "color_by", "line_by", "universe_depth", # "error_mode", "max_pixels", 
+            "label_by", "label_min_pixels",
             "extend_u", "extend_v",
         ):
             getattr(controls, name).param.watch(_apply, "value")
@@ -393,10 +393,10 @@ class PanelBokehBackend:
             (controls.preset_x, lambda _event: self._set_plane_preset_from_controls(controls, viewer, "x")),
             (controls.preset_y, lambda _event: self._set_plane_preset_from_controls(controls, viewer, "y")),
             (controls.preset_z, lambda _event: self._set_plane_preset_from_controls(controls, viewer, "z")),
-            (controls.pan_left, lambda _event: self._pan_from_controls(controls, viewer, -0.25, 0.0)),
-            (controls.pan_right, lambda _event: self._pan_from_controls(controls, viewer, 0.25, 0.0)),
-            (controls.pan_up, lambda _event: self._pan_from_controls(controls, viewer, 0.0, 0.25)),
-            (controls.pan_down, lambda _event: self._pan_from_controls(controls, viewer, 0.0, -0.25)),
+            # (controls.pan_left, lambda _event: self._pan_from_controls(controls, viewer, -0.25, 0.0)),
+            # (controls.pan_right, lambda _event: self._pan_from_controls(controls, viewer, 0.25, 0.0)),
+            # (controls.pan_up, lambda _event: self._pan_from_controls(controls, viewer, 0.0, 0.25)),
+            # (controls.pan_down, lambda _event: self._pan_from_controls(controls, viewer, 0.0, -0.25)),
             (controls.inspect, lambda _event: self._inspect_from_controls(controls, viewer)),
             (controls.save_group, lambda _event: self._save_group_from_controls(controls, viewer)),
             (controls.clear_selection, lambda _event: self._clear_selection_from_controls(viewer)),
@@ -416,12 +416,14 @@ class PanelBokehBackend:
                     pn, "Up", controls.up_x, controls.up_y, controls.up_z)),
             _control_section(
                 pn, "Display", controls.color_by, controls.line_by,
-                controls.universe_depth, controls.error_mode, controls.max_pixels),
+                controls.universe_depth, # controls.error_mode, controls.max_pixels
+                ),
             _control_section(
                 pn, "Viewport", controls.xmin, controls.xmax, controls.ymin,
                 controls.ymax, controls.extend_u, controls.extend_v,
                 pn.Row(controls.zoom_in, controls.zoom_out, controls.reset_aspect),
-                pn.Row(controls.pan_left, controls.pan_right, controls.pan_up, controls.pan_down)),
+                # pn.Row(controls.pan_left, controls.pan_right, controls.pan_up, controls.pan_down)
+                ),
             _control_section(pn, "Labels", controls.label_by, controls.label_min_pixels),
             _control_section(
                 pn, "Inspect", controls.inspect_u, controls.inspect_v,

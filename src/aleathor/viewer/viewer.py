@@ -25,7 +25,7 @@ class SliceViewer:
         axis: str = "z",
         value: float = 0.0,
         bounds="auto",
-        pixel_size: Tuple[int, int] = (700, 520),
+        pixel_size: Tuple[int, int] = (1000, 1000),
         max_pixels: int = 1_000_000,
         color_by: str = "material",
         line_by: Optional[str] = None,
