@@ -834,7 +834,7 @@ def plot_slice_filled(grid_result: Dict[str, Any],
                       colorbar_orientation: str = 'horizontal',
                       show_legend: bool = False,
                       legend_ncol: Optional[int] = None,
-                      show_fill: bool = True,
+                      show_colors: bool = True,
                       show_contours: bool = True,
                       contour_color: str = 'black',
                       contour_width: float = 0.5,
@@ -856,7 +856,7 @@ def plot_slice_filled(grid_result: Dict[str, Any],
                       overlay_vmin: Optional[float] = None,
                       overlay_vmax: Optional[float] = None,
                       overlay_label: Optional[str] = None,
-                      contour_by: Optional[str] = None,
+                      contour_by: Optional[str] = 'cell',
                       _color_registry: Optional[_CategoricalColorRegistry] = None) -> 'Axes':
     """Plot slice with grid-based contours (recommended approach).
 
@@ -877,7 +877,7 @@ def plot_slice_filled(grid_result: Dict[str, Any],
         show_legend: Show an outside legend for categorical fields.
         legend_ncol: Number of columns in the categorical legend. ``None``
             auto-selects based on entry count.
-        show_fill: If True, show filled regions; if False, show only contours
+        show_colors: If True, show colored regions; if False, show only contours
         show_contours: If True, draw boundary contours between cells
         contour_color: Color for normal contour lines
         contour_width: Width of contour lines
@@ -902,9 +902,8 @@ def plot_slice_filled(grid_result: Dict[str, Any],
         overlay_vmax: Maximum value for overlay colormap scaling
         overlay_label: Colorbar label for overlay data
         contour_by: Which ID to use for contour boundary detection:
-            'cell' for cell boundaries, 'material' for material boundaries,
-            or None to auto-select ('material' when color_by='material' or
-            overlay is set, otherwise 'cell').
+            'cell' (the default) for cell boundaries or 'material' for
+            material boundaries. ``None`` also selects cell boundaries.
 
     Returns:
         Matplotlib Axes
@@ -970,9 +969,9 @@ def plot_slice_filled(grid_result: Dict[str, Any],
     cell_ids = np.asarray(grid_result['cell_ids']).reshape(n_vert, n_horiz)
     material_ids = np.asarray(grid_result['material_ids']).reshape(n_vert, n_horiz)
 
-    # Resolve contour_by default
+    # Preserve ``None`` as a backward-compatible spelling of the default.
     if contour_by is None:
-        contour_by = 'material' if (color_by == 'material' or overlay is not None) else 'cell'
+        contour_by = 'cell'
     if contour_by not in ('cell', 'material'):
         raise ValueError(f"contour_by must be 'cell', 'material', or None, got {contour_by!r}")
     contour_ids = material_ids if contour_by == 'material' else cell_ids
@@ -1015,7 +1014,7 @@ def plot_slice_filled(grid_result: Dict[str, Any],
             plt.colorbar(im, ax=ax, label=overlay_label or '',
                          orientation=colorbar_orientation)
 
-    elif show_fill:
+    elif show_colors:
         # Normal geometry fill
         # Mask void regions: cell_id < 0 OR material-like value == 0.
         if color_by in ('material', 'fill'):
@@ -1032,10 +1031,14 @@ def plot_slice_filled(grid_result: Dict[str, Any],
                 category_colors = _material_palette(len(category_values))[:len(category_values)]
             else:
                 category_colors = _color_registry.colors_for(color_by, category_values)
-            cmap_obj = ListedColormap(category_colors)
+            # An all-void slice has no unmasked categories.  Keep a single
+            # placeholder color and region so Matplotlib can render the
+            # entirely masked image (and therefore its white ``bad`` color).
+            n_categories = max(len(category_values), 1)
+            cmap_obj = ListedColormap(category_colors or ['white'])
             cmap_obj.set_bad(color='white')
-            norm = BoundaryNorm(np.arange(-0.5, len(category_values) + 0.5),
-                                max(len(category_values), 1))
+            norm = BoundaryNorm(np.arange(-0.5, n_categories + 0.5),
+                                n_categories)
             im = ax.imshow(plot_data, origin='lower', extent=extent,
                            aspect='equal', cmap=cmap_obj, norm=norm,
                            interpolation='nearest')
@@ -1962,7 +1965,7 @@ def plot(model: 'Model',
          normal: Optional[Tuple[float, float, float]] = None,
          up: Optional[Tuple[float, float, float]] = None,
          bounds: Optional[Tuple[float, float, float, float]] = None,
-         show_fill: bool = True,
+         show_colors: bool = True,
          color_by: Optional[str] = None,
          show_colorbar: bool = False,
          colorbar_orientation: str = 'horizontal',
@@ -1991,7 +1994,7 @@ def plot(model: 'Model',
          overlay_vmin: Optional[float] = None,
          overlay_vmax: Optional[float] = None,
          overlay_label: Optional[str] = None,
-         contour_by: Optional[str] = None,
+         contour_by: Optional[str] = 'cell',
          show_cell_labels: bool = False,
          show_material_labels: bool = False,
          show_surface_labels: bool = False,
@@ -2015,7 +2018,7 @@ def plot(model: 'Model',
         normal: Normal vector for arbitrary plane
         up: Up vector for arbitrary plane orientation
         bounds: (min1, max1, min2, max2) slice bounds. Auto-detected if None.
-        show_fill: If True, draw filled regions. If False, draw contours only.
+        show_colors: If True, draw colored regions. If False, draw contours only.
         color_by: Field used for geometry coloring. Supported values are
             ``'cell'``, ``'material'``, ``'density'``, ``'universe'``,
             ``'fill'``, and ``'importance'``. Defaults to ``'cell'``. Cell,
@@ -2076,8 +2079,8 @@ def plot(model: 'Model',
         overlay_vmin: Min value for overlay color scaling
         overlay_vmax: Max value for overlay color scaling
         overlay_label: Colorbar label for overlay
-        contour_by: Which ID to use for contour boundaries: 'cell',
-            'material', or None (auto)
+        contour_by: Which ID to use for contour boundaries: 'cell' (the
+            default) or 'material'.
         **kwargs: Additional low-level plotting options (e.g. cmap).
 
     Returns:
@@ -2204,7 +2207,7 @@ def plot(model: 'Model',
         colorbar_orientation=colorbar_orientation,
         show_legend=show_legend,
         legend_ncol=legend_ncol,
-        show_fill=show_fill,
+        show_colors=show_colors,
         show_contours=show_contours,
         contour_color=contour_color,
         contour_width=contour_width,

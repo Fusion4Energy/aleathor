@@ -507,7 +507,7 @@ model.plot(
     axis: str = None, value: float = None, # Axis-aligned slice
     origin=None, normal=None, up=None, # Arbitrary plane
     bounds=None,                       # (min1, max1, min2, max2)
-    show_fill: bool = True,
+    show_colors: bool = True,
     color_by: str = "cell",           # cell, material, density, universe, fill, importance
     show_colorbar: bool = False,
     colorbar_orientation: str = "horizontal",
@@ -531,7 +531,7 @@ model.plot(
     overlay_alpha: float = 1.0,
     overlay_vmin=None, overlay_vmax=None,
     overlay_label: str = None,
-    contour_by: str = None,            # 'cell', 'material', or None (auto)
+    contour_by: str = 'cell',          # 'cell' (default) or 'material'
 ) -> Axes
 ```
 
@@ -544,7 +544,8 @@ Use `color_by` to choose the filled-region values: `"cell"` (default), `"materia
 
 These values come from the sampled cell selected by `universe_depth`: `-1` means the innermost/deepest cell, `0` means the root cell, and positive depths select that hierarchy level.
 
-When `color_by="material"` or `overlay` is set, contours automatically follow material boundaries. Override with `contour_by='cell'`.
+Contours follow cell boundaries by default. Use `contour_by='material'` to
+draw only material boundaries.
 
 Also available as a module-level function:
 
@@ -609,7 +610,7 @@ plot_slice_filled(
     show_colorbar: bool = False,
     colorbar_orientation: str = "horizontal",
     show_legend: bool = False,
-    show_fill: bool = True,
+    show_colors: bool = True,
     show_contours: bool = True,
     contour_color: str = 'black',
     contour_width: float = 0.5,
@@ -625,7 +626,7 @@ plot_slice_filled(
     overlay_alpha: float = 1.0,
     overlay_vmin=None, overlay_vmax=None,
     overlay_label: str = None,
-    contour_by: str = None,
+    contour_by: str = 'cell',
 ) -> Axes
 ```
 

@@ -115,13 +115,13 @@ class TestPlotSliceFilled:
 
         plt.close('all')
 
-    def test_show_fill_option(self, simple_model, bounds_xy):
-        """Should support show_fill parameter for contour-only mode."""
+    def test_show_colors_option(self, simple_model, bounds_xy):
+        """Should support show_colors parameter for contour-only mode."""
         import matplotlib.pyplot as plt
         from aleathor import plot_slice_filled
 
         grid = simple_model.slice.grid(axis="z", value=0, bounds=bounds_xy, resolution=(20, 20))
-        ax = plot_slice_filled(grid, show_fill=False, show_contours=True)
+        ax = plot_slice_filled(grid, show_colors=False, show_contours=True)
 
         plt.close('all')
 
@@ -134,6 +134,26 @@ class TestPlotSliceFilled:
         ax = plot_slice_filled(grid, color_by='material')
         assert ax is not None
 
+        plt.close('all')
+
+    def test_material_coloring_all_void_slice(self):
+        """Material coloring should render an all-void grid without error."""
+        import matplotlib.pyplot as plt
+        from aleathor import plot_slice_filled
+
+        grid = {
+            'nx': 2, 'ny': 2,
+            'x_min': 0.0, 'x_max': 2.0,
+            'y_min': 0.0, 'y_max': 2.0,
+            'cell_ids': [-1, -1, -1, -1],
+            'material_ids': [0, 0, 0, 0],
+        }
+
+        ax = plot_slice_filled(
+            grid, color_by='material', show_contours=False, show_legend=True,
+        )
+        assert ax is not None
+        assert ax.get_legend() is None
         plt.close('all')
 
     def test_cell_ids_are_mapped_categorically(self):
@@ -492,8 +512,8 @@ class TestContourBy:
         assert ax is not None
         plt.close('all')
 
-    def test_auto_default_material_when_color_by_material(self, simple_model, bounds_xy):
-        """contour_by=None should auto-select 'material' with color_by='material'."""
+    def test_default_contours_are_cell_boundaries(self, simple_model, bounds_xy):
+        """Cell boundaries remain the default when coloring by material."""
         import matplotlib.pyplot as plt
         from aleathor import plot_slice_filled
 
@@ -502,7 +522,7 @@ class TestContourBy:
         assert ax is not None
         plt.close('all')
 
-    def test_explicit_override_cell_with_color_by_material(self, simple_model, bounds_xy):
+    def test_explicit_cell_contours_with_material_colors(self, simple_model, bounds_xy):
         """Should allow contour_by='cell' with color_by='material'."""
         import matplotlib.pyplot as plt
         from aleathor import plot_slice_filled
@@ -520,8 +540,8 @@ class TestContourBy:
         with pytest.raises(ValueError, match="contour_by"):
             plot_slice_filled(grid, contour_by='invalid')
 
-    def test_overlay_defaults_to_material_contours(self, simple_model, bounds_xy):
-        """contour_by=None should auto-select 'material' when overlay is set."""
+    def test_overlay_defaults_to_cell_contours(self, simple_model, bounds_xy):
+        """Cell boundaries remain the default when an overlay is set."""
         import matplotlib.pyplot as plt
         import numpy as np
         from aleathor import plot_slice_filled
@@ -583,15 +603,15 @@ class TestModelPlot:
         assert ax is not None
         plt.close('all')
 
-    def test_filled_false(self, simple_model, bounds_xy):
-        """Should plot curves only when show_fill=False."""
+    def test_show_colors_false(self, simple_model, bounds_xy):
+        """Should plot curves only when show_colors=False."""
         import matplotlib.pyplot as plt
 
-        ax = simple_model.plot(axis="z", value=0, bounds=bounds_xy, show_fill=False)
+        ax = simple_model.plot(axis="z", value=0, bounds=bounds_xy, show_colors=False)
         assert ax is not None
         plt.close('all')
 
-    def test_show_fill_false_keeps_equal_aspect(self, simple_model):
+    def test_show_colors_false_keeps_equal_aspect(self, simple_model):
         """Contour-only plots should preserve slice coordinate proportions."""
         import matplotlib.pyplot as plt
 
@@ -599,7 +619,7 @@ class TestModelPlot:
             axis="z",
             value=0,
             bounds=(-20, 20, -10, 10),
-            show_fill=False,
+            show_colors=False,
         )
         assert ax.get_aspect() == 1.0
         assert ax.get_xlim() == (-20, 20)

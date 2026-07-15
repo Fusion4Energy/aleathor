@@ -1982,7 +1982,7 @@ class Model:
              normal: Optional[Tuple[float, float, float]] = None,
              up: Optional[Tuple[float, float, float]] = None,
              bounds: Optional[Tuple[float, float, float, float]] = None,
-             show_fill: bool = True,
+             show_colors: bool = True,
              color_by: Optional[str] = None,
              show_colorbar: bool = False,
              colorbar_orientation: str = 'horizontal',
@@ -2003,7 +2003,7 @@ class Model:
              overlay_vmin: Optional[float] = None,
              overlay_vmax: Optional[float] = None,
              overlay_label: Optional[str] = None,
-             contour_by: Optional[str] = None,
+             contour_by: Optional[str] = 'cell',
              show_cell_labels: bool = False,
              show_material_labels: bool = False,
              show_surface_labels: bool = False,
@@ -2025,7 +2025,7 @@ class Model:
             up: Up direction for arbitrary-plane plotting.
             bounds: Plot bounds ``(min1, max1, min2, max2)`` in slice
                 coordinates. Defaults to ``(-10, 10, -10, 10)``.
-            show_fill: If True, draw filled regions. If False, draw contours only.
+            show_colors: If True, draw colored regions. If False, draw contours only.
             color_by: Field used for filled-region coloring: ``"cell"``
                 (default), ``"material"``, ``"density"``, ``"universe"``,
                 ``"fill"``, or ``"importance"``. Values are taken from the
@@ -2060,8 +2060,8 @@ class Model:
             overlay_alpha: Overlay opacity.
             overlay_vmin, overlay_vmax: Overlay color scale limits.
             overlay_label: Colorbar label for overlay data.
-            contour_by: Boundary field: ``"cell"``, ``"material"``, or
-                ``None`` for automatic selection.
+            contour_by: Boundary field: ``"cell"`` (the default) or
+                ``"material"``.
             show_cell_labels: Label visible cell regions.
             show_material_labels: Label visible material regions.
             show_surface_labels: Label visible surfaces.
@@ -2091,7 +2091,7 @@ class Model:
             normal=normal,
             up=up,
             bounds=bounds,
-            show_fill=show_fill,
+            show_colors=show_colors,
             color_by=color_by,
             show_colorbar=show_colorbar,
             colorbar_orientation=colorbar_orientation,
