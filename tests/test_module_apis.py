@@ -76,6 +76,64 @@ class TestSlicingFindSurfaceLabelPositions:
         r2 = simple_model.slice.surface_labels(grid, margin=20)
         assert r1 == r2
 
+    def test_hidden_csg_surface_is_filtered_by_default(self):
+        import aleathor as ath
+
+        model = ath.Model("hidden surface labels")
+        inner = ath.Sphere(0, 0, 0, radius=2.0)
+        outer = ath.Sphere(0, 0, 0, radius=5.0)
+        model.add_cell(region=(-outer) | (-inner), material=1, density=1.0)
+        grid = model.slice.grid(
+            axis="z", value=0, bounds=(-10, 10, -10, 10),
+            resolution=(160, 160),
+        )
+
+        filtered = model.slice.surface_labels(grid, margin=2)
+        analytical = model.slice.surface_labels(
+            grid, margin=2, boundary_by=None)
+
+        assert len(filtered) == 1
+        assert len(analytical) == 2
+        assert {label["id"] for label in filtered} < {
+            label["id"] for label in analytical
+        }
+
+    def test_boundary_by_validation(self, simple_model, bounds_xy):
+        import pytest
+
+        grid = simple_model.slice.grid(
+            axis="z", value=0, bounds=bounds_xy, resolution=(50, 50))
+        with pytest.raises(ValueError, match="boundary_by"):
+            simple_model.slice.surface_labels(grid, boundary_by="density")
+
+    def test_nonparametric_curve_families_receive_labels(self):
+        import aleathor as ath
+
+        cone_model = ath.Model("conic labels")
+        cone = ath.ZCone(0, 0, 0, 1.0)
+        cone_model.add_cell(region=-cone, material=1, density=1.0)
+        conic_planes = (
+            ("parabola", dict(
+                origin=(0, 0, 1), normal=(-1, 0, 1), up=(0, 1, 0),
+                bounds=(-10, 10, -10, 10))),
+            ("hyperbola", dict(
+                axis="y", value=1, bounds=(-10, 10, -10, 10))),
+        )
+        for curve_type, plane in conic_planes:
+            curves = cone_model.slice.curves(**plane)["curves"]
+            grid = cone_model.slice.grid(**plane, resolution=(200, 200))
+            assert any(curve["type"] == curve_type for curve in curves)
+            assert cone_model.slice.surface_labels(grid, margin=2)
+
+        torus_model = ath.Model("quartic labels")
+        torus = ath.ZTorus(0, 0, 0, 4.0, 1.0)
+        torus_model.add_cell(region=-torus, material=1, density=1.0)
+        plane = dict(axis="z", value=0, bounds=(-10, 10, -10, 10))
+        curves = torus_model.slice.curves(**plane)["curves"]
+        grid = torus_model.slice.grid(**plane, resolution=(200, 200))
+        assert any(curve["type"] == "quartic" for curve in curves)
+        assert torus_model.slice.surface_labels(grid, margin=2)
+
 
 class TestSlicingCheckGridOverlaps:
     """Test slicing.check_grid_overlaps."""
@@ -102,20 +160,22 @@ class TestExtractSliceParams:
 
     def test_z_grid(self, simple_model, bounds_xy):
         from aleathor.slicing import _extract_slice_params
-        grid = simple_model.slice.grid(axis="z", value=0, bounds=bounds_xy, resolution=(10, 15))
+        grid = simple_model.slice.grid(axis="z", value=3, bounds=bounds_xy, resolution=(10, 15))
         nu, nv, origin, normal, up, u_min, u_max, v_min, v_max = _extract_slice_params(grid)
         assert nu == 10
         assert nv == 15
+        assert origin == (0.0, 0.0, 3.0)
         assert normal == (0, 0, 1)
 
     def test_y_grid(self, simple_model):
         from aleathor.slicing import _extract_slice_params
         bounds = (-10, 10, -10, 10)
-        grid = simple_model.slice.grid(axis="y", value=0, bounds=bounds, resolution=(12, 8))
+        grid = simple_model.slice.grid(axis="y", value=2, bounds=bounds, resolution=(12, 8))
         nu, nv, origin, normal, up, u_min, u_max, v_min, v_max = _extract_slice_params(grid)
         assert nu == 12
         assert nv == 8
-        assert normal == (0, 1, 0)
+        assert origin == (0.0, 2.0, 0.0)
+        assert normal == (0.0, -1.0, 0.0)
 
     def test_x_grid(self, simple_model):
         from aleathor.slicing import _extract_slice_params
@@ -133,9 +193,13 @@ class TestExtractSliceParams:
         up = (0, 0, 1)
         bounds = (-10, 10, -10, 10)
         grid = simple_model.slice.grid(origin=origin, normal=normal, up=up, bounds=bounds, resolution=(11, 13))
-        nu, nv = _extract_slice_params(grid)[:2]
+        nu, nv, found_origin, found_normal, found_up = \
+            _extract_slice_params(grid)[:5]
         assert nu == 11
         assert nv == 13
+        assert found_origin == origin
+        assert found_normal == normal
+        assert found_up == up
 
     def test_invalid_grid_raises(self):
         from aleathor.slicing import _extract_slice_params

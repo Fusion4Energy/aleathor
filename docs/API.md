@@ -478,10 +478,14 @@ Find optimal label positions for regions in a grid. Use `label_by="cell"` or `la
 model.slice.surface_labels(
     grid_result: dict,
     margin: int = 20,
+    boundary_by: str | None = "cell",
 ) -> List[dict]
 ```
 
-Find label positions for surfaces on a slice plane. Returns list of `{'id', 'px', 'py'}`.
+Find label positions for surfaces on a slice plane. By default, candidates are
+filtered against visible cell boundaries, suppressing CSG-hidden surfaces. Use
+`boundary_by="material"` to match material contours or `None` for unfiltered
+analytical curves. Returns a list of `{'id', 'px', 'py'}`.
 
 ### Overlap Checking
 

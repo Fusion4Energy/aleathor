@@ -571,14 +571,34 @@ def plot_ray_path(trace,
 
 def plot_ray_slice(model: 'Model', axis: str = 'z', value: float = 0,
                    bounds=(-10, 10, -10, 10), resolution=(200, 200),
-                   color_by: str = 'material', show_contours: bool = True,
+                   color_by: str = 'cell', show_contours: bool = True,
                    contour_color: str = 'black', contour_width: float = 0.5,
+                   error_mode: str = 'none', overlap_color: str = 'red',
+                   error_contour_style: str = 'dashed',
+                   show_undefined_fill: bool = False,
+                   undefined_fill_color: str = 'magenta',
+                   universe_depth: int = -1,
                    ax=None) -> 'Axes':
     """Experimental 2D slice reconstructed from in-plane ray segments.
 
     One horizontal ray is traced for every output row.  Its cell/material
     intervals are rasterized into that row, exercising ``Model.trace_many``
     without using point-grid queries.
+
+    Args:
+        error_mode: ``'none'`` disables ray diagnostics. ``'bidirectional'``
+            traces each row in both directions and outlines intervals whose
+            resolved owner differs between directions. This detects partial
+            overlaps crossed by the ray without point-grid queries.
+        overlap_color: Color for bidirectional overlap contours.
+        error_contour_style: Line style for bidirectional overlap contours.
+        show_undefined_fill: Outline undefined-fill regions (segments whose
+            cell is a fill/lattice container with no filling content there),
+            mirroring ``plot(..., show_undefined_fill=True)``. Default off.
+        undefined_fill_color: Color for undefined-fill boundary lines.
+        universe_depth: Hierarchy depth to display. ``-1`` selects the leaf;
+            ``0`` selects the root cell; positive values select that depth,
+            falling back to the deepest available path entry.
     """
     if not HAS_MATPLOTLIB or not HAS_NUMPY:
         raise ImportError("matplotlib and numpy are required for plotting")
@@ -586,6 +606,8 @@ def plot_ray_slice(model: 'Model', axis: str = 'z', value: float = 0,
         raise ValueError("color_by must be 'material' or 'cell'")
     if axis not in ('x', 'y', 'z'):
         raise ValueError("axis must be 'x', 'y', or 'z'")
+    if error_mode not in ('none', 'bidirectional'):
+        raise ValueError("error_mode must be 'none' or 'bidirectional'")
     nu, nv = (resolution, resolution) if isinstance(resolution, int) else resolution
     u_min, u_max, v_min, v_max = bounds
     if nu < 1 or nv < 1 or u_max <= u_min or v_max <= v_min:
@@ -602,28 +624,64 @@ def plot_ray_slice(model: 'Model', axis: str = 'z', value: float = 0,
     else:
         origins = np.column_stack((np.full(nv, value), np.full(nv, starts), v))
         directions = np.tile((0.0, 1.0, 0.0), (nv, 1)); labels = ('Y', 'Z')
-    traces = model.trace_many(origins, directions, max_distance=(u_max - starts))
+    max_distance = u_max - starts
+    include_paths = universe_depth != -1 or error_mode == 'bidirectional'
+    traces = model.trace_many(origins, directions, max_distance=max_distance,
+                              include_paths=include_paths)
+    reverse_traces = None
+    reverse_start = u_max + margin
+    if error_mode == 'bidirectional':
+        if axis == 'z':
+            reverse_origins = np.column_stack((np.full(nv, reverse_start), v,
+                                               np.full(nv, value)))
+            reverse_directions = np.tile((-1.0, 0.0, 0.0), (nv, 1))
+        elif axis == 'y':
+            reverse_origins = np.column_stack((np.full(nv, reverse_start),
+                                               np.full(nv, value), v))
+            reverse_directions = np.tile((-1.0, 0.0, 0.0), (nv, 1))
+        else:
+            reverse_origins = np.column_stack((np.full(nv, value),
+                                               np.full(nv, reverse_start), v))
+            reverse_directions = np.tile((0.0, -1.0, 0.0), (nv, 1))
+        reverse_traces = model.trace_many(
+            reverse_origins, reverse_directions, max_distance=max_distance,
+            include_paths=True)
     values = np.zeros((nv, nu), dtype=int)
     cell_values = np.full((nv, nu), -1, dtype=int)
+    errors = (np.zeros((nv, nu), dtype=np.uint8)
+              if show_undefined_fill or error_mode == 'bidirectional' else None)
     key = 'material_id' if color_by == 'material' else 'cell_id'
     du = (u_max - u_min) / nu
     for row, trace in enumerate(traces):
         for segment in trace._raw_segments:
-            if segment['cell_id'] < 0:
+            display_segment = _ray_segment_at_depth(segment, universe_depth)
+            if display_segment['cell_id'] < 0:
                 continue
             left = max(u_min, starts + segment['t_enter'])
             right = min(u_max, starts + segment['t_exit'])
             lo = max(0, int(np.ceil((left - u_min) / du - 0.5)))
             hi = min(nu, int(np.ceil((right - u_min) / du - 0.5)))
             if hi > lo:
-                cell_values[row, lo:hi] = segment['cell_id']
-                if color_by != 'material' or segment['material_id'] != 0:
-                    values[row, lo:hi] = segment[key]
+                cell_values[row, lo:hi] = display_segment['cell_id']
+                if color_by != 'material' or display_segment['material_id'] != 0:
+                    values[row, lo:hi] = display_segment[key]
+                if errors is not None and segment.get('resolution_flags', 0) & 0x1:
+                    errors[row, lo:hi] = GRID_ERROR_UNDEFINED_FILL
+        if reverse_traces is not None:
+            for left, right in _bidirectional_owner_disagreements(
+                    trace._raw_segments, reverse_traces[row]._raw_segments,
+                    starts, reverse_start, u_min, u_max):
+                lo = max(0, int(np.ceil((left - u_min) / du - 0.5)))
+                hi = min(nu, int(np.ceil((right - u_min) / du - 0.5)))
+                if hi > lo:
+                    errors[row, lo:hi] = GRID_ERROR_OVERLAP
     data = np.ma.masked_equal(values, 0)
     image, categories = _categorical_image_data(data)
     from matplotlib.colors import BoundaryNorm, ListedColormap
     n = max(len(categories), 1)
-    cmap = ListedColormap(_material_palette(n) if len(categories) else ['white'])
+    category_colors = (_model_color_registry(model).colors_for(color_by, categories)
+                       if len(categories) else ['white'])
+    cmap = ListedColormap(category_colors)
     cmap.set_bad('white')
     if ax is None:
         _, ax = plt.subplots()
@@ -631,13 +689,80 @@ def plot_ray_slice(model: 'Model', axis: str = 'z', value: float = 0,
               norm=BoundaryNorm(np.arange(-0.5, n + 0.5), n), interpolation='nearest')
     if show_contours:
         _draw_grid_contours(
-            ax, cell_values, None, nu, nv, u_min, u_max, v_min, v_max,
-            contour_color, contour_width, 'solid', False, 'red', 'orange', 'dashed',
+            ax, cell_values, errors, nu, nv, u_min, u_max, v_min, v_max,
+            contour_color, contour_width, 'solid',
+            show_undefined_fill or error_mode == 'bidirectional',
+            overlap_color, 'orange', undefined_fill_color, error_contour_style,
         )
     ax.set_xlabel(labels[0])
     ax.set_ylabel(labels[1])
     ax.set_title(f'Experimental ray slice: {axis.upper()} = {value}')
     return ax
+
+
+def _ray_segment_at_depth(segment, universe_depth: int):
+    """Return a segment's display owner without issuing a point query."""
+    if universe_depth == -1 or segment['cell_id'] < 0:
+        return segment
+    selected = None
+    for entry in segment.get('path', ()):
+        if entry['depth'] <= universe_depth:
+            selected = entry
+        else:
+            break
+    if selected is None:
+        return segment
+    remapped = dict(segment)
+    remapped['cell_id'] = selected['cell_id']
+    remapped['material_id'] = selected['material_id']
+    return remapped
+
+
+def _bidirectional_owner_disagreements(forward_segments, reverse_segments,
+                                       forward_start: float, reverse_start: float,
+                                       u_min: float, u_max: float):
+    """Yield world-coordinate intervals whose ray owners disagree.
+
+    Reverse-ray distances are mapped back into the forward coordinate system
+    before intersecting the two segment lists.  We intentionally compare the
+    continuous intervals, rather than their pixel coverage: rasterization can
+    otherwise turn harmless sub-pixel breakpoint differences into errors.
+    """
+    span = u_max - u_min
+    epsilon = max(1e-8, span * 1e-10)
+
+    def intervals(segments, start, reverse=False):
+        result = []
+        for segment in segments:
+            if reverse:
+                left = start - float(segment['t_exit'])
+                right = start - float(segment['t_enter'])
+            else:
+                left = start + float(segment['t_enter'])
+                right = start + float(segment['t_exit'])
+            left, right = max(u_min, left), min(u_max, right)
+            if right - left > epsilon:
+                path = segment.get('path')
+                owner = (('path', int(path[-1]['occurrence_key']))
+                         if path else ('cell', int(segment['cell_id'])))
+                result.append((left, right, owner))
+        # The reverse trace is emitted in decreasing world-coordinate order;
+        # both lists must be ordered left-to-right for the interval sweep.
+        return sorted(result)
+
+    forward = intervals(forward_segments, forward_start)
+    reverse = intervals(reverse_segments, reverse_start, reverse=True)
+    i = j = 0
+    while i < len(forward) and j < len(reverse):
+        f_left, f_right, f_owner = forward[i]
+        r_left, r_right, r_owner = reverse[j]
+        left, right = max(f_left, r_left), min(f_right, r_right)
+        if right - left > epsilon and f_owner != r_owner:
+            yield left, right
+        if f_right <= r_right + epsilon:
+            i += 1
+        if r_right <= f_right + epsilon:
+            j += 1
 
 
 def _collect_trace_surface_marker(markers: Dict[float, set], t: float,
@@ -915,6 +1040,8 @@ def plot_slice_filled(grid_result: Dict[str, Any],
                       show_error_lines: bool = True,
                       overlap_color: str = 'red',
                       undefined_color: str = 'orange',
+                      show_undefined_fill: bool = False,
+                      undefined_fill_color: str = 'magenta',
                       error_contour_style: str = 'dashed',
                       title: Optional[str] = None,
                       xlabel: Optional[str] = None,
@@ -958,6 +1085,11 @@ def plot_slice_filled(grid_result: Dict[str, Any],
         show_errors: If True and grid_result has 'errors', highlight geometry errors
         overlap_color: Color for overlap boundary lines (error code 1)
         undefined_color: Color for undefined boundary lines (error code 2)
+        show_undefined_fill: If True, outline undefined-fill regions (error
+            code 3: a container whose filling universe has no content there).
+            Off by default — many models legitimately declare fills larger
+            than their windows.
+        undefined_fill_color: Color for undefined-fill boundary lines
         error_contour_style: Line style for error boundaries ('dashed' or 'solid')
         title, xlabel, ylabel: Labels
         overlay: 2D numpy array of scalar data to plot instead of geometry fill.
@@ -1136,6 +1268,11 @@ def plot_slice_filled(grid_result: Dict[str, Any],
     errors = None
     if 'errors' in grid_result:
         errors = np.asarray(grid_result['errors']).reshape(n_vert, n_horiz)
+        if not show_undefined_fill:
+            # Undefined-fill pixels keep their container color; without the
+            # overlay they are treated as ordinary resolved pixels.
+            errors = np.where(errors == GRID_ERROR_UNDEFINED_FILL,
+                              GRID_ERROR_OK, errors)
 
     # Draw contours by detecting boundaries between adjacent regions
     if show_contours:
@@ -1144,6 +1281,7 @@ def plot_slice_filled(grid_result: Dict[str, Any],
                            contour_color, contour_width, contour_style,
                            show_errors and show_error_pixels,
                            overlap_color, undefined_color,
+                           undefined_fill_color,
                            error_contour_style)
 
     if show_errors and show_error_lines and 'error_lines' in grid_result:
@@ -1171,6 +1309,7 @@ def _draw_grid_contours(ax, ids: np.ndarray, errors: Optional[np.ndarray],
                         contour_color: str, contour_width: float,
                         contour_style: str,
                         show_errors: bool, overlap_color: str, undefined_color: str,
+                        undefined_fill_color: str,
                         error_contour_style: str) -> None:
     """Draw contours by detecting boundaries in grid (like plotter.c draw_contours_ex).
 
@@ -1191,8 +1330,12 @@ def _draw_grid_contours(ax, ids: np.ndarray, errors: Optional[np.ndarray],
             undefined = (~overlap &
                          ((error_first == GRID_ERROR_UNDEFINED) |
                           (error_second == GRID_ERROR_UNDEFINED)))
+            undefined_fill = (~overlap & ~undefined &
+                              ((error_first == GRID_ERROR_UNDEFINED_FILL) |
+                               (error_second == GRID_ERROR_UNDEFINED_FILL)))
             types[overlap] = GRID_ERROR_OVERLAP
             types[undefined] = GRID_ERROR_UNDEFINED
+            types[undefined_fill] = GRID_ERROR_UNDEFINED_FILL
             # An error transition is a contour even when the IDs match.
             return id_diff | ((types != GRID_ERROR_OK) & (error_first != error_second)), types
         return id_diff, types
@@ -1254,6 +1397,12 @@ def _draw_grid_contours(ax, ids: np.ndarray, errors: Optional[np.ndarray],
     if len(all_undefined):
         lc = LineCollection(all_undefined, colors=undefined_color, linewidths=contour_width,
                            linestyles=linestyle)
+        ax.add_collection(lc)
+
+    all_undefined_fill = _segments_for(GRID_ERROR_UNDEFINED_FILL)
+    if len(all_undefined_fill):
+        lc = LineCollection(all_undefined_fill, colors=undefined_fill_color,
+                            linewidths=contour_width, linestyles=linestyle)
         ax.add_collection(lc)
 
 
@@ -1702,9 +1851,12 @@ CELL_UNDEFINED = -2
 CELL_OVERLAP = -3
 
 # Grid error codes (from find_cells_grid with error_mode != "none")
-GRID_ERROR_OK = 0          # No error - valid cell
-GRID_ERROR_OVERLAP = 1     # Multiple cells claim this point
-GRID_ERROR_UNDEFINED = 2   # No cell claims this point
+GRID_ERROR_OK = 0              # No error - valid cell
+GRID_ERROR_OVERLAP = 1         # Multiple cells claim this point
+GRID_ERROR_UNDEFINED = 2       # No cell claims this point
+GRID_ERROR_UNDEFINED_FILL = 3  # Deepest cell is a container with no fill
+                               # content here (MCNP undefined region); the
+                               # pixel shows the container cell
 
 # =============================================================================
 # Curve filtering - only show true cell boundaries
@@ -2049,6 +2201,8 @@ def plot(model: 'Model',
          contour_style: str = 'solid',
          overlap_color: str = 'red',
          undefined_color: str = 'orange',
+         show_undefined_fill: bool = False,
+         undefined_fill_color: str = 'magenta',
          error_contour_style: str = 'dashed',
          error_mode: str = "none",
          error_layers: str = "auto",
@@ -2113,6 +2267,13 @@ def plot(model: 'Model',
         overlap_color: Color for overlap-error contours (default ``'red'``).
         undefined_color: Color for undefined-region contours (default
             ``'orange'``).
+        show_undefined_fill: Outline undefined-fill regions (error code 3: a
+            fill/lattice container whose filling universe has no content
+            there; the pixel shows the container cell). Requires an
+            ``error_mode`` other than ``"none"``. Default off — models often
+            legitimately declare fills larger than their windows.
+        undefined_fill_color: Color for undefined-fill contours (default
+            ``'magenta'``).
         error_contour_style: Line style for error contours: ``'dashed'`` or
             ``'solid'``.
         error_mode: Geometry diagnostic mode: ``"none"`` disables diagnostics,
@@ -2285,6 +2446,8 @@ def plot(model: 'Model',
         contour_style=contour_style,
         overlap_color=overlap_color,
         undefined_color=undefined_color,
+        show_undefined_fill=show_undefined_fill,
+        undefined_fill_color=undefined_fill_color,
         error_contour_style=error_contour_style,
         show_errors=error_mode != "none",
         show_error_pixels=show_error_pixels,
@@ -2360,7 +2523,9 @@ def plot(model: 'Model',
             _draw(model.slice.labels(grid, min_pixels=label_min_pixels,
                                      label_by='material'), 'M', 'black')
         if show_surface_labels:
-            _draw(model.slice.surface_labels(grid, margin=label_margin),
+            _draw(model.slice.surface_labels(
+                      grid, margin=label_margin,
+                      boundary_by='cell' if contour_by is None else contour_by),
                   'S', 'darkred')
 
     if save:

@@ -1462,15 +1462,20 @@ static PyObject* AleaTHORSystem_check_grid_overlaps(AleaTHORSystemObject* self, 
 
 static PyObject* AleaTHORSystem_find_surface_label_positions(AleaTHORSystemObject* self, PyObject* args, PyObject* kwds) {
     PyObject* origin_obj, *normal_obj, *up_obj;
+    PyObject* boundary_ids_obj = Py_None;
     double u_min, u_max, v_min, v_max;
     int width, height, margin = 20;
 
     static char* kwlist[] = {"origin", "normal", "up", "u_min", "u_max", "v_min", "v_max",
-                             "width", "height", "margin", NULL};
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOddddii|i", kwlist,
+                             "width", "height", "margin", "boundary_ids", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOddddii|iO", kwlist,
             &origin_obj, &normal_obj, &up_obj, &u_min, &u_max, &v_min, &v_max,
-            &width, &height, &margin)) return NULL;
+            &width, &height, &margin, &boundary_ids_obj)) return NULL;
     if (!self->sys) { PyErr_SetString(PyExc_RuntimeError, "System not initialized"); return NULL; }
+    if (width <= 0 || height <= 0) {
+        PyErr_SetString(PyExc_ValueError, "width and height must be positive");
+        return NULL;
+    }
 
     double ox, oy, oz, nx, ny, nz, ux, uy, uz;
     if (!PyArg_ParseTuple(origin_obj, "ddd", &ox, &oy, &oz)) return NULL;
@@ -1487,10 +1492,28 @@ static PyObject* AleaTHORSystem_find_surface_label_positions(AleaTHORSystemObjec
         return NULL;
     }
 
+    int* boundary_ids = NULL;
+    if (boundary_ids_obj != Py_None) {
+        Py_ssize_t size = (Py_ssize_t)width * height;
+        boundary_ids = malloc((size_t)size * sizeof(int));
+        if (!boundary_ids) {
+            alea_slice_curves_free(curves);
+            return PyErr_NoMemory();
+        }
+        if (copy_int_values(boundary_ids_obj, boundary_ids, size,
+                            "boundary_ids") < 0) {
+            free(boundary_ids);
+            alea_slice_curves_free(curves);
+            return NULL;
+        }
+    }
+
     alea_label_position_t* labels = NULL;
     int count = 0;
-    int rc = alea_find_surface_label_positions(curves, u_min, u_max, v_min, v_max,
-                                                    width, height, margin, &labels, &count);
+    int rc = alea_find_surface_label_positions_on_boundaries(
+        curves, boundary_ids, u_min, u_max, v_min, v_max,
+        width, height, margin, &labels, &count);
+    free(boundary_ids);
     alea_slice_curves_free(curves);
 
     if (rc < 0) {

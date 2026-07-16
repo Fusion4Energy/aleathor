@@ -87,6 +87,7 @@ from .collections import (
     CellCollection,
     TraceResult,
     TraceSegment,
+    TracePathEntry,
     VoidResult,
 )
 
@@ -98,6 +99,9 @@ from .nucdata import (
     parse_zaid,
     reaction_classify,
 )
+
+# Experimental namespace (interfaces may change between releases)
+from . import experimental
 
 from .viewer import (
     SliceViewer,
@@ -242,6 +246,7 @@ __all__ = [
     'CellCollection',
     'TraceResult',
     'TraceSegment',
+    'TracePathEntry',
     'VoidResult',
     # Logging
     'LOG_NONE',
@@ -288,4 +293,6 @@ __all__ = [
     # Viewer
     'SliceViewer',
     'viewer',
+    # Experimental namespace
+    'experimental',
 ]

@@ -36,6 +36,10 @@
 #include "alea_serpent.h"
 #include "alea_slice.h"
 #include "alea_raycast.h"
+/* Internal header for direct segment access (resolution_flags); the binding
+ * builds against the vendored csrc/libalea tree, so internal layout is in
+ * lockstep with the linked static library. */
+#include "raycast/raycast.h"
 #include "alea_mesh.h"
 #include "alea_nucdata.h"
 
@@ -205,7 +209,10 @@ static const char* curve_type_to_string(alea_curve_type_t type) {
         case ALEA_CURVE_ARC: return "arc";
         case ALEA_CURVE_ELLIPSE: return "ellipse";
         case ALEA_CURVE_ELLIPSE_ARC: return "ellipse_arc";
+        case ALEA_CURVE_PARABOLA: return "parabola";
+        case ALEA_CURVE_HYPERBOLA: return "hyperbola";
         case ALEA_CURVE_POLYGON: return "polygon";
+        case ALEA_CURVE_QUARTIC: return "quartic";
         case ALEA_CURVE_PARALLEL_LINES: return "parallel_lines";
         default: return "none";
     }
@@ -291,7 +298,10 @@ static PyGetSetDef AleaTHORSystem_getsetters[] = {
 static PyMethodDef AleaTHORSystem_methods[] = {
     /* Queries */
     {"find_cell", (PyCFunction)AleaTHORSystem_find_cell, METH_VARARGS,
-     "find_cell(x, y, z) -> (cell_id, material_id) or None\n\nFind cell containing point."},
+     "find_cell(x, y, z) -> (cell_index, material_id, resolution_flags) or None\n\n"
+     "Find cell containing point. In undefined fill regions (a fill/lattice\n"
+     "container whose filling universe has no cell at the point) the container\n"
+     "is returned with resolution_flags bit 0x1 set."},
     {"point_inside", (PyCFunction)AleaTHORSystem_point_inside, METH_VARARGS,
      "point_inside(node_id, x, y, z) -> bool\n\nTest if point is inside CSG tree."},
     {"material_at", (PyCFunction)AleaTHORSystem_material_at, METH_VARARGS,
@@ -524,8 +534,15 @@ static PyMethodDef AleaTHORSystem_methods[] = {
 
     /* Raycast */
     {"raycast", (PyCFunction)AleaTHORSystem_raycast, METH_VARARGS | METH_KEYWORDS,
-     "raycast(ox, oy, oz, dx, dy, dz, t_max=0) -> list of segments\n\n"
-     "Cast ray through geometry. Returns list of {t_enter, t_exit, cell_id, material_id, density}."},
+     "raycast(ox, oy, oz, dx, dy, dz, t_max=0) -> {'segments': [...], 'hits': [...]}\n\n"
+     "Cast ray through geometry (global surface-BVH pipeline). 'segments' is\n"
+     "the precedence-resolved cell list; 'hits' is the raw global crossing\n"
+     "list [{t, surface_id}, ...] underneath it."},
+    {"classify_ray_intervals", (PyCFunction)AleaTHORSystem_classify_ray_intervals, METH_VARARGS,
+     "classify_ray_intervals(ox, oy, oz, dx, dy, dz, t_max) -> list of findings\n\n"
+     "Classify elementary ray intervals by complete cell ownership:\n"
+     "kind 0=ok, 1=gap, 2=overlap (cell_id/overlap_cell_id = claimant pair),\n"
+     "3=undefined fill. Catches overlaps in isolation that segments hide."},
     {"ray_first_cell", (PyCFunction)AleaTHORSystem_ray_first_cell, METH_VARARGS,
      "ray_first_cell(ox, oy, oz, dx, dy, dz, t_max=0) -> (cell_id, t) or None"},
 
@@ -553,7 +570,7 @@ static PyMethodDef AleaTHORSystem_methods[] = {
      "Returns dict with:\n"
      "  'cell_ids': list of cell IDs (nx*ny, -1 for void)\n"
      "  'material_ids': list of material IDs\n"
-     "  'errors': list of error codes (if error_mode != 'none'): 0=ok, 1=overlap, 2=undefined\n"
+     "  'errors': list of error codes (if error_mode != 'none'): 0=ok, 1=overlap, 2=undefined, 3=undefined fill\n"
      "  'coverage', 'secondary_cell_ids', 'error_components': plot diagnostics (if error_mode != 'none')\n"
      "  'error_lines': analytical error segments (if error_mode='full' and available)\n"
      "  'nx', 'ny': grid dimensions"},
@@ -756,13 +773,14 @@ static PyMethodDef AleaTHORSystem_methods[] = {
      "Cell-aware raycast using per-cell surface index. More efficient than global raycast."},
     {"raycast_hier_fast", (PyCFunction)AleaTHORSystem_raycast_hier_fast,
      METH_VARARGS | METH_KEYWORDS,
-     "raycast_hier_fast(ox, oy, oz, dx, dy, dz, t_max=0) -> list of segments\n\n"
+     "raycast_hier_fast(ox, oy, oz, dx, dy, dz, t_max=0, include_paths=False) -> list of segments\n\n"
      "Fast hierarchical segment tracer. Walks the hierarchical spatial index and\n"
      "tests only surfaces of cells along the ray (not the global surface BVH).\n"
-    "Dramatically faster on large models; the default path used by Model.trace()."},
+     "Dramatically faster on large models; the default path used by Model.trace().\n"
+     "Set include_paths=True to attach resolved hierarchy paths to segments."},
     {"raycast_hier_fast_batch", (PyCFunction)AleaTHORSystem_raycast_hier_fast_batch,
      METH_VARARGS | METH_KEYWORDS,
-     "raycast_hier_fast_batch(origins, directions, t_max=0) -> list[list[dict]]\n\n"
+     "raycast_hier_fast_batch(origins, directions, t_max=0, include_paths=False) -> list[list[dict]]\n\n"
      "Trace independent rays in parallel using the hierarchical segment tracer."},
 
     /* Geometry validator */
@@ -791,8 +809,9 @@ static PyMethodDef AleaTHORSystem_methods[] = {
     /* Surface label positions */
     {"find_surface_label_positions", (PyCFunction)AleaTHORSystem_find_surface_label_positions,
      METH_VARARGS | METH_KEYWORDS,
-     "find_surface_label_positions(origin, normal, up, u_min, u_max, v_min, v_max, width, height, margin=20) -> list\n\n"
-     "Find label positions for surfaces on a slice plane."},
+     "find_surface_label_positions(origin, normal, up, u_min, u_max, v_min, v_max, width, height, margin=20, boundary_ids=None) -> list\n\n"
+     "Find label positions for surfaces on a slice plane, optionally filtered "
+     "against a rendered cell/material boundary grid."},
 
     /* Config */
     {"get_config", (PyCFunction)AleaTHORSystem_get_config, METH_NOARGS,

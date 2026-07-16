@@ -13,6 +13,41 @@
  * AleaTHORSystem Methods - Raycast
  * ============================================================================ */
 
+static int raycast_attach_path(PyObject* segment, const alea_raycast_result_t* result,
+                               size_t segment_index) {
+    size_t count = alea_raycast_segment_path_count(result, segment_index);
+    PyObject* path = PyList_New(count);
+    if (!path) return -1;
+    for (size_t i = 0; i < count; ++i) {
+        alea_raycast_path_entry_t entry;
+        if (alea_raycast_segment_path_get(result, segment_index, i, &entry) != 0) {
+            Py_DECREF(path);
+            PyErr_SetString(PyExc_RuntimeError, "Failed to read ray segment path");
+            return -1;
+        }
+        PyObject* item = Py_BuildValue(
+            "{s:I,s:i,s:i,s:i,s:i,s:i,s:i,s:(ddd),s:K}",
+            "cell_index", entry.cell_index,
+            "cell_id", entry.cell_id,
+            "material_id", entry.material_id,
+            "universe_id", entry.universe_id,
+            "fill_universe", entry.fill_universe,
+            "depth", entry.depth,
+            "is_lattice", (int)entry.is_lattice,
+            "lattice_origin", entry.lattice_origin[0], entry.lattice_origin[1],
+            entry.lattice_origin[2],
+            "occurrence_key", (unsigned long long)entry.occurrence_key);
+        if (!item) { Py_DECREF(path); return -1; }
+        PyList_SET_ITEM(path, i, item);
+    }
+    if (PyDict_SetItemString(segment, "path", path) != 0) {
+        Py_DECREF(path);
+        return -1;
+    }
+    Py_DECREF(path);
+    return 0;
+}
+
 static PyObject* AleaTHORSystem_raycast(AleaTHORSystemObject* self, PyObject* args, PyObject* kwds) {
     double ox, oy, oz, dx, dy, dz;
     double t_max = 0.0;
@@ -55,16 +90,86 @@ static PyObject* AleaTHORSystem_raycast(AleaTHORSystemObject* self, PyObject* ar
         alea_raycast_segment_get(
             result, i, &t_enter, &t_exit, &cell_id, &material_id, &density,
             &enter_surface_id, &exit_surface_id);
-        PyObject* item = Py_BuildValue("{s:d,s:d,s:i,s:i,s:d,s:i,s:i}",
+        int resolution_flags = result->segments.data[i].resolution_flags;
+        PyObject* item = Py_BuildValue("{s:d,s:d,s:i,s:i,s:d,s:i,s:i,s:i}",
             "t_enter", t_enter, "t_exit", t_exit,
             "cell_id", cell_id, "material_id", material_id,
             "density", density,
             "enter_surface_id", enter_surface_id,
-            "exit_surface_id", exit_surface_id);
+            "exit_surface_id", exit_surface_id,
+            "resolution_flags", resolution_flags);
         PyList_SET_ITEM(segments, i, item);
     }
+
+    /* Expose the global hit list (all surface crossings, sorted, deduped) —
+     * the raw breakpoints underneath the precedence-resolved segments. */
+    PyObject* hits = PyList_New(result->hits.count);
+    if (!hits) { Py_DECREF(segments); alea_raycast_result_free(result); return NULL; }
+    for (size_t i = 0; i < result->hits.count; i++) {
+        PyObject* h = Py_BuildValue("{s:d,s:i}",
+            "t", result->hits.data[i].t,
+            "surface_id", result->hits.data[i].surface_id);
+        if (!h) { Py_DECREF(hits); Py_DECREF(segments); alea_raycast_result_free(result); return NULL; }
+        PyList_SET_ITEM(hits, i, h);
+    }
     alea_raycast_result_free(result);
-    return segments;
+    PyObject* out = Py_BuildValue("{s:N,s:N}", "segments", segments,
+                                  "hits", hits);
+    return out;
+}
+
+/* Interval defect classification along a ray (oracle-grade error detection).
+ * Owner sets are complete: catches overlaps in isolation and gaps that the
+ * precedence-resolved segments hide. */
+static PyObject* AleaTHORSystem_classify_ray_intervals(AleaTHORSystemObject* self, PyObject* args) {
+    double ox, oy, oz, dx, dy, dz, t_max;
+    if (!PyArg_ParseTuple(args, "ddddddd", &ox, &oy, &oz, &dx, &dy, &dz,
+                          &t_max)) return NULL;
+    if (!self->sys) {
+        PyErr_SetString(PyExc_RuntimeError, "System not initialized");
+        return NULL;
+    }
+    if (ensure_query_acceleration(self) < 0) return NULL;
+
+    enum { STACK_CAP = 512 };
+    alea_ray_interval_finding_t stack_buf[STACK_CAP];
+    alea_ray_interval_finding_t* buf = stack_buf;
+    int n;
+    Py_BEGIN_ALLOW_THREADS
+    n = alea_ray_classify_intervals(self->sys, ox, oy, oz, dx, dy, dz,
+                                    t_max, buf, STACK_CAP);
+    Py_END_ALLOW_THREADS
+    if (n < 0) {
+        PyErr_SetString(PyExc_RuntimeError, "interval classification failed");
+        return NULL;
+    }
+    if (n > STACK_CAP) {
+        buf = malloc((size_t)n * sizeof(*buf));
+        if (!buf) return PyErr_NoMemory();
+        int n2;
+        Py_BEGIN_ALLOW_THREADS
+        n2 = alea_ray_classify_intervals(self->sys, ox, oy, oz, dx, dy, dz,
+                                         t_max, buf, (size_t)n);
+        Py_END_ALLOW_THREADS
+        if (n2 < 0 || n2 > n) { free(buf);
+            PyErr_SetString(PyExc_RuntimeError, "interval classification failed");
+            return NULL; }
+        n = n2;
+    }
+
+    PyObject* list = PyList_New(n);
+    if (!list) { if (buf != stack_buf) free(buf); return NULL; }
+    for (int i = 0; i < n; i++) {
+        PyObject* item = Py_BuildValue("{s:d,s:d,s:i,s:i,s:i,s:i}",
+            "t_enter", buf[i].t_enter, "t_exit", buf[i].t_exit,
+            "kind", buf[i].kind, "cell_id", buf[i].cell_id,
+            "overlap_cell_id", buf[i].overlap_cell_id,
+            "depth", buf[i].depth);
+        if (!item) { Py_DECREF(list); if (buf != stack_buf) free(buf); return NULL; }
+        PyList_SET_ITEM(list, i, item);
+    }
+    if (buf != stack_buf) free(buf);
+    return list;
 }
 
 static PyObject* AleaTHORSystem_ray_first_cell(AleaTHORSystemObject* self, PyObject* args) {
@@ -392,12 +497,14 @@ static PyObject* AleaTHORSystem_raycast_cell_aware(AleaTHORSystemObject* self, P
         alea_raycast_segment_get(
             result, i, &t_enter, &t_exit, &cell_id, &material_id, &density,
             &enter_surface_id, &exit_surface_id);
-        PyObject* item = Py_BuildValue("{s:d,s:d,s:i,s:i,s:d,s:i,s:i}",
+        int resolution_flags = result->segments.data[i].resolution_flags;
+        PyObject* item = Py_BuildValue("{s:d,s:d,s:i,s:i,s:d,s:i,s:i,s:i}",
             "t_enter", t_enter, "t_exit", t_exit,
             "cell_id", cell_id, "material_id", material_id,
             "density", density,
             "enter_surface_id", enter_surface_id,
-            "exit_surface_id", exit_surface_id);
+            "exit_surface_id", exit_surface_id,
+            "resolution_flags", resolution_flags);
         PyList_SET_ITEM(segments, i, item);
     }
     alea_raycast_result_free(result);
@@ -413,15 +520,18 @@ static PyObject* AleaTHORSystem_raycast_cell_aware(AleaTHORSystemObject* self, P
 static PyObject* AleaTHORSystem_raycast_hier_fast(AleaTHORSystemObject* self, PyObject* args, PyObject* kwds) {
     double ox, oy, oz, dx, dy, dz;
     double t_max = 0.0;
-    static char* kwlist[] = {"ox", "oy", "oz", "dx", "dy", "dz", "t_max", NULL};
+    int include_paths = 0;
+    static char* kwlist[] = {"ox", "oy", "oz", "dx", "dy", "dz", "t_max", "include_paths", NULL};
 
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "dddddd|d", kwlist,
-                                     &ox, &oy, &oz, &dx, &dy, &dz, &t_max)) return NULL;
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "dddddd|dp", kwlist,
+                                     &ox, &oy, &oz, &dx, &dy, &dz, &t_max,
+                                     &include_paths)) return NULL;
     if (!self->sys) { PyErr_SetString(PyExc_RuntimeError, "System not initialized"); return NULL; }
     if (ensure_query_acceleration(self) < 0) return NULL;
 
     alea_raycast_result_t* result = alea_raycast_result_create();
     if (!result) { PyErr_SetString(PyExc_MemoryError, "Failed to allocate raycast result"); return NULL; }
+    alea_raycast_result_set_path_capture(result, include_paths);
 
     int rc;
     sighandler_func old_sigint = install_sigint();
@@ -444,12 +554,20 @@ static PyObject* AleaTHORSystem_raycast_hier_fast(AleaTHORSystemObject* self, Py
         alea_raycast_segment_get(
             result, i, &t_enter, &t_exit, &cell_id, &material_id, &density,
             &enter_surface_id, &exit_surface_id);
-        PyObject* item = Py_BuildValue("{s:d,s:d,s:i,s:i,s:d,s:i,s:i}",
+        int resolution_flags = result->segments.data[i].resolution_flags;
+        PyObject* item = Py_BuildValue("{s:d,s:d,s:i,s:i,s:d,s:i,s:i,s:i}",
             "t_enter", t_enter, "t_exit", t_exit,
             "cell_id", cell_id, "material_id", material_id,
             "density", density,
             "enter_surface_id", enter_surface_id,
-            "exit_surface_id", exit_surface_id);
+            "exit_surface_id", exit_surface_id,
+            "resolution_flags", resolution_flags);
+        if (!item || (include_paths && raycast_attach_path(item, result, i) != 0)) {
+            Py_XDECREF(item);
+            Py_DECREF(segments);
+            alea_raycast_result_free(result);
+            return NULL;
+        }
         PyList_SET_ITEM(segments, i, item);
     }
     alea_raycast_result_free(result);
@@ -461,9 +579,11 @@ static PyObject* AleaTHORSystem_raycast_hier_fast(AleaTHORSystemObject* self, Py
 static PyObject* AleaTHORSystem_raycast_hier_fast_batch(AleaTHORSystemObject* self, PyObject* args, PyObject* kwds) {
     PyObject *origins_obj, *directions_obj;
     double t_max = 0.0;
-    static char* kwlist[] = {"origins", "directions", "t_max", NULL};
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OO|d", kwlist,
-                                     &origins_obj, &directions_obj, &t_max)) return NULL;
+    int include_paths = 0;
+    static char* kwlist[] = {"origins", "directions", "t_max", "include_paths", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OO|dp", kwlist,
+                                     &origins_obj, &directions_obj, &t_max,
+                                     &include_paths)) return NULL;
     if (!self->sys) { PyErr_SetString(PyExc_RuntimeError, "System not initialized"); return NULL; }
     if (ensure_query_acceleration(self) < 0) return NULL;
     PyArrayObject *origins = (PyArrayObject*)PyArray_FROM_OTF(origins_obj, NPY_DOUBLE, NPY_ARRAY_CARRAY_RO);
@@ -484,6 +604,7 @@ static PyObject* AleaTHORSystem_raycast_hier_fast_batch(AleaTHORSystemObject* se
             for (Py_ssize_t j = 0; j < i; ++j) alea_raycast_result_free(results[j]);
             free(results); Py_DECREF(origins); Py_DECREF(directions); return PyErr_NoMemory();
         }
+        alea_raycast_result_set_path_capture(results[i], include_paths);
     }
     double *o = PyArray_DATA(origins), *d = PyArray_DATA(directions);
     int failed = 0;
@@ -512,8 +633,12 @@ static PyObject* AleaTHORSystem_raycast_hier_fast_batch(AleaTHORSystemObject* se
         for (size_t j = 0; j < count; ++j) {
             double a,b,rho; int cell,mat,enter,exit;
             alea_raycast_segment_get(results[i], j, &a, &b, &cell, &mat, &rho, &enter, &exit);
-            PyObject *item = Py_BuildValue("{s:d,s:d,s:i,s:i,s:d,s:i,s:i}", "t_enter",a,"t_exit",b,"cell_id",cell,"material_id",mat,"density",rho,"enter_surface_id",enter,"exit_surface_id",exit);
-            if (!item) { Py_DECREF(segments); Py_DECREF(batch); batch = NULL; break; }
+            int rflags = results[i]->segments.data[j].resolution_flags;
+            PyObject *item = Py_BuildValue("{s:d,s:d,s:i,s:i,s:d,s:i,s:i,s:i}", "t_enter",a,"t_exit",b,"cell_id",cell,"material_id",mat,"density",rho,"enter_surface_id",enter,"exit_surface_id",exit,"resolution_flags",rflags);
+            if (!item || (include_paths && raycast_attach_path(item, results[i], j) != 0)) {
+                Py_XDECREF(item);
+                Py_DECREF(segments); Py_DECREF(batch); batch = NULL; break;
+            }
             PyList_SET_ITEM(segments, j, item);
         }
         if (!batch) break;
