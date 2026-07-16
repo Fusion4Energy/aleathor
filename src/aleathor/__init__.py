@@ -100,9 +100,6 @@ from .nucdata import (
     reaction_classify,
 )
 
-# Experimental namespace (interfaces may change between releases)
-from . import experimental
-
 from .viewer import (
     SliceViewer,
     viewer,
@@ -293,6 +290,4 @@ __all__ = [
     # Viewer
     'SliceViewer',
     'viewer',
-    # Experimental namespace
-    'experimental',
 ]
