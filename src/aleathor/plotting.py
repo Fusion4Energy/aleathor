@@ -569,6 +569,77 @@ def plot_ray_path(trace,
     return ax
 
 
+def plot_ray_slice(model: 'Model', axis: str = 'z', value: float = 0,
+                   bounds=(-10, 10, -10, 10), resolution=(200, 200),
+                   color_by: str = 'material', show_contours: bool = True,
+                   contour_color: str = 'black', contour_width: float = 0.5,
+                   ax=None) -> 'Axes':
+    """Experimental 2D slice reconstructed from in-plane ray segments.
+
+    One horizontal ray is traced for every output row.  Its cell/material
+    intervals are rasterized into that row, exercising ``Model.trace_many``
+    without using point-grid queries.
+    """
+    if not HAS_MATPLOTLIB or not HAS_NUMPY:
+        raise ImportError("matplotlib and numpy are required for plotting")
+    if color_by not in ('material', 'cell'):
+        raise ValueError("color_by must be 'material' or 'cell'")
+    if axis not in ('x', 'y', 'z'):
+        raise ValueError("axis must be 'x', 'y', or 'z'")
+    nu, nv = (resolution, resolution) if isinstance(resolution, int) else resolution
+    u_min, u_max, v_min, v_max = bounds
+    if nu < 1 or nv < 1 or u_max <= u_min or v_max <= v_min:
+        raise ValueError("resolution must be positive and bounds must increase")
+    margin = max((u_max - u_min) * 1e-9, 1e-9)
+    starts = u_min - margin
+    v = np.linspace(v_min, v_max, nv, endpoint=False) + (v_max - v_min) / (2 * nv)
+    if axis == 'z':
+        origins = np.column_stack((np.full(nv, starts), v, np.full(nv, value)))
+        directions = np.tile((1.0, 0.0, 0.0), (nv, 1)); labels = ('X', 'Y')
+    elif axis == 'y':
+        origins = np.column_stack((np.full(nv, starts), np.full(nv, value), v))
+        directions = np.tile((1.0, 0.0, 0.0), (nv, 1)); labels = ('X', 'Z')
+    else:
+        origins = np.column_stack((np.full(nv, value), np.full(nv, starts), v))
+        directions = np.tile((0.0, 1.0, 0.0), (nv, 1)); labels = ('Y', 'Z')
+    traces = model.trace_many(origins, directions, max_distance=(u_max - starts))
+    values = np.zeros((nv, nu), dtype=int)
+    cell_values = np.full((nv, nu), -1, dtype=int)
+    key = 'material_id' if color_by == 'material' else 'cell_id'
+    du = (u_max - u_min) / nu
+    for row, trace in enumerate(traces):
+        for segment in trace._raw_segments:
+            if segment['cell_id'] < 0:
+                continue
+            left = max(u_min, starts + segment['t_enter'])
+            right = min(u_max, starts + segment['t_exit'])
+            lo = max(0, int(np.ceil((left - u_min) / du - 0.5)))
+            hi = min(nu, int(np.ceil((right - u_min) / du - 0.5)))
+            if hi > lo:
+                cell_values[row, lo:hi] = segment['cell_id']
+                if color_by != 'material' or segment['material_id'] != 0:
+                    values[row, lo:hi] = segment[key]
+    data = np.ma.masked_equal(values, 0)
+    image, categories = _categorical_image_data(data)
+    from matplotlib.colors import BoundaryNorm, ListedColormap
+    n = max(len(categories), 1)
+    cmap = ListedColormap(_material_palette(n) if len(categories) else ['white'])
+    cmap.set_bad('white')
+    if ax is None:
+        _, ax = plt.subplots()
+    ax.imshow(image, origin='lower', extent=bounds, aspect='equal', cmap=cmap,
+              norm=BoundaryNorm(np.arange(-0.5, n + 0.5), n), interpolation='nearest')
+    if show_contours:
+        _draw_grid_contours(
+            ax, cell_values, None, nu, nv, u_min, u_max, v_min, v_max,
+            contour_color, contour_width, 'solid', False, 'red', 'orange', 'dashed',
+        )
+    ax.set_xlabel(labels[0])
+    ax.set_ylabel(labels[1])
+    ax.set_title(f'Experimental ray slice: {axis.upper()} = {value}')
+    return ax
+
+
 def _collect_trace_surface_marker(markers: Dict[float, set], t: float,
                                   surface_id: Optional[int]) -> None:
     """Collect a visible boundary marker for a trace surface crossing."""

@@ -759,7 +759,11 @@ static PyMethodDef AleaTHORSystem_methods[] = {
      "raycast_hier_fast(ox, oy, oz, dx, dy, dz, t_max=0) -> list of segments\n\n"
      "Fast hierarchical segment tracer. Walks the hierarchical spatial index and\n"
      "tests only surfaces of cells along the ray (not the global surface BVH).\n"
-     "Dramatically faster on large models; the default path used by Model.trace()."},
+    "Dramatically faster on large models; the default path used by Model.trace()."},
+    {"raycast_hier_fast_batch", (PyCFunction)AleaTHORSystem_raycast_hier_fast_batch,
+     METH_VARARGS | METH_KEYWORDS,
+     "raycast_hier_fast_batch(origins, directions, t_max=0) -> list[list[dict]]\n\n"
+     "Trace independent rays in parallel using the hierarchical segment tracer."},
 
     /* Geometry validator */
     {"validate_geometry", (PyCFunction)AleaTHORSystem_validate_geometry,

@@ -455,3 +455,70 @@ static PyObject* AleaTHORSystem_raycast_hier_fast(AleaTHORSystemObject* self, Py
     alea_raycast_result_free(result);
     return segments;
 }
+
+/* Batch form of the segment-only hierarchical tracer.  Traversal happens
+ * without the GIL; Python objects are materialised only after all rays finish. */
+static PyObject* AleaTHORSystem_raycast_hier_fast_batch(AleaTHORSystemObject* self, PyObject* args, PyObject* kwds) {
+    PyObject *origins_obj, *directions_obj;
+    double t_max = 0.0;
+    static char* kwlist[] = {"origins", "directions", "t_max", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OO|d", kwlist,
+                                     &origins_obj, &directions_obj, &t_max)) return NULL;
+    if (!self->sys) { PyErr_SetString(PyExc_RuntimeError, "System not initialized"); return NULL; }
+    if (ensure_query_acceleration(self) < 0) return NULL;
+    PyArrayObject *origins = (PyArrayObject*)PyArray_FROM_OTF(origins_obj, NPY_DOUBLE, NPY_ARRAY_CARRAY_RO);
+    PyArrayObject *directions = (PyArrayObject*)PyArray_FROM_OTF(directions_obj, NPY_DOUBLE, NPY_ARRAY_CARRAY_RO);
+    if (!origins || !directions) { Py_XDECREF(origins); Py_XDECREF(directions); return NULL; }
+    if (PyArray_NDIM(origins) != 2 || PyArray_NDIM(directions) != 2 ||
+        PyArray_DIM(origins, 1) != 3 || PyArray_DIM(directions, 1) != 3 ||
+        PyArray_DIM(origins, 0) != PyArray_DIM(directions, 0)) {
+        Py_DECREF(origins); Py_DECREF(directions);
+        PyErr_SetString(PyExc_ValueError, "origins and directions must have shape (n_rays, 3)"); return NULL;
+    }
+    Py_ssize_t n = PyArray_DIM(origins, 0);
+    alea_raycast_result_t **results = calloc((size_t)n, sizeof(*results));
+    if (!results) { Py_DECREF(origins); Py_DECREF(directions); return PyErr_NoMemory(); }
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        results[i] = alea_raycast_result_create();
+        if (!results[i]) {
+            for (Py_ssize_t j = 0; j < i; ++j) alea_raycast_result_free(results[j]);
+            free(results); Py_DECREF(origins); Py_DECREF(directions); return PyErr_NoMemory();
+        }
+    }
+    double *o = PyArray_DATA(origins), *d = PyArray_DATA(directions);
+    int failed = 0;
+    sighandler_func old_sigint = install_sigint();
+    Py_BEGIN_ALLOW_THREADS
+    #pragma omp parallel for schedule(dynamic, 8)
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        if (alea_raycast_hier_fast_segments(self->sys, o[3*i], o[3*i+1], o[3*i+2],
+                                             d[3*i], d[3*i+1], d[3*i+2], t_max, results[i]) != 0) {
+            #pragma omp atomic write
+            failed = 1;
+        }
+    }
+    Py_END_ALLOW_THREADS
+    Py_DECREF(origins); Py_DECREF(directions);
+    if (restore_sigint(old_sigint) || failed) {
+        for (Py_ssize_t i = 0; i < n; ++i) alea_raycast_result_free(results[i]);
+        free(results); if (!PyErr_Occurred()) PyErr_SetString(PyExc_RuntimeError, "Batch raycast failed"); return NULL;
+    }
+    PyObject *batch = PyList_New(n);
+    if (!batch) { for (Py_ssize_t i = 0; i < n; ++i) alea_raycast_result_free(results[i]); free(results); return NULL; }
+    for (Py_ssize_t i = 0; i < n; ++i) {
+        size_t count = alea_raycast_segment_count(results[i]);
+        PyObject *segments = PyList_New(count);
+        if (!segments) { Py_DECREF(batch); batch = NULL; break; }
+        for (size_t j = 0; j < count; ++j) {
+            double a,b,rho; int cell,mat,enter,exit;
+            alea_raycast_segment_get(results[i], j, &a, &b, &cell, &mat, &rho, &enter, &exit);
+            PyObject *item = Py_BuildValue("{s:d,s:d,s:i,s:i,s:d,s:i,s:i}", "t_enter",a,"t_exit",b,"cell_id",cell,"material_id",mat,"density",rho,"enter_surface_id",enter,"exit_surface_id",exit);
+            if (!item) { Py_DECREF(segments); Py_DECREF(batch); batch = NULL; break; }
+            PyList_SET_ITEM(segments, j, item);
+        }
+        if (!batch) break;
+        PyList_SET_ITEM(batch, i, segments);
+    }
+    for (Py_ssize_t i = 0; i < n; ++i) alea_raycast_result_free(results[i]);
+    free(results); return batch;
+}

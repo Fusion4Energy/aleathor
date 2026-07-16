@@ -1932,6 +1932,27 @@ class Model:
         return TraceResult(self, segments,
                            origin=(ox, oy, oz), direction=(dx, dy, dz))
 
+    def trace_many(self, origins, directions, max_distance: float = 0):
+        """Trace independent rays in one native, parallel batch.
+
+        ``origins`` and ``directions`` are array-like objects of shape
+        ``(n_rays, 3)``.  Returns one :class:`TraceResult` per input ray.
+        Directions are normalized to match :meth:`trace`.
+        """
+        import numpy as np
+        origins = np.asarray(origins, dtype=float)
+        directions = np.asarray(directions, dtype=float)
+        if origins.ndim != 2 or directions.ndim != 2 or origins.shape != directions.shape or origins.shape[1:] != (3,):
+            raise ValueError("origins and directions must have matching shape (n_rays, 3)")
+        norms = np.linalg.norm(directions, axis=1)
+        if np.any(norms < 1e-10):
+            raise ValueError("directions must be non-zero")
+        directions = directions / norms[:, None]
+        self._ensure_query_caches()
+        segments = self._sys.raycast_hier_fast_batch(origins, directions, t_max=max_distance)
+        return [TraceResult(self, ray, origin=tuple(origin), direction=tuple(direction))
+                for origin, direction, ray in zip(origins, directions, segments)]
+
     # =========================================================================
     # Design Document API - Export
     # =========================================================================
