@@ -21,7 +21,7 @@ class SliceViewer:
     def __init__(
         self,
         model,
-        backend: str = "canvas",
+        backend: str = "panel",
         axis: str = "z",
         value: float = 0.0,
         bounds="auto",
@@ -243,31 +243,17 @@ class SliceViewer:
 
     def export_png(self, filename: str) -> None:
         """Render the current view and save it as a PNG image."""
-        try:
-            from PIL import Image
-        except ImportError as exc:
-            raise ImportError(
-                "PNG export requires pillow. Install with: "
-                "pip install 'aleathor[jupyter-canvas]'"
-            ) from exc
+        from matplotlib.image import imsave
+
         result = self.render()
-        Image.fromarray(result.image_rgba, mode="RGBA").save(filename)
+        imsave(filename, result.image_rgba)
 
     def _make_backend(self):
         name = str(self.backend_name).lower().replace("-", "_")
-        if name in ("canvas", "jupyter", "jupyter_canvas"):
-            from .backends.jupyter_canvas import JupyterCanvasBackend
-            return JupyterCanvasBackend()
-        if name in ("panel", "bokeh", "panel_bokeh"):
+        if name == "panel":
             from .backends.panel_bokeh import PanelBokehBackend
             return PanelBokehBackend()
-        if name in ("panel_v2", "panel_bokeh_v2", "bokeh_v2"):
-            from .backends.panel_bokeh_v2 import PanelBokehV2Backend
-            return PanelBokehV2Backend()
-        if name in ("panel_v3", "panel_bokeh_v3", "bokeh_v3"):
-            from .backends.panel_bokeh_v3 import PanelBokehV3Backend
-            return PanelBokehV3Backend()
-        raise ValueError("backend must be 'canvas', 'panel', 'panel_v2', or 'panel_v3'")
+        raise ValueError("backend must be 'panel'")
 
 
 def viewer(model, **kwargs) -> SliceViewer:
