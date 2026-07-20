@@ -700,6 +700,203 @@ def plot_ray_slice(model: 'Model', axis: str = 'z', value: float = 0,
     return ax
 
 
+def plot_ray_slice_segments(model: 'Model', axis: str = 'z', value: float = 0,
+                            bounds=(-10, 10, -10, 10), n_rays: int = 200,
+                            color_by: str = 'cell', show_contours: bool = True,
+                            contour_color: str = 'black',
+                            contour_width: float = 0.2,
+                            contour_by: Optional[str] = 'cell',
+                            universe_depth: int = -1,
+                            show_legend: bool = False,
+                            ax=None) -> 'Axes':
+    """Plot a 2D ray slice as traced segment rectangles.
+
+    Unlike :func:`plot_ray_slice`, this function does not allocate an
+    ``(n_rows, n_columns)`` image array.  It traces one ray per displayed row
+    and draws each finite, non-void interval as a Matplotlib rectangle.  The
+    number of samples is therefore controlled only by ``n_rays``; distances
+    along each ray remain continuous until Matplotlib rasterizes the figure.
+
+    Args:
+        axis: Plane normal, one of ``'x'``, ``'y'``, or ``'z'``.
+        value: Coordinate value of the slice plane.
+        bounds: Display bounds in the plane, ``(u_min, u_max, v_min, v_max)``.
+        n_rays: Number of in-plane rays, and therefore displayed rows.
+        color_by: ``'cell'`` or ``'material'``.
+        show_contours: Draw geometry contours from traced owner changes.
+        contour_color: Geometry contour color when ``show_contours`` is true.
+        contour_width: Geometry contour width when ``show_contours`` is true.
+        contour_by: Which owner to use for contour boundaries: ``'cell'`` or
+            ``'material'``. ``None`` preserves the default ``'cell'``.
+        universe_depth: Hierarchy depth to display. ``-1`` selects the leaf;
+            ``0`` selects the root cell; positive values select that depth,
+            falling back to the deepest available path entry.
+        show_legend: Show categorical cell/material legend.
+        ax: Existing Matplotlib axes. Created when omitted.
+    """
+    if not HAS_MATPLOTLIB or not HAS_NUMPY:
+        raise ImportError("matplotlib and numpy are required for plotting")
+    if color_by not in ('material', 'cell'):
+        raise ValueError("color_by must be 'material' or 'cell'")
+    if contour_by is None:
+        contour_by = 'cell'
+    if contour_by not in ('material', 'cell'):
+        raise ValueError("contour_by must be 'material', 'cell', or None")
+    if axis not in ('x', 'y', 'z'):
+        raise ValueError("axis must be 'x', 'y', or 'z'")
+    if n_rays < 1:
+        raise ValueError("n_rays must be positive")
+    u_min, u_max, v_min, v_max = bounds
+    if u_max <= u_min or v_max <= v_min:
+        raise ValueError("bounds must increase")
+
+    margin = max((u_max - u_min) * 1e-9, 1e-9)
+    starts = u_min - margin
+    dv = (v_max - v_min) / n_rays
+    v = np.linspace(v_min, v_max, n_rays, endpoint=False) + dv / 2
+    if axis == 'z':
+        origins = np.column_stack((np.full(n_rays, starts), v, np.full(n_rays, value)))
+        directions = np.tile((1.0, 0.0, 0.0), (n_rays, 1)); labels = ('X', 'Y')
+    elif axis == 'y':
+        origins = np.column_stack((np.full(n_rays, starts), np.full(n_rays, value), v))
+        directions = np.tile((1.0, 0.0, 0.0), (n_rays, 1)); labels = ('X', 'Z')
+    else:
+        origins = np.column_stack((np.full(n_rays, value), np.full(n_rays, starts), v))
+        directions = np.tile((0.0, 1.0, 0.0), (n_rays, 1)); labels = ('Y', 'Z')
+
+    traces = model.trace_many(
+        origins, directions, max_distance=u_max - starts,
+        include_paths=universe_depth != -1)
+
+    from matplotlib.collections import PolyCollection
+    from matplotlib.patches import Patch
+
+    segment_lefts = []
+    segment_rights = []
+    segment_bottoms = []
+    patch_values = []
+    key = 'material_id' if color_by == 'material' else 'cell_id'
+    contour_key = 'material_id' if contour_by == 'material' else 'cell_id'
+    contour_rows = []
+    epsilon = max((u_max - u_min) * 1e-12, 1e-12)
+    for row, trace in enumerate(traces):
+        bottom = v_min + row * dv
+        contour_intervals = []
+        for segment in trace._raw_segments:
+            display_segment = _ray_segment_at_depth(segment, universe_depth)
+            left = max(u_min, starts + segment['t_enter'])
+            right = min(u_max, starts + segment['t_exit'])
+            if right - left <= epsilon:
+                continue
+            contour_intervals.append((left, right, int(display_segment[contour_key])))
+            if display_segment['cell_id'] < 0:
+                continue
+            if color_by == 'material' and display_segment['material_id'] == 0:
+                continue
+            segment_lefts.append(left)
+            segment_rights.append(right)
+            segment_bottoms.append(bottom)
+            patch_values.append(int(display_segment[key]))
+        contour_rows.append(contour_intervals)
+
+    if ax is None:
+        _, ax = plt.subplots()
+
+    if patch_values:
+        categories = []
+        seen = set()
+        for category in patch_values:
+            if category not in seen:
+                seen.add(category)
+                categories.append(category)
+        color_map = dict(zip(
+            categories,
+            _model_color_registry(model).colors_for(color_by, categories)
+        ))
+        facecolors = [color_map[value] for value in patch_values]
+        lefts = np.asarray(segment_lefts, dtype=float)
+        rights = np.asarray(segment_rights, dtype=float)
+        bottoms = np.asarray(segment_bottoms, dtype=float)
+        vertices = np.empty((len(patch_values), 4, 2), dtype=float)
+        vertices[:, 0, 0] = lefts
+        vertices[:, 0, 1] = bottoms
+        vertices[:, 1, 0] = rights
+        vertices[:, 1, 1] = bottoms
+        vertices[:, 2, 0] = rights
+        vertices[:, 2, 1] = bottoms + dv
+        vertices[:, 3, 0] = lefts
+        vertices[:, 3, 1] = bottoms + dv
+        collection = PolyCollection(
+            vertices, facecolors=facecolors, edgecolors='none', linewidths=0)
+        ax.add_collection(collection)
+
+        if show_legend:
+            handles = [
+                Patch(facecolor=color_map[value], edgecolor='black',
+                      label=f"{_COLOR_BY_LABELS[color_by]} {value}")
+                for value in categories
+            ]
+            ax.legend(handles=handles, loc='upper center',
+                      bbox_to_anchor=(0.5, -0.12), ncol=min(4, len(handles)))
+
+    if show_contours:
+        _draw_ray_segment_contours(
+            ax, contour_rows, v_min, dv, contour_color, contour_width, epsilon)
+
+    ax.set_xlim(u_min, u_max)
+    ax.set_ylim(v_min, v_max)
+    ax.set_aspect('equal')
+    ax.set_xlabel(labels[0])
+    ax.set_ylabel(labels[1])
+    ax.set_title(f'Ray segment slice: {axis.upper()} = {value}')
+    return ax
+
+
+def _draw_ray_segment_contours(ax, contour_rows, v_min: float, dv: float,
+                               contour_color: str, contour_width: float,
+                               epsilon: float) -> None:
+    """Draw owner-change contours for segment-based ray slices.
+
+    ``contour_rows`` contains continuous intervals per traced ray:
+    ``[(left, right, owner_id), ...]``.  Contours are drawn only where the
+    selected owner changes, not around every traced segment rectangle.
+    """
+    lines = []
+
+    for row, intervals in enumerate(contour_rows):
+        bottom = v_min + row * dv
+        top = bottom + dv
+        for previous, current in zip(intervals, intervals[1:]):
+            if previous[2] == current[2]:
+                continue
+            x = current[0]
+            if previous[1] + epsilon < x:
+                continue
+            lines.append(((x, bottom), (x, top)))
+
+    for row, (lower, upper) in enumerate(zip(contour_rows, contour_rows[1:])):
+        y = v_min + (row + 1) * dv
+        i = j = 0
+        while i < len(lower) and j < len(upper):
+            lower_right = lower[i][1]
+            upper_right = upper[j][1]
+            left = max(lower[i][0], upper[j][0])
+            right = min(lower_right, upper_right)
+            if right - left > epsilon and lower[i][2] != upper[j][2]:
+                lines.append(((left, y), (right, y)))
+            if lower_right <= upper_right + epsilon:
+                i += 1
+            if upper_right <= lower_right + epsilon:
+                j += 1
+
+    if not lines:
+        return
+
+    from matplotlib.collections import LineCollection
+    ax.add_collection(LineCollection(
+        lines, colors=contour_color, linewidths=contour_width))
+
+
 def _ray_segment_at_depth(segment, universe_depth: int):
     """Return a segment's display owner without issuing a point query."""
     if universe_depth == -1 or segment['cell_id'] < 0:

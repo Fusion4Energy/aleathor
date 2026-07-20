@@ -489,6 +489,88 @@ class TestPlotRayPath:
         plt.close('all')
 
 
+class TestPlotRaySliceSegments:
+    """Tests for segment-based ray-slice plotting."""
+
+    def test_returns_axes(self, simple_model, bounds_xy):
+        import matplotlib.pyplot as plt
+        from aleathor.plotting import plot_ray_slice_segments
+
+        ax = plot_ray_slice_segments(
+            simple_model, axis="z", value=0, bounds=bounds_xy, n_rays=16)
+
+        assert ax is not None
+        plt.close('all')
+
+    def test_uses_poly_collection_not_image(self, simple_model, bounds_xy):
+        import matplotlib.pyplot as plt
+        from matplotlib.collections import LineCollection, PolyCollection
+        from aleathor.plotting import plot_ray_slice_segments
+
+        ax = plot_ray_slice_segments(
+            simple_model, axis="z", value=0, bounds=bounds_xy, n_rays=16)
+
+        assert len(ax.images) == 0
+        assert any(isinstance(c, PolyCollection) for c in ax.collections)
+        assert any(isinstance(c, LineCollection) for c in ax.collections)
+        plt.close('all')
+
+    def test_hide_contours_leaves_only_fill_collection(self, simple_model, bounds_xy):
+        import matplotlib.pyplot as plt
+        from matplotlib.collections import LineCollection, PolyCollection
+        from aleathor.plotting import plot_ray_slice_segments
+
+        ax = plot_ray_slice_segments(
+            simple_model, axis="z", value=0, bounds=bounds_xy, n_rays=16,
+            show_contours=False)
+
+        assert any(isinstance(c, PolyCollection) for c in ax.collections)
+        assert not any(isinstance(c, LineCollection) for c in ax.collections)
+        plt.close('all')
+
+    def test_color_by_material(self, simple_model, bounds_xy):
+        import matplotlib.pyplot as plt
+        from aleathor.plotting import plot_ray_slice_segments
+
+        ax = plot_ray_slice_segments(
+            simple_model, axis="z", value=0, bounds=bounds_xy, n_rays=16,
+            color_by="material")
+
+        assert ax is not None
+        plt.close('all')
+
+    def test_contour_by_material(self, simple_model, bounds_xy):
+        import matplotlib.pyplot as plt
+        from aleathor.plotting import plot_ray_slice_segments
+
+        ax = plot_ray_slice_segments(
+            simple_model, axis="z", value=0, bounds=bounds_xy, n_rays=16,
+            color_by="cell", contour_by="material")
+
+        assert ax is not None
+        plt.close('all')
+
+    def test_invalid_n_rays_raises(self, simple_model, bounds_xy):
+        from aleathor.plotting import plot_ray_slice_segments
+
+        with pytest.raises(ValueError, match="n_rays"):
+            plot_ray_slice_segments(
+                simple_model, axis="z", value=0, bounds=bounds_xy, n_rays=0)
+
+    def test_invalid_contour_by_raises(self, simple_model, bounds_xy):
+        from aleathor.plotting import plot_ray_slice_segments
+
+        with pytest.raises(ValueError, match="contour_by"):
+            plot_ray_slice_segments(
+                simple_model, axis="z", value=0, bounds=bounds_xy,
+                contour_by="density")
+
+    def test_exported_from_package(self):
+        import aleathor as ath
+
+        assert callable(ath.plot_ray_slice_segments)
+
+
 class TestContourBy:
     """Tests for contour_by parameter in plot_slice_filled and Model.plot."""
 

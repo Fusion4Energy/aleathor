@@ -578,6 +578,7 @@ from aleathor.plotting import (
     plot_slice_filled,     # Grid-based filled plot with contours
     plot_curve,            # Plot a single curve
     plot_ray_path,         # 1D bar chart of ray trace segments
+    plot_ray_slice_segments, # 2D ray slice drawn as segment rectangles
     filter_boundary_curves,            # Filter to true cell boundaries
     filter_boundary_curves_arbitrary,  # Same for arbitrary planes
     count_surfaces,        # Count unique surfaces in curves result
@@ -666,6 +667,39 @@ lattice boundaries are labeled as `synthetic`.
 Use `title=None` to suppress the title.
 
 Also available as `trace.plot()`.
+
+### plot_ray_slice_segments
+
+```python
+plot_ray_slice_segments(
+    model,
+    axis: str = "z",
+    value: float = 0,
+    bounds=(-10, 10, -10, 10),
+    n_rays: int = 200,
+    color_by: str = "cell",
+    show_contours: bool = True,
+    contour_color: str = "black",
+    contour_width: float = 0.2,
+    contour_by: str = "cell",
+    universe_depth: int = -1,
+    show_legend: bool = False,
+    ax=None,
+) -> Axes
+```
+
+Plot a ray-traced 2D slice without allocating a dense image grid. One ray is
+traced per displayed row, and each finite non-void ray interval is drawn as a
+Matplotlib rectangle. This keeps the ray direction continuous until rendering
+and only requires choosing `n_rays`, instead of `(pixels_along_ray, n_rays)`.
+Contours are drawn as owner-change lines derived from the traced intervals;
+they are not the edges of every rendered segment rectangle. Use
+`contour_by="cell"` for cell boundaries or `contour_by="material"` for
+material boundaries.
+
+Use `plot_ray_slice()` when you explicitly want an image-like raster array.
+Use `plot_ray_slice_segments()` when memory use matters or when the traced
+intervals are the natural object to inspect.
 
 ---
 
