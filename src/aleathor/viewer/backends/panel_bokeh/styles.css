@@ -1,0 +1,36 @@
+/* Viewer shell: intentionally light so it remains readable in dark notebooks. */
+.aleathor-panel-root {
+  max-width: 100%; padding: 10px; box-sizing: border-box;
+  background: #f7f8fa; color: #1f2933;
+}
+.aleathor-panel-root:fullscreen, .aleathor-panel-root:-webkit-full-screen {
+  width: 100%; height: 100%; overflow: auto;
+}
+
+/* Command menu: wraps on constrained notebook outputs without changing view state. */
+.aleathor-panel-topbar {
+  padding: 0 0 10px; border-bottom: 1px solid #d9dde3;
+  align-items: center; justify-content: flex-start;
+}
+
+/* Main split: fixed-width controls beside a flexible, scrollable plot stage. */
+.aleathor-panel-main { align-items: flex-start; justify-content: flex-start; flex-wrap: nowrap; }
+.aleathor-panel-rail {
+  overflow-x: hidden;
+  background: #fff; border: 1px dotted #d9dde3; border-radius: 1px;
+}
+.aleathor-panel-controls { min-width: 0; }
+.aleathor-panel-stage { flex: 1 1 480px; min-width: 0; overflow: auto; align-items: center; }
+
+/* Persistent feedback below the plot; details such as legend remain optional. */
+.aleathor-panel-selection {
+  margin-top: 4px; padding: 4px 8px; min-height: 32px;
+  overflow-x: hidden; background: #fff; border: 1px solid #d9dde3; border-radius: 4px;
+}
+.aleathor-panel-status { margin-top: 4px; color: #334155; }
+.aleathor-panel-details { margin-top: 8px; }
+@media screen and (max-width: 900px) {
+  .aleathor-panel-main { flex-direction: column !important; flex-wrap: wrap !important; }
+  .aleathor-panel-rail { width: 100% !important; max-height: none; }
+  .aleathor-panel-stage { flex-basis: auto; align-items: flex-start; }
+}
