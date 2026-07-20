@@ -190,10 +190,27 @@ if (root && document.fullscreenEnabled !== false) {
         )
         export = pn.widgets.Button(name="Save high-quality PNG", button_type="primary")
         export.on_click(lambda _event: vm.export_png())
+        export_size_fields = pn.Column()
+
+        def update_export_size_fields(_event=None):
+            if vm.export_size_mode == "Exact size":
+                export_size_fields.objects = [
+                    _number_widget(vm, "export_width", "Export width"),
+                    _number_widget(vm, "export_height", "Export height"),
+                ]
+            else:
+                export_size_fields.objects = [
+                    _number_widget(vm, "export_max_dimension", "Export max px"),
+                ]
+
+        vm.param.watch(update_export_size_fields, "export_size_mode")
+        update_export_size_fields()
         export_section = pn.Column(
             pn.pane.Markdown("Apply changes before exporting a new draft view."),
             _string_widget(vm, "export_filename", "PNG file"),
-            _number_widget(vm, "export_max_dimension", "Export max px"), export,
+            _select_widget(vm, "export_size_mode", "Resolution policy"), export_size_fields,
+            _select_widget(vm, "export_background", "Background"),
+            _bool_widget(vm, "export_metadata", "Write JSON metadata"), export,
         )
         saved_views = pn.pane.Markdown(vm.saved_views_text, sizing_mode="stretch_width", min_width=0)
         vm.param.watch(lambda event: setattr(saved_views, "object", event.new), "saved_views_text")

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 import json
+from pathlib import Path
 from typing import List, Optional, Tuple
 
 import numpy as np
@@ -50,7 +51,12 @@ class SliceViewModel(param.Parameterized):
     collect_points = param.Boolean(default=False)
     slice_step = param.Number(default=1.0, bounds=(0, None))
     export_filename = param.String(default="slice.png")
+    export_size_mode = param.Selector(default="Maximum dimension", objects=["Maximum dimension", "Exact size"])
     export_max_dimension = param.Integer(default=3000, bounds=(1, None))
+    export_width = param.Integer(default=3000, bounds=(1, None))
+    export_height = param.Integer(default=3000, bounds=(1, None))
+    export_background = param.Selector(default="Transparent", objects=["Transparent", "White", "Black"])
+    export_metadata = param.Boolean(default=True)
     filter_mode = param.Selector(default="All", objects=["All", "Material", "Universe"])
     filter_action = param.Selector(default="Include", objects=["Include", "Exclude"])
     filter_ids = param.String(default="")
@@ -229,15 +235,31 @@ class SliceViewModel(param.Parameterized):
     def export_png(self) -> None:
         try:
             from matplotlib.image import imsave
-            dimension = int(self.export_max_dimension)
             filename = self.export_filename.strip() or "slice.png"
             if not filename.lower().endswith(".png"):
                 filename += ".png"
             bounds = self.viewer.state.normalized_bounds()
-            resolution = render_size(bounds, (dimension, dimension), dimension * dimension)
+            if self.export_size_mode == "Exact size":
+                resolution = int(self.export_width), int(self.export_height)
+            else:
+                dimension = int(self.export_max_dimension)
+                resolution = render_size(bounds, (dimension, dimension), dimension * dimension)
+            if resolution[0] <= 0 or resolution[1] <= 0:
+                raise ValueError("export dimensions must be positive")
             request = self.viewer.build_render_request(pixel_size=resolution)
-            result = self.viewer.render_service.render(replace(request, max_pixels=dimension * dimension))
-            imsave(filename, result.image_rgba)
+            result = self.viewer.render_service.render(replace(request, max_pixels=resolution[0] * resolution[1]))
+            image = _export_background(result.image_rgba, self.export_background)
+            imsave(filename, image)
+            if self.export_metadata:
+                metadata_filename = str(Path(filename).with_suffix(".json"))
+                metadata = self._configuration()
+                metadata["export"] = {
+                    "filename": filename, "resolution": resolution,
+                    "background": self.export_background,
+                }
+                with open(metadata_filename, "w", encoding="utf-8") as output:
+                    json.dump(metadata, output, indent=2, sort_keys=True)
+                    output.write("\n")
             self.status_text = "Saved {} at {} × {} pixels.".format(filename, *resolution)
         except (OSError, RuntimeError, TypeError, ValueError) as exc:
             self.status_text = "PNG export failed: {}".format(exc)
@@ -428,3 +450,14 @@ def _selection_text(info) -> str:
 def _parse_ids(value: str) -> Tuple[int, ...]:
     values = [item.strip() for item in str(value).split(",") if item.strip()]
     return tuple(int(item) for item in values)
+
+
+def _export_background(image, background):
+    if background == "Transparent":
+        return image
+    color = 255 if background == "White" else 0
+    output = image.copy()
+    alpha = output[..., 3:4].astype(float) / 255.0
+    output[..., :3] = (output[..., :3] * alpha + color * (1.0 - alpha)).round().astype("uint8")
+    output[..., 3] = 255
+    return output
