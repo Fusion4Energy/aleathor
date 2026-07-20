@@ -261,7 +261,13 @@ class SliceViewer:
         if name in ("panel", "bokeh", "panel_bokeh"):
             from .backends.panel_bokeh import PanelBokehBackend
             return PanelBokehBackend()
-        raise ValueError("backend must be 'canvas' or 'panel'")
+        if name in ("panel_v2", "panel_bokeh_v2", "bokeh_v2"):
+            from .backends.panel_bokeh_v2 import PanelBokehV2Backend
+            return PanelBokehV2Backend()
+        if name in ("panel_v3", "panel_bokeh_v3", "bokeh_v3"):
+            from .backends.panel_bokeh_v3 import PanelBokehV3Backend
+            return PanelBokehV3Backend()
+        raise ValueError("backend must be 'canvas', 'panel', 'panel_v2', or 'panel_v3'")
 
 
 def viewer(model, **kwargs) -> SliceViewer:

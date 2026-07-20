@@ -1,0 +1,342 @@
+# SPDX-FileCopyrightText: 2026 F4E
+#
+# SPDX-License-Identifier: EUPL-1.2
+
+"""Panel/Bokeh view for V3; it only maps ViewModel state to components."""
+
+from __future__ import annotations
+
+from importlib import resources
+
+import numpy as np
+
+from .model import frame_size
+
+
+class PanelBokehV3View:
+    def __init__(self, view_model):
+        self.vm = view_model
+        self.pn = None
+        self.figure = None
+        self.source = None
+        self.contours = None
+        self.labels = None
+        self.selection = None
+        self.contour_renderer = None
+        self.status = None
+        self.selection_text = None
+        self.legend = None
+        self.plot_pane = None
+        self.rail = None
+        self._ranges_updating = False
+
+    def show(self):
+        import panel as pn
+        from bokeh.events import RangesUpdate, Tap
+        from bokeh.models import BasicTickFormatter, ColumnDataSource, WheelZoomTool
+        from bokeh.plotting import figure
+
+        self.pn = pn
+        pn.extension(raw_css=[resources.files(__package__).joinpath("styles.css").read_text()])
+        result = self.vm.render_result
+        self.source = ColumnDataSource(_image_data(result))
+        self.contours = ColumnDataSource(_contour_data(result))
+        self.labels = ColumnDataSource(_label_data(result))
+        self.selection = ColumnDataSource({"x": [], "y": []})
+        width, height = frame_size(result.extent, self.vm.frame_box)
+        self.figure = figure(
+            title="viewer", x_range=result.extent[:2], y_range=result.extent[2:],
+            frame_width=width, frame_height=height,
+            tools="pan,wheel_zoom,box_zoom,tap,reset,save",
+            active_scroll="wheel_zoom", active_tap="tap", toolbar_location="above",
+        )
+        wheel = self.figure.select_one(WheelZoomTool)
+        if wheel is not None:
+            wheel.zoom_on_axis = False
+        self.figure.xaxis.formatter = BasicTickFormatter(use_scientific=False)
+        self.figure.yaxis.formatter = BasicTickFormatter(use_scientific=False)
+        self.figure.xaxis.axis_label, self.figure.yaxis.axis_label = _axis_labels(self.vm.viewer.plane)
+        self.figure.grid.grid_line_alpha = 0.25
+        self.figure.grid.grid_line_dash = "dotted"
+        image = self.figure.image_rgba(image="image", x="x", y="y", dw="dw", dh="dh", source=self.source)
+        image.level = "image"
+        self.contour_renderer = self.figure.multi_line(xs="xs", ys="ys", source=self.contours,
+                                                        line_color="black", line_width=1.25)
+        self.figure.text(x="x", y="y", text="text", source=self.labels, text_color="white",
+                         text_align="center", text_baseline="middle", background_fill_color="black",
+                         background_fill_alpha=0.45)
+        self.figure.scatter(x="x", y="y", source=self.selection, marker="cross", size=12,
+                            line_color="white", line_width=2)
+        self.figure.on_event(RangesUpdate, self._ranges_changed)
+        self.figure.on_event(Tap, self._tap)
+
+        self.status = pn.pane.Markdown(self.vm.status_text, css_classes=["aleathor-v3-status"])
+        self.selection_text = pn.pane.Markdown(
+            self.vm.selection_text, sizing_mode="stretch_width", min_width=0,
+            styles={"overflow-wrap": "anywhere"})
+        self.legend = pn.pane.Markdown(_legend_text(result.legend))
+        self.plot_pane = pn.pane.Bokeh(self.figure, sizing_mode="fixed")
+        self.vm.param.watch(self._result_changed, "render_result")
+        self.vm.param.watch(lambda event: self._set_status(event.new), "status_text")
+        self.vm.param.watch(lambda event: self._set_selection_text(event.new), "selection_text")
+
+        controls = self._controls()
+        self.rail = pn.Column(controls, css_classes=["aleathor-v3-rail"], width=270)
+        selection_bar = pn.Row(pn.pane.Markdown("**Selection**", width=80), self.selection_text,
+                               css_classes=["aleathor-v3-selection"], sizing_mode="stretch_width")
+        stage = pn.Column(self.plot_pane, self.status, selection_bar,
+                          css_classes=["aleathor-v3-stage"], sizing_mode="stretch_width", min_width=0)
+        toggle = pn.widgets.Toggle(name="Controls", value=True)
+        toggle.param.watch(lambda event: setattr(self.rail, "visible", event.new), "value")
+        topbar = self._topbar(toggle)
+        main = pn.FlexBox(self.rail, stage, flex_wrap="nowrap", align_items="flex-start", gap="12px",
+                          css_classes=["aleathor-v3-main"], sizing_mode="stretch_width")
+        details = pn.Accordion(("Legend", self.legend), active=[], css_classes=["aleathor-v3-details"])
+        return pn.Column(topbar, main, details, css_classes=["aleathor-v3-root"], sizing_mode="stretch_width")
+
+    def _topbar(self, toggle):
+        pn = self.pn
+        previous = pn.widgets.Button(name="Slice −")
+        following = pn.widgets.Button(name="Slice +")
+        back = pn.widgets.Button(name="Back")
+        forward = pn.widgets.Button(name="Forward")
+        back.disabled, forward.disabled = not self.vm.can_go_back, not self.vm.can_go_forward
+        refresh = pn.widgets.Button(name="Refresh", button_type="primary")
+        reset = pn.widgets.Button(name="Reset view")
+        fullscreen = pn.widgets.Button(name="Fullscreen")
+        previous.on_click(lambda _event: self.vm.step_slice(-1.0))
+        following.on_click(lambda _event: self.vm.step_slice(1.0))
+        back.on_click(lambda _event: self.vm.go_history(-1))
+        forward.on_click(lambda _event: self.vm.go_history(1))
+        self.vm.param.watch(lambda event: setattr(back, "disabled", not event.new), "can_go_back")
+        self.vm.param.watch(lambda event: setattr(forward, "disabled", not event.new), "can_go_forward")
+        refresh.on_click(lambda _event: self.vm.refresh())
+        reset.on_click(lambda _event: self.vm.reset())
+        fullscreen.js_on_click(code="""
+const root = document.querySelector('.aleathor-v3-root')
+if (root && document.fullscreenEnabled !== false) {
+  if (document.fullscreenElement === root) document.exitFullscreen()
+  else root.requestFullscreen().catch(() => {})
+}
+""")
+        step = _number_widget(self.vm, "slice_step", "Slice step")
+        return pn.FlexBox(toggle, previous, following, step, back, forward, refresh, reset, fullscreen,
+                          flex_wrap="wrap", gap="6px", css_classes=["aleathor-v3-topbar"])
+
+    def _controls(self):
+        pn, vm = self.pn, self.vm
+        plane_fields = pn.Column()
+        vertical_summary = pn.pane.Markdown()
+
+        def update_vertical_summary(_event=None):
+            if vm.plane_mode != "Vertical angle":
+                return
+            try:
+                plane = vm.draft_plane()
+                origin = plane.origin
+                right = tuple(plane.to_world(1.0, 0.0)[index] - origin[index] for index in range(3))
+                up = tuple(plane.to_world(0.0, 1.0)[index] - origin[index] for index in range(3))
+                vertical_summary.object = (
+                    "Angle defines positive screen-U.  \n"
+                    "U = `{}`  \nV = `{}`  \nN = `{}`".format(
+                        _format_vector(right), _format_vector(up), _format_vector(plane.normal)))
+            except (TypeError, ValueError) as exc:
+                vertical_summary.object = "Invalid vertical plane: `{}`".format(exc)
+
+        def update_plane_fields(_event=None):
+            if vm.plane_mode == "Axis":
+                objects = [
+                    _select_widget(vm, "axis", "Axis"), _vector_widgets(vm, "origin"),
+                    pn.pane.Markdown("The selected axis uses its matching Origin component."),
+                ]
+            elif vm.plane_mode == "Vertical angle":
+                objects = [_vector_widgets(vm, "origin"), _select_widget(vm, "vertical_axis", "Vertical axis"),
+                           _number_widget(vm, "vertical_angle", "Angle (°)"), vertical_summary]
+            else:
+                objects = [_vector_widgets(vm, "origin"), _vector_widgets(vm, "normal"),
+                           _vector_widgets(vm, "up")]
+            plane_fields.objects = objects
+
+        vm.param.watch(update_plane_fields, "plane_mode")
+        vm.param.watch(update_vertical_summary, [
+            "plane_mode", "origin_x", "origin_y", "origin_z", "vertical_axis", "vertical_angle"])
+        update_vertical_summary()
+        update_plane_fields()
+        plane = pn.Column(_select_widget(vm, "plane_mode", "Plane mode"), plane_fields)
+
+        display = pn.Column(
+            _select_widget(vm, "color_by", "Color by"), _select_widget(vm, "line_by", "Line by"),
+            _number_widget(vm, "universe_depth", "Universe depth"),
+            pn.pane.Markdown("#### Focus filter"),
+            _select_widget(vm, "filter_mode", "Category"),
+            _select_widget(vm, "filter_action", "Action"),
+            _string_widget(vm, "filter_ids", "Material/universe IDs"),
+        )
+        export = pn.widgets.Button(name="Save high-quality PNG", button_type="primary")
+        export.on_click(lambda _event: vm.export_png())
+        export_section = pn.Column(
+            pn.pane.Markdown("Apply changes before exporting a new draft view."),
+            _string_widget(vm, "export_filename", "PNG file"),
+            _number_widget(vm, "export_max_dimension", "Export max px"), export,
+        )
+        viewport_fields = pn.Column()
+
+        def update_viewport_fields(_event=None):
+            if vm.viewport_mode == "Bounds":
+                viewport_fields.objects = [
+                    _number_widget(vm, "u_min", "U min"), _number_widget(vm, "u_max", "U max"),
+                    _number_widget(vm, "v_min", "V min"), _number_widget(vm, "v_max", "V max"),
+                ]
+            else:
+                viewport_fields.objects = [
+                    pn.pane.Markdown("The current viewport center is retained."),
+                    _number_widget(vm, "u_span", "U span"), _number_widget(vm, "v_span", "V span"),
+                ]
+
+        vm.param.watch(update_viewport_fields, "viewport_mode")
+        update_viewport_fields()
+        viewport = pn.Column(_select_widget(vm, "viewport_mode", "Edit viewport as"), viewport_fields)
+        zoom_in, zoom_out = pn.widgets.Button(name="Zoom in"), pn.widgets.Button(name="Zoom out")
+        zoom_in.on_click(lambda _event: vm.zoom(0.5))
+        zoom_out.on_click(lambda _event: vm.zoom(2.0))
+        viewport.append(pn.Row(zoom_in, zoom_out))
+        labels = pn.Column(_select_widget(vm, "label_by", "Labels"),
+                           _number_widget(vm, "label_min_pixels", "Label min px"))
+        inspect = pn.Column(
+            pn.Row(_number_widget(vm, "inspect_u", "U", 105), _number_widget(vm, "inspect_v", "V", 105)),
+            _bool_widget(vm, "collect_points", "Collect points"),
+            _string_widget(vm, "selection_group", "Selection group"),
+        )
+        inspect_button = pn.widgets.Button(name="Inspect")
+        inspect_button.on_click(lambda _event: self._inspect_from_controls())
+        save_group = pn.widgets.Button(name="Save group")
+        clear_selection = pn.widgets.Button(name="Clear")
+        save_group.on_click(lambda _event: vm.save_selection_group())
+        clear_selection.on_click(lambda _event: self._clear_selection())
+        inspect.extend([inspect_button, pn.Row(save_group, clear_selection)])
+        accordion = pn.Accordion(
+            ("Plane", plane), ("Display", display), ("Viewport", viewport),
+            ("Labels", labels), ("Inspect & collect", inspect), ("Export", export_section),
+            active=[0], toggle=True, width=270, css_classes=["aleathor-v3-controls"])
+        apply_changes = pn.widgets.Button(name="Apply changes", button_type="primary", width=230)
+        apply_changes.on_click(lambda _event: vm.apply(plane=True))
+        return pn.Column(accordion, apply_changes)
+
+    def _inspect_from_controls(self):
+        self.vm.inspect()
+        self.selection.data = {"x": [self.vm.inspect_u], "y": [self.vm.inspect_v]}
+
+    def _tap(self, event):
+        self.vm.inspect(event.x, event.y)
+        self.selection.data = {"x": [event.x], "y": [event.y]}
+
+    def _clear_selection(self):
+        self.vm.clear_selection()
+        self.selection.data = {"x": [], "y": []}
+
+    def _ranges_changed(self, event):
+        if self._ranges_updating:
+            return
+        self.vm.set_viewport_draft(
+            (event.x0, event.x1, event.y0, event.y1), constrain_to_current_aspect=True)
+        self.vm.apply(plane=False)
+
+    def _result_changed(self, event):
+        result = event.new
+        if result is None or self.source is None:
+            return
+        self.source.data, self.contours.data, self.labels.data = _image_data(result), _contour_data(result), _label_data(result)
+        self.contour_renderer.visible = result.contour_mode == "vector"
+        width, height = frame_size(result.extent, self.vm.frame_box)
+        self.figure.frame_width, self.figure.frame_height = width, height
+        self._ranges_updating = True
+        try:
+            self.figure.x_range.start, self.figure.x_range.end = result.extent[:2]
+            self.figure.y_range.start, self.figure.y_range.end = result.extent[2:]
+        finally:
+            self._ranges_updating = False
+        self.legend.object = _legend_text(result.legend)
+        self.figure.xaxis.axis_label, self.figure.yaxis.axis_label = _axis_labels(self.vm.viewer.plane)
+
+    def _set_status(self, value):
+        if self.status is not None:
+            self.status.object = value
+
+    def _set_selection_text(self, value):
+        if self.selection_text is not None:
+            self.selection_text.object = value
+
+    def update_image(self, result):
+        self._result_changed(type("Event", (), {"new": result})())
+
+
+def _select_widget(vm, name, title):
+    pn = __import__("panel")
+    return pn.widgets.Select.from_param(vm.param[name], name=title, width=230)
+
+
+def _number_widget(vm, name, title, width=230):
+    pn = __import__("panel")
+    parameter = vm.param[name]
+    widget = pn.widgets.IntInput if parameter.__class__.__name__ == "Integer" else pn.widgets.FloatInput
+    return widget.from_param(parameter, name=title, width=width)
+
+
+def _string_widget(vm, name, title):
+    pn = __import__("panel")
+    return pn.widgets.TextInput.from_param(vm.param[name], name=title, width=230)
+
+
+def _bool_widget(vm, name, title):
+    pn = __import__("panel")
+    return pn.widgets.Toggle.from_param(vm.param[name], name=title)
+
+
+def _vector_widgets(vm, prefix):
+    pn = __import__("panel")
+    return pn.Column(pn.pane.Markdown("#### {}".format(prefix.title())), pn.Row(
+        _number_widget(vm, "{}_x".format(prefix), "X", 74),
+        _number_widget(vm, "{}_y".format(prefix), "Y", 74),
+        _number_widget(vm, "{}_z".format(prefix), "Z", 74),
+    ))
+
+
+def _image_data(result):
+    x0, x1, y0, y1 = result.extent
+    array = np.ascontiguousarray(result.image_rgba, dtype=np.uint8)
+    image = array.view(dtype=np.uint32).reshape(array.shape[:2])
+    return {"image": [image], "x": [x0], "y": [y0], "dw": [x1 - x0], "dh": [y1 - y0]}
+
+
+def _contour_data(result):
+    segments = result.contour_segments or []
+    return {"xs": [[a[0], b[0]] for a, b in segments], "ys": [[a[1], b[1]] for a, b in segments]}
+
+
+def _label_data(result):
+    labels = result.labels or []
+    return {"x": [item["x"] for item in labels], "y": [item["y"] for item in labels], "text": [item["text"] for item in labels]}
+
+
+def _legend_text(legend):
+    if not legend:
+        return "No legend."
+    entries = []
+    for entry in legend[:30]:
+        red, green, blue, alpha = entry.color
+        entries.append(
+            "<span style='white-space:nowrap;margin-right:0.8em'>"
+            "<span style='display:inline-block;width:0.8em;height:0.8em;"
+            "background:rgba({},{},{},{});border:1px solid #888'></span> "
+            "<code>{}</code></span>".format(red, green, blue, alpha / 255.0, entry.label))
+    suffix = " … {} more".format(len(legend) - 30) if len(legend) > 30 else ""
+    return "### Legend\n\n<div>" + "".join(entries) + suffix + "</div>"
+
+
+def _axis_labels(plane):
+    labels = {"z": ("X", "Y"), "y": ("X", "Z"), "x": ("Y", "Z")}
+    return labels.get(plane.axis, ("U", "V"))
+
+
+def _format_vector(vector):
+    return "(" + ", ".join("{:.6g}".format(float(value)) for value in vector) + ")"

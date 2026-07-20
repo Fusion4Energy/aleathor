@@ -66,6 +66,73 @@ def test_panel_plane_preset_vectors():
     assert _plane_preset_vectors("z") == ((0.0, 0.0, 1.0), (0.0, 1.0, 0.0))
 
 
+def test_panel_v2_vertical_angle_plane_uses_selected_world_vertical_axis():
+    import pytest
+
+    from aleathor.viewer.backends.panel_bokeh_v2 import vertical_angle_plane
+
+    z_plane = vertical_angle_plane((0.0, 0.0, 0.0), "z", 0.0)
+    assert z_plane.right == (1.0, 0.0, 0.0)
+    assert z_plane.up == (0.0, 0.0, 1.0)
+    assert z_plane.normal == (0.0, -1.0, 0.0)
+    assert z_plane.plane.to_world(1.0, 0.0) == (1.0, 0.0, 0.0)
+    assert z_plane.plane.to_world(0.0, 1.0) == (0.0, 0.0, 1.0)
+
+    x_plane = vertical_angle_plane((1.0, 2.0, 3.0), "x", 90.0)
+    assert x_plane.right[0] == pytest.approx(0.0)
+    assert x_plane.right[1] == pytest.approx(0.0)
+    assert x_plane.right[2] == pytest.approx(1.0)
+    assert x_plane.up == (1.0, 0.0, 0.0)
+    assert x_plane.plane.to_world(1.0, 0.0) == pytest.approx((1.0, 2.0, 4.0))
+    assert x_plane.plane.to_world(0.0, 1.0) == pytest.approx((2.0, 2.0, 3.0))
+
+
+def test_panel_v2_viewport_frame_and_resolution_follow_bounds_aspect():
+    from aleathor.viewer.backends.panel_bokeh_v2 import (
+        viewport_frame_size, viewport_resolution)
+
+    assert viewport_frame_size((0.0, 20.0, 0.0, 10.0), (800, 800)) == (800, 400)
+    assert viewport_frame_size((0.0, 10.0, 0.0, 20.0), (800, 800)) == (400, 800)
+    assert viewport_resolution((0.0, 20.0, 0.0, 10.0), (100, 100), 5_000) == (100, 50)
+    assert viewport_resolution((0.0, 20.0, 0.0, 10.0), (100, 100), 2_500) == (70, 35)
+
+
+def test_panel_v2_viewport_extents_preserve_the_current_center():
+    from types import SimpleNamespace
+
+    from aleathor.viewer.backends.panel_bokeh_v2 import _bounds_from_widgets
+
+    def widget(value):
+        return SimpleNamespace(value=value)
+
+    controls = SimpleNamespace(
+        xmin=widget(10.0), xmax=widget(30.0), ymin=widget(-4.0), ymax=widget(4.0),
+        extend_u=widget(6.0), extend_v=widget(12.0),
+    )
+    assert _bounds_from_widgets(controls, use_extents=True) == (17.0, 23.0, -6.0, 6.0)
+
+
+def test_panel_v2_backend_selector():
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.backends.panel_bokeh_v2 import PanelBokehV2Backend
+
+    assert isinstance(SliceViewer(None, backend="panel_v2")._make_backend(), PanelBokehV2Backend)
+
+
+def test_panel_v3_pure_geometry_and_backend_selector():
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.backends.panel_bokeh_v3 import PanelBokehV3Backend
+    from aleathor.viewer.backends.panel_bokeh_v3.model import (
+        constrain_aspect, frame_size, vertical_angle_plane)
+
+    plane = vertical_angle_plane((0.0, 0.0, 0.0), "z", 0.0)
+    assert plane.to_world(1.0, 0.0) == (1.0, 0.0, 0.0)
+    assert plane.to_world(0.0, 1.0) == (0.0, 0.0, 1.0)
+    assert frame_size((0.0, 20.0, 0.0, 10.0), (800, 800)) == (800, 400)
+    assert constrain_aspect((0.0, 4.0, 0.0, 1.0), 2.0) == (0.0, 4.0, -0.5, 1.5)
+    assert isinstance(SliceViewer(None, backend="panel_v3")._make_backend(), PanelBokehV3Backend)
+
+
 def test_panel_plane_widgets_use_xyz_presets(simple_model):
     import panel as pn
 

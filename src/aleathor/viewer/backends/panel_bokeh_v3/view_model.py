@@ -1,0 +1,320 @@
+# SPDX-FileCopyrightText: 2026 F4E
+#
+# SPDX-License-Identifier: EUPL-1.2
+
+"""Panel-facing V3 view model; it owns actions, never widget layout."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from typing import List, Optional, Tuple
+
+import numpy as np
+import param
+
+from ...plane import SlicePlane
+from .model import Bounds, ViewSnapshot, constrain_aspect, frame_size, render_size, vertical_angle_plane
+
+
+class SliceViewModel(param.Parameterized):
+    """Editable draft plus committed renderer state for one slice viewer."""
+
+    plane_mode = param.Selector(default="Axis", objects=["Axis", "Vertical angle", "Manual"])
+    axis = param.Selector(default="z", objects=["x", "y", "z"])
+    origin_x = param.Number(default=0.0)
+    origin_y = param.Number(default=0.0)
+    origin_z = param.Number(default=0.0)
+    vertical_axis = param.Selector(default="z", objects=["x", "y", "z"])
+    vertical_angle = param.Number(default=0.0)
+    normal_x = param.Number(default=0.0)
+    normal_y = param.Number(default=0.0)
+    normal_z = param.Number(default=1.0)
+    up_x = param.Number(default=0.0)
+    up_y = param.Number(default=1.0)
+    up_z = param.Number(default=0.0)
+    u_min = param.Number(default=-10.0)
+    u_max = param.Number(default=10.0)
+    v_min = param.Number(default=-10.0)
+    v_max = param.Number(default=10.0)
+    viewport_mode = param.Selector(default="Bounds", objects=["Bounds", "Extents around center"])
+    u_span = param.Number(default=20.0, bounds=(0, None))
+    v_span = param.Number(default=20.0, bounds=(0, None))
+    color_by = param.Selector(default="material", objects=["cell", "material", "density", "universe", "fill", "importance"])
+    line_by = param.Selector(default="auto", objects=["auto", "cell", "material", "universe", "fill"])
+    universe_depth = param.Integer(default=-1)
+    label_by = param.Selector(default="none", objects=["none", "cell", "material"])
+    label_min_pixels = param.Integer(default=100, bounds=(0, None))
+    inspect_u = param.Number(default=0.0)
+    inspect_v = param.Number(default=0.0)
+    collect_points = param.Boolean(default=False)
+    slice_step = param.Number(default=1.0, bounds=(0, None))
+    export_filename = param.String(default="slice.png")
+    export_max_dimension = param.Integer(default=3000, bounds=(1, None))
+    filter_mode = param.Selector(default="All", objects=["All", "Material", "Universe"])
+    filter_action = param.Selector(default="Include", objects=["Include", "Exclude"])
+    filter_ids = param.String(default="")
+    selection_group = param.String(default="group1")
+    status_text = param.String(default="")
+    selection_text = param.String(default="No point selected.")
+    render_result = param.Parameter(default=None, precedence=-1)
+    can_go_back = param.Boolean(default=False, precedence=-1)
+    can_go_forward = param.Boolean(default=False, precedence=-1)
+
+    def __init__(self, viewer, **params):
+        super().__init__(**params)
+        self.viewer = viewer
+        self.frame_box = viewer.state.normalized_pixel_size()
+        self.render_box = viewer.state.normalized_pixel_size()
+        self.initial = self._snapshot()
+        self.history: List[ViewSnapshot] = [self.initial]
+        self.history_index = 0
+        self._raw_result = None
+        self._load_snapshot(self.initial)
+        self.param.watch(lambda _event: self._apply_filter(), ["filter_mode", "filter_action", "filter_ids"])
+
+    def _snapshot(self) -> ViewSnapshot:
+        state = self.viewer.state
+        return ViewSnapshot(self.viewer.plane, state.normalized_bounds(), state.color_by,
+                            state.line_by, state.universe_depth, state.label_by,
+                            state.label_min_pixels)
+
+    def _load_snapshot(self, snapshot: ViewSnapshot) -> None:
+        self.viewer._plane = snapshot.plane
+        self.viewer.state.bounds = snapshot.bounds
+        self.viewer.state.color_by = snapshot.color_by
+        self.viewer.state.line_by = snapshot.line_by
+        self.viewer.state.universe_depth = snapshot.universe_depth
+        self.viewer.state.label_by = snapshot.label_by
+        self.viewer.state.label_min_pixels = snapshot.label_min_pixels
+        self._sync_bounds(snapshot.bounds)
+        self.color_by, self.line_by = snapshot.color_by, snapshot.line_by or "auto"
+        self.universe_depth = snapshot.universe_depth
+        self.label_by, self.label_min_pixels = snapshot.label_by, snapshot.label_min_pixels
+        plane = snapshot.plane
+        if plane.axis is not None:
+            self.plane_mode, self.axis = "Axis", plane.axis
+            self.origin_x, self.origin_y, self.origin_z = _axis_origin(plane, snapshot.bounds)
+        else:
+            self.plane_mode = "Manual"
+            self.origin_x, self.origin_y, self.origin_z = plane.origin
+            self.normal_x, self.normal_y, self.normal_z = plane.normal
+            self.up_x, self.up_y, self.up_z = plane.up
+
+    @property
+    def bounds(self) -> Bounds:
+        if self.viewport_mode == "Extents around center":
+            center_u = (self.u_min + self.u_max) / 2.0
+            center_v = (self.v_min + self.v_max) / 2.0
+            return (center_u - self.u_span / 2.0, center_u + self.u_span / 2.0,
+                    center_v - self.v_span / 2.0, center_v + self.v_span / 2.0)
+        return (float(self.u_min), float(self.u_max), float(self.v_min), float(self.v_max))
+
+    @property
+    def origin(self) -> Tuple[float, float, float]:
+        return float(self.origin_x), float(self.origin_y), float(self.origin_z)
+
+    def draft_plane(self) -> SlicePlane:
+        if self.plane_mode == "Axis":
+            index = {"x": 0, "y": 1, "z": 2}[self.axis]
+            return SlicePlane.from_axis(self.axis, self.origin[index])
+        if self.plane_mode == "Vertical angle":
+            return vertical_angle_plane(self.origin, self.vertical_axis, self.vertical_angle)
+        return SlicePlane.from_arbitrary(
+            self.origin, (self.normal_x, self.normal_y, self.normal_z),
+            (self.up_x, self.up_y, self.up_z))
+
+    def apply(self, *, plane: bool = True, record_history: bool = True) -> None:
+        try:
+            frame_size(self.bounds, self.frame_box)
+            self.viewer.state.bounds = self.bounds
+            self.viewer.state.color_by = self.color_by
+            self.viewer.state.line_by = None if self.line_by == "auto" else self.line_by
+            self.viewer.state.universe_depth = self.universe_depth
+            self.viewer.state.label_by = self.label_by
+            self.viewer.state.label_min_pixels = self.label_min_pixels
+            if plane:
+                self.viewer._plane = self.draft_plane()
+            self.viewer.state.pixel_size = render_size(
+                self.bounds, self.render_box, self.viewer.state.normalized_max_pixels())
+            self._raw_result = self.viewer.render()
+            self._apply_filter()
+            self.status_text = _status(self._raw_result)
+            if record_history:
+                self._record_history()
+            self._sync_bounds(self.bounds)
+        except (RuntimeError, TypeError, ValueError) as exc:
+            self.status_text = "Render failed: {}".format(exc)
+
+    def refresh(self) -> None:
+        """Re-render the committed view without applying draft control edits."""
+        try:
+            self._raw_result = self.viewer.render()
+            self._apply_filter()
+            self.status_text = _status(self._raw_result)
+        except (RuntimeError, TypeError, ValueError) as exc:
+            self.status_text = "Render failed: {}".format(exc)
+
+    def reset(self) -> None:
+        self._load_snapshot(self.initial)
+        self.apply(plane=False)
+
+    def step_slice(self, direction: float) -> None:
+        if self.slice_step <= 0:
+            self.status_text = "Slice step must be positive."
+            return
+        plane = self.viewer.plane
+        if plane.axis is not None:
+            self._load_snapshot(self._snapshot())
+            values = list(self.origin)
+            values[{"x": 0, "y": 1, "z": 2}[plane.axis]] += direction * self.slice_step
+            self.origin_x, self.origin_y, self.origin_z = values
+        else:
+            normal = plane.normal
+            self.origin_x = plane.origin[0] + direction * self.slice_step * normal[0]
+            self.origin_y = plane.origin[1] + direction * self.slice_step * normal[1]
+            self.origin_z = plane.origin[2] + direction * self.slice_step * normal[2]
+        self.apply(plane=True)
+
+    def zoom(self, factor: float) -> None:
+        """Adjust the viewport draft; Apply changes commits and renders it."""
+        if factor <= 0:
+            self.status_text = "Zoom factor must be positive."
+            return
+        u0, u1, v0, v1 = self.bounds
+        center_u, center_v = (u0 + u1) / 2.0, (v0 + v1) / 2.0
+        self.viewport_mode = "Bounds"
+        self._sync_bounds((
+            center_u + (u0 - center_u) * factor, center_u + (u1 - center_u) * factor,
+            center_v + (v0 - center_v) * factor, center_v + (v1 - center_v) * factor,
+        ))
+        self.status_text = "Viewport draft updated; apply changes to render it."
+
+    def set_viewport_draft(self, bounds: Bounds, *, constrain_to_current_aspect: bool = False) -> None:
+        """Set Bounds-mode draft values, optionally retaining current U/V aspect."""
+        if constrain_to_current_aspect:
+            current = self.bounds
+            target_aspect = abs((current[1] - current[0]) / (current[3] - current[2]))
+            bounds = constrain_aspect(bounds, target_aspect)
+        self.viewport_mode = "Bounds"
+        self._sync_bounds(bounds)
+
+    def go_history(self, direction: int) -> None:
+        target = self.history_index + direction
+        if target < 0 or target >= len(self.history):
+            return
+        self.history_index = target
+        self._load_snapshot(self.history[target])
+        self.apply(plane=False, record_history=False)
+        self._update_history_availability()
+
+    def inspect(self, u: Optional[float] = None, v: Optional[float] = None) -> None:
+        u, v = float(self.inspect_u if u is None else u), float(self.inspect_v if v is None else v)
+        try:
+            self.viewer.collect_mode = self.collect_points
+            info = self.viewer.inspect(u, v)
+            self.selection_text = _selection_text(info)
+        except (RuntimeError, ValueError) as exc:
+            self.selection_text = "Inspection failed: {}".format(exc)
+
+    def export_png(self) -> None:
+        try:
+            from matplotlib.image import imsave
+            dimension = int(self.export_max_dimension)
+            filename = self.export_filename.strip() or "slice.png"
+            if not filename.lower().endswith(".png"):
+                filename += ".png"
+            bounds = self.viewer.state.normalized_bounds()
+            resolution = render_size(bounds, (dimension, dimension), dimension * dimension)
+            request = self.viewer.build_render_request(pixel_size=resolution)
+            result = self.viewer.render_service.render(replace(request, max_pixels=dimension * dimension))
+            imsave(filename, result.image_rgba)
+            self.status_text = "Saved {} at {} × {} pixels.".format(filename, *resolution)
+        except (OSError, RuntimeError, TypeError, ValueError) as exc:
+            self.status_text = "PNG export failed: {}".format(exc)
+
+    def set_external_result(self, result) -> None:
+        """Accept a facade refresh result while retaining presentation filters."""
+        self._raw_result = result
+        self._apply_filter()
+        self.status_text = _status(result)
+
+    def save_selection_group(self) -> None:
+        name = self.selection_group.strip() or "group1"
+        saved = self.viewer.save_selection(name)
+        self.selection_text = "Saved {} point(s) to {}.".format(len(saved), name)
+
+    def clear_selection(self) -> None:
+        self.viewer.clear_selection()
+        self.selection_text = "No point selected."
+
+    def _apply_filter(self) -> None:
+        """Mask a cached final grid for material/universe focus without sampling."""
+        if self._raw_result is None:
+            return
+        if self.filter_mode == "All":
+            self.render_result = self._raw_result
+            return
+        try:
+            allowed = _parse_ids(self.filter_ids)
+            if not allowed:
+                self.render_result = self._raw_result
+                self.status_text = "Filter: enter comma-separated integer IDs."
+                return
+            key = "material_ids" if self.filter_mode == "Material" else "universe_ids"
+            grid = self.viewer.render_service.cache.get(self._raw_result.grid_ref)
+            identifiers = np.asarray(grid[key]).reshape(self._raw_result.image_rgba.shape[:2])
+            keep = np.isin(identifiers, allowed)
+            if self.filter_action == "Exclude":
+                keep = ~keep
+            image = self._raw_result.image_rgba.copy()
+            image[..., 3] = np.where(keep, image[..., 3], 0)
+            self.render_result = replace(self._raw_result, image_rgba=image)
+            self.status_text = "Focus filter: {} {} {}.".format(
+                self.filter_action.lower(), self.filter_mode.lower(),
+                ", ".join(str(value) for value in allowed))
+        except (KeyError, TypeError, ValueError) as exc:
+            self.status_text = "Filter failed: {}".format(exc)
+
+    def _record_history(self) -> None:
+        snapshot = self._snapshot()
+        if snapshot == self.history[self.history_index]:
+            return
+        self.history = self.history[:self.history_index + 1] + [snapshot]
+        self.history = self.history[-30:]
+        self.history_index = len(self.history) - 1
+        self._update_history_availability()
+
+    def _sync_bounds(self, bounds: Bounds) -> None:
+        self.u_min, self.u_max, self.v_min, self.v_max = bounds
+        self.u_span, self.v_span = bounds[1] - bounds[0], bounds[3] - bounds[2]
+
+    def _update_history_availability(self) -> None:
+        self.can_go_back = self.history_index > 0
+        self.can_go_forward = self.history_index < len(self.history) - 1
+
+
+def _axis_origin(plane: SlicePlane, bounds: Bounds) -> Tuple[float, float, float]:
+    u, v = (bounds[0] + bounds[1]) / 2.0, (bounds[2] + bounds[3]) / 2.0
+    return plane.to_world(u, v)
+
+
+def _status(result) -> str:
+    width, height = result.stats.resolution
+    u0, u1, v0, v1 = result.extent
+    return "Viewport U {} × V {} · render {} × {} · {:.3f} s".format(
+        u1 - u0, v1 - v0, width, height, result.stats.elapsed_s)
+
+
+def _selection_text(info) -> str:
+    cell = info.get("cell")
+    if cell is None:
+        return "Point {}: void".format(info["point"])
+    path = " → ".join(str(entry["id"]) for entry in info.get("path", ()))
+    text = "Point {} · cell {} · material {} · universe {}".format(
+        info["point"], cell["id"], cell["material"], cell["universe"])
+    return text + ("  \nPath: {}".format(path) if path else "")
+
+
+def _parse_ids(value: str) -> Tuple[int, ...]:
+    values = [item.strip() for item in str(value).split(",") if item.strip()]
+    return tuple(int(item) for item in values)
