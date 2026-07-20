@@ -38,5 +38,9 @@ class PanelBokehV3Backend:
         if busy and self.view_model is not None:
             self.view_model.status_text = "Rendering…"
 
+    def clear_selection_markers(self) -> None:
+        if self.view is not None:
+            self.view.clear_selection_markers()
+
     def close(self) -> None:
         self._closed = True

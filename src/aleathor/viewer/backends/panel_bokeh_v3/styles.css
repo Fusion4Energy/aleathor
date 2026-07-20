@@ -16,7 +16,7 @@
 /* Main split: fixed-width controls beside a flexible, scrollable plot stage. */
 .aleathor-v3-main { align-items: flex-start; justify-content: flex-start; flex-wrap: nowrap; }
 .aleathor-v3-rail {
-  max-height: min(78vh, 900px); overflow-y: auto; overflow-x: hidden;
+  overflow-x: hidden;
   background: #fff; border: 1px solid #d9dde3; border-radius: 4px;
 }
 .aleathor-v3-controls { min-width: 0; }

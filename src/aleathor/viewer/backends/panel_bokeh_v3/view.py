@@ -25,6 +25,7 @@ class PanelBokehV3View:
         self.contour_renderer = None
         self.status = None
         self.selection_text = None
+        self.collection_text = None
         self.legend = None
         self.plot_pane = None
         self.rail = None
@@ -74,16 +75,23 @@ class PanelBokehV3View:
         self.selection_text = pn.pane.Markdown(
             self.vm.selection_text, sizing_mode="stretch_width", min_width=0,
             styles={"overflow-wrap": "anywhere"})
+        self.collection_text = pn.pane.Markdown(
+            self.vm.collection_text, sizing_mode="stretch_width", min_width=0,
+            styles={"overflow-wrap": "anywhere"})
         self.legend = pn.pane.Markdown(_legend_text(result.legend))
         self.plot_pane = pn.pane.Bokeh(self.figure, sizing_mode="fixed")
         self.vm.param.watch(self._result_changed, "render_result")
         self.vm.param.watch(lambda event: self._set_status(event.new), "status_text")
         self.vm.param.watch(lambda event: self._set_selection_text(event.new), "selection_text")
+        self.vm.param.watch(lambda event: self._set_collection_text(event.new), "collection_text")
+        self.vm.param.watch(lambda _event: self._sync_selection_markers(), "selection_revision")
 
         controls = self._controls()
         self.rail = pn.Column(controls, css_classes=["aleathor-v3-rail"], width=270)
-        selection_bar = pn.Row(pn.pane.Markdown("**Selection**", width=80), self.selection_text,
-                               css_classes=["aleathor-v3-selection"], sizing_mode="stretch_width")
+        selection_bar = pn.Row(
+            pn.pane.Markdown("**Selection**", width=80),
+            pn.Column(self.selection_text, self.collection_text, sizing_mode="stretch_width", min_width=0),
+            css_classes=["aleathor-v3-selection"], sizing_mode="stretch_width")
         stage = pn.Column(self.plot_pane, self.status, selection_bar,
                           css_classes=["aleathor-v3-stage"], sizing_mode="stretch_width", min_width=0)
         toggle = pn.widgets.Toggle(name="Controls", value=True)
@@ -143,19 +151,27 @@ if (root && document.fullscreenEnabled !== false) {
             except (TypeError, ValueError) as exc:
                 vertical_summary.object = "Invalid vertical plane: `{}`".format(exc)
 
+        # Construct each mode only once. Recreating parameter widgets on every
+        # mode change created accumulating bindings and visible notebook lag.
+        axis_fields = pn.Column(
+            _select_widget(vm, "axis", "Axis"), _vector_widgets(vm, "origin"),
+            pn.pane.Markdown("The selected axis uses its matching Origin component."),
+        )
+        vertical_fields = pn.Column(
+            _vector_widgets(vm, "origin"), _select_widget(vm, "vertical_axis", "Vertical axis"),
+            _number_widget(vm, "vertical_angle", "Angle (°)"), vertical_summary,
+        )
+        manual_fields = pn.Column(
+            _vector_widgets(vm, "origin"), _vector_widgets(vm, "normal"), _vector_widgets(vm, "up"),
+        )
+        fields_by_mode = {
+            "Axis": axis_fields,
+            "Vertical angle": vertical_fields,
+            "Manual": manual_fields,
+        }
+
         def update_plane_fields(_event=None):
-            if vm.plane_mode == "Axis":
-                objects = [
-                    _select_widget(vm, "axis", "Axis"), _vector_widgets(vm, "origin"),
-                    pn.pane.Markdown("The selected axis uses its matching Origin component."),
-                ]
-            elif vm.plane_mode == "Vertical angle":
-                objects = [_vector_widgets(vm, "origin"), _select_widget(vm, "vertical_axis", "Vertical axis"),
-                           _number_widget(vm, "vertical_angle", "Angle (°)"), vertical_summary]
-            else:
-                objects = [_vector_widgets(vm, "origin"), _vector_widgets(vm, "normal"),
-                           _vector_widgets(vm, "up")]
-            plane_fields.objects = objects
+            plane_fields.objects = [fields_by_mode[vm.plane_mode]]
 
         vm.param.watch(update_plane_fields, "plane_mode")
         vm.param.watch(update_vertical_summary, [
@@ -178,6 +194,22 @@ if (root && document.fullscreenEnabled !== false) {
             pn.pane.Markdown("Apply changes before exporting a new draft view."),
             _string_widget(vm, "export_filename", "PNG file"),
             _number_widget(vm, "export_max_dimension", "Export max px"), export,
+        )
+        saved_views = pn.pane.Markdown(vm.saved_views_text, sizing_mode="stretch_width", min_width=0)
+        vm.param.watch(lambda event: setattr(saved_views, "object", event.new), "saved_views_text")
+        save_view = pn.widgets.Button(name="Save named view")
+        restore_view = pn.widgets.Button(name="Restore view")
+        delete_view = pn.widgets.Button(name="Delete view")
+        save_config = pn.widgets.Button(name="Save JSON configuration")
+        save_view.on_click(lambda _event: vm.save_named_view())
+        restore_view.on_click(lambda _event: vm.restore_named_view())
+        delete_view.on_click(lambda _event: vm.delete_named_view())
+        save_config.on_click(lambda _event: vm.export_view_config())
+        views = pn.Column(
+            _string_widget(vm, "view_name", "View name"),
+            pn.Row(save_view, restore_view), delete_view, saved_views,
+            pn.pane.Markdown("#### Configuration"),
+            _string_widget(vm, "view_config_filename", "JSON file"), save_config,
         )
         viewport_fields = pn.Column()
 
@@ -206,17 +238,23 @@ if (root && document.fullscreenEnabled !== false) {
             pn.Row(_number_widget(vm, "inspect_u", "U", 105), _number_widget(vm, "inspect_v", "V", 105)),
             _bool_widget(vm, "collect_points", "Collect points"),
             _string_widget(vm, "selection_group", "Selection group"),
+            _string_widget(vm, "selection_export_filename", "CSV file"),
         )
         inspect_button = pn.widgets.Button(name="Inspect")
         inspect_button.on_click(lambda _event: self._inspect_from_controls())
         save_group = pn.widgets.Button(name="Save group")
+        delete_group = pn.widgets.Button(name="Delete group")
         clear_selection = pn.widgets.Button(name="Clear")
         save_group.on_click(lambda _event: vm.save_selection_group())
+        delete_group.on_click(lambda _event: vm.delete_selection_group())
         clear_selection.on_click(lambda _event: self._clear_selection())
-        inspect.extend([inspect_button, pn.Row(save_group, clear_selection)])
+        export_csv = pn.widgets.Button(name="Export CSV")
+        export_csv.on_click(lambda _event: vm.export_selection_csv())
+        inspect.extend([inspect_button, pn.Row(save_group, delete_group), pn.Row(clear_selection, export_csv)])
         accordion = pn.Accordion(
             ("Plane", plane), ("Display", display), ("Viewport", viewport),
-            ("Labels", labels), ("Inspect & collect", inspect), ("Export", export_section),
+            ("Labels", labels), ("Inspect & collect", inspect), ("Views", views),
+            ("Export", export_section),
             active=[0], toggle=True, width=270, css_classes=["aleathor-v3-controls"])
         apply_changes = pn.widgets.Button(name="Apply changes", button_type="primary", width=230)
         apply_changes.on_click(lambda _event: vm.apply(plane=True))
@@ -224,15 +262,30 @@ if (root && document.fullscreenEnabled !== false) {
 
     def _inspect_from_controls(self):
         self.vm.inspect()
-        self.selection.data = {"x": [self.vm.inspect_u], "y": [self.vm.inspect_v]}
+        self._sync_selection_markers((self.vm.inspect_u, self.vm.inspect_v))
 
     def _tap(self, event):
         self.vm.inspect(event.x, event.y)
-        self.selection.data = {"x": [event.x], "y": [event.y]}
+        self._sync_selection_markers((event.x, event.y))
 
     def _clear_selection(self):
         self.vm.clear_selection()
         self.selection.data = {"x": [], "y": []}
+
+    def clear_selection_markers(self):
+        """Optional facade hook used when selection is cleared externally."""
+        self.selection.data = {"x": [], "y": []}
+        self.vm.refresh_selection_summary()
+
+    def _sync_selection_markers(self, fallback=None):
+        points = list(self.vm.viewer.selections)
+        if points:
+            self.selection.data = {"x": [point.uv[0] for point in points],
+                                   "y": [point.uv[1] for point in points]}
+        elif fallback is not None:
+            self.selection.data = {"x": [fallback[0]], "y": [fallback[1]]}
+        else:
+            self.selection.data = {"x": [], "y": []}
 
     def _ranges_changed(self, event):
         if self._ranges_updating:
@@ -266,6 +319,10 @@ if (root && document.fullscreenEnabled !== false) {
         if self.selection_text is not None:
             self.selection_text.object = value
 
+    def _set_collection_text(self, value):
+        if self.collection_text is not None:
+            self.collection_text.object = value
+
     def update_image(self, result):
         self._result_changed(type("Event", (), {"new": result})())
 
@@ -284,7 +341,22 @@ def _number_widget(vm, name, title, width=230):
 
 def _string_widget(vm, name, title):
     pn = __import__("panel")
-    return pn.widgets.TextInput.from_param(vm.param[name], name=title, width=230)
+    widget = pn.widgets.TextInput(name=title, value=getattr(vm, name), width=230)
+
+    def update_model(event):
+        if getattr(vm, name) != event.new:
+            setattr(vm, name, event.new)
+
+    def update_widget(event):
+        if widget.value != event.new:
+            widget.value = event.new
+
+    # ``value_input`` updates as the user types; ``value`` only commits after
+    # Enter or blur and was causing Save actions to use stale default names.
+    widget.param.watch(update_model, "value_input")
+    widget.param.watch(update_model, "value")
+    vm.param.watch(update_widget, name)
+    return widget
 
 
 def _bool_widget(vm, name, title):

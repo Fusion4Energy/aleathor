@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import json
 from typing import List, Optional, Tuple
 
 import numpy as np
@@ -54,8 +55,14 @@ class SliceViewModel(param.Parameterized):
     filter_action = param.Selector(default="Include", objects=["Include", "Exclude"])
     filter_ids = param.String(default="")
     selection_group = param.String(default="group1")
+    selection_export_filename = param.String(default="selection.csv")
+    view_name = param.String(default="view1")
+    view_config_filename = param.String(default="slice_view.json")
     status_text = param.String(default="")
     selection_text = param.String(default="No point selected.")
+    collection_text = param.String(default="Collected: 0 points · Groups: none")
+    saved_views_text = param.String(default="Saved views: none")
+    selection_revision = param.Integer(default=0, precedence=-1)
     render_result = param.Parameter(default=None, precedence=-1)
     can_go_back = param.Boolean(default=False, precedence=-1)
     can_go_forward = param.Boolean(default=False, precedence=-1)
@@ -68,9 +75,11 @@ class SliceViewModel(param.Parameterized):
         self.initial = self._snapshot()
         self.history: List[ViewSnapshot] = [self.initial]
         self.history_index = 0
+        self.saved_views = {}
         self._raw_result = None
         self._load_snapshot(self.initial)
         self.param.watch(lambda _event: self._apply_filter(), ["filter_mode", "filter_action", "filter_ids"])
+        self._refresh_collection_text()
 
     def _snapshot(self) -> ViewSnapshot:
         state = self.viewer.state
@@ -213,6 +222,7 @@ class SliceViewModel(param.Parameterized):
             self.viewer.collect_mode = self.collect_points
             info = self.viewer.inspect(u, v)
             self.selection_text = _selection_text(info)
+            self._refresh_collection_text()
         except (RuntimeError, ValueError) as exc:
             self.selection_text = "Inspection failed: {}".format(exc)
 
@@ -242,10 +252,77 @@ class SliceViewModel(param.Parameterized):
         name = self.selection_group.strip() or "group1"
         saved = self.viewer.save_selection(name)
         self.selection_text = "Saved {} point(s) to {}.".format(len(saved), name)
+        self._refresh_collection_text()
+
+    def delete_selection_group(self) -> None:
+        name = self.selection_group.strip()
+        if not name:
+            self.selection_text = "Enter a selection group name to delete."
+            return
+        if self.viewer.selections.groups.pop(name, None) is None:
+            self.selection_text = "No selection group named {}.".format(name)
+        else:
+            self.selection_text = "Deleted selection group {}.".format(name)
+        self._refresh_collection_text()
 
     def clear_selection(self) -> None:
         self.viewer.clear_selection()
         self.selection_text = "No point selected."
+        self._refresh_collection_text()
+
+    def export_selection_csv(self) -> None:
+        try:
+            import csv
+
+            filename = self.selection_export_filename.strip() or "selection.csv"
+            if not filename.lower().endswith(".csv"):
+                filename += ".csv"
+            records = self.viewer.selections.to_records()
+            if not records:
+                raise ValueError("there are no collected points to export")
+            with open(filename, "w", newline="", encoding="utf-8") as output:
+                writer = csv.DictWriter(output, fieldnames=records[0].keys())
+                writer.writeheader()
+                writer.writerows(records)
+            self.status_text = "Saved {} collected point(s) to {}.".format(len(records), filename)
+        except (OSError, ValueError) as exc:
+            self.status_text = "CSV export failed: {}".format(exc)
+
+    def save_named_view(self) -> None:
+        name = self.view_name.strip() or "view1"
+        self.saved_views[name] = self._snapshot()
+        self.status_text = "Saved view {}.".format(name)
+        self._refresh_saved_views_text()
+
+    def restore_named_view(self) -> None:
+        name = self.view_name.strip()
+        snapshot = self.saved_views.get(name)
+        if snapshot is None:
+            self.status_text = "No saved view named {}.".format(name or "(empty)")
+            return
+        self._load_snapshot(snapshot)
+        self.apply(plane=False)
+        self.status_text = "Restored view {}.".format(name)
+
+    def delete_named_view(self) -> None:
+        name = self.view_name.strip()
+        if self.saved_views.pop(name, None) is None:
+            self.status_text = "No saved view named {}.".format(name or "(empty)")
+        else:
+            self.status_text = "Deleted view {}.".format(name)
+        self._refresh_saved_views_text()
+
+    def export_view_config(self) -> None:
+        try:
+            filename = self.view_config_filename.strip() or "slice_view.json"
+            if not filename.lower().endswith(".json"):
+                filename += ".json"
+            with open(filename, "w", encoding="utf-8") as output:
+                json.dump(self._configuration(), output, indent=2, sort_keys=True)
+                output.write("\n")
+            self.status_text = "Saved view configuration to {}.".format(filename)
+        except OSError as exc:
+            self.status_text = "View configuration export failed: {}".format(exc)
 
     def _apply_filter(self) -> None:
         """Mask a cached final grid for material/universe focus without sampling."""
@@ -291,6 +368,39 @@ class SliceViewModel(param.Parameterized):
     def _update_history_availability(self) -> None:
         self.can_go_back = self.history_index > 0
         self.can_go_forward = self.history_index < len(self.history) - 1
+
+    def _refresh_collection_text(self) -> None:
+        groups = self.viewer.selections.groups
+        group_text = ", ".join("{} ({})".format(name, len(points)) for name, points in groups.items())
+        self.collection_text = "Collected: {} point(s) · Groups: {}".format(
+            len(self.viewer.selections), group_text or "none")
+        self.selection_revision += 1
+
+    def refresh_selection_summary(self) -> None:
+        """Refresh presentation after a selection change initiated outside V3."""
+        self._refresh_collection_text()
+
+    def _refresh_saved_views_text(self) -> None:
+        self.saved_views_text = "Saved views: " + (", ".join(sorted(self.saved_views)) or "none")
+
+    def _configuration(self):
+        snapshot = self._snapshot()
+        plane = snapshot.plane
+        return {
+            "plane": {
+                "axis": plane.axis, "value": plane.value, "origin": plane.origin,
+                "normal": plane.normal, "up": plane.up,
+            },
+            "bounds": snapshot.bounds,
+            "color_by": snapshot.color_by,
+            "line_by": snapshot.line_by,
+            "universe_depth": snapshot.universe_depth,
+            "label_by": snapshot.label_by,
+            "label_min_pixels": snapshot.label_min_pixels,
+            "filter": {
+                "category": self.filter_mode, "action": self.filter_action, "ids": self.filter_ids,
+            },
+        }
 
 
 def _axis_origin(plane: SlicePlane, bounds: Bounds) -> Tuple[float, float, float]:
