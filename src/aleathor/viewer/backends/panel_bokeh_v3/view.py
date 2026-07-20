@@ -87,7 +87,7 @@ class PanelBokehV3View:
         self.vm.param.watch(lambda _event: self._sync_selection_markers(), "selection_revision")
 
         controls = self._controls()
-        self.rail = pn.Column(controls, css_classes=["aleathor-v3-rail"], width=270)
+        self.rail = pn.Column(controls, css_classes=["aleathor-v3-rail"], width=290)
         selection_bar = pn.Row(
             pn.pane.Markdown("**Selection**", width=80),
             pn.Column(self.selection_text, self.collection_text, sizing_mode="stretch_width", min_width=0),
@@ -272,7 +272,7 @@ if (root && document.fullscreenEnabled !== false) {
             ("Plane", plane), ("Display", display), ("Viewport", viewport),
             ("Labels", labels), ("Inspect & collect", inspect), ("Views", views),
             ("Export", export_section),
-            active=[0], toggle=True, width=270, css_classes=["aleathor-v3-controls"])
+            active=[0], toggle=True, width=275, css_classes=["aleathor-v3-controls"])
         apply_changes = pn.widgets.Button(name="Apply changes", button_type="primary", width=230)
         apply_changes.on_click(lambda _event: vm.apply(plane=True))
         return pn.Column(accordion, apply_changes)

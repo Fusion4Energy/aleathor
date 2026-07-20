@@ -42,7 +42,7 @@ class SliceViewModel(param.Parameterized):
     u_span = param.Number(default=20.0, bounds=(0, None))
     v_span = param.Number(default=20.0, bounds=(0, None))
     color_by = param.Selector(default="material", objects=["cell", "material", "density", "universe", "fill", "importance"])
-    line_by = param.Selector(default="auto", objects=["auto", "cell", "material", "universe", "fill"])
+    line_by = param.Selector(default="cell", objects=["cell", "material", "universe", "fill"])
     universe_depth = param.Integer(default=-1)
     label_by = param.Selector(default="none", objects=["none", "cell", "material"])
     label_min_pixels = param.Integer(default=100, bounds=(0, None))
@@ -57,7 +57,7 @@ class SliceViewModel(param.Parameterized):
     export_height = param.Integer(default=3000, bounds=(1, None))
     export_background = param.Selector(default="Transparent", objects=["Transparent", "White", "Black"])
     export_metadata = param.Boolean(default=True)
-    filter_mode = param.Selector(default="All", objects=["All", "Material", "Universe"])
+    filter_mode = param.Selector(default="Cell", objects=["Cell", "Material", "Universe"])
     filter_action = param.Selector(default="Include", objects=["Include", "Exclude"])
     filter_ids = param.String(default="")
     selection_group = param.String(default="group1")
@@ -102,7 +102,7 @@ class SliceViewModel(param.Parameterized):
         self.viewer.state.label_by = snapshot.label_by
         self.viewer.state.label_min_pixels = snapshot.label_min_pixels
         self._sync_bounds(snapshot.bounds)
-        self.color_by, self.line_by = snapshot.color_by, snapshot.line_by or "auto"
+        self.color_by, self.line_by = snapshot.color_by, snapshot.line_by or "cell"
         self.universe_depth = snapshot.universe_depth
         self.label_by, self.label_min_pixels = snapshot.label_by, snapshot.label_min_pixels
         plane = snapshot.plane
@@ -143,7 +143,7 @@ class SliceViewModel(param.Parameterized):
             frame_size(self.bounds, self.frame_box)
             self.viewer.state.bounds = self.bounds
             self.viewer.state.color_by = self.color_by
-            self.viewer.state.line_by = None if self.line_by == "auto" else self.line_by
+            self.viewer.state.line_by = self.line_by
             self.viewer.state.universe_depth = self.universe_depth
             self.viewer.state.label_by = self.label_by
             self.viewer.state.label_min_pixels = self.label_min_pixels
@@ -350,16 +350,16 @@ class SliceViewModel(param.Parameterized):
         """Mask a cached final grid for material/universe focus without sampling."""
         if self._raw_result is None:
             return
-        if self.filter_mode == "All":
-            self.render_result = self._raw_result
-            return
         try:
             allowed = _parse_ids(self.filter_ids)
             if not allowed:
                 self.render_result = self._raw_result
-                self.status_text = "Filter: enter comma-separated integer IDs."
                 return
-            key = "material_ids" if self.filter_mode == "Material" else "universe_ids"
+            key = {
+                "Cell": "cell_ids",
+                "Material": "material_ids",
+                "Universe": "universe_ids",
+            }[self.filter_mode]
             grid = self.viewer.render_service.cache.get(self._raw_result.grid_ref)
             identifiers = np.asarray(grid[key]).reshape(self._raw_result.image_rgba.shape[:2])
             keep = np.isin(identifiers, allowed)
