@@ -33,9 +33,12 @@ class SliceViewer:
         render_method: str = "grid",
         ray_rows: int = 200,
         ray_max_segments: int = 0,
+        ray_validation: str = "none",
         error_mode: str = "none",
         label_by: str = "none",
         label_min_pixels: int = 100,
+        show_surface_labels: bool = False,
+        label_font_size: int = 10,
     ):
         self.model = model
         self.backend_name = backend
@@ -51,9 +54,12 @@ class SliceViewer:
             render_method=render_method,
             ray_rows=ray_rows,
             ray_max_segments=ray_max_segments,
+            ray_validation=ray_validation,
             error_mode=error_mode,
             label_by=label_by,
             label_min_pixels=label_min_pixels,
+            show_surface_labels=show_surface_labels,
+            label_font_size=label_font_size,
         )
         self.render_service = SliceRenderService(model)
         self.inspection_service = InspectionService(model)
@@ -103,11 +109,14 @@ class SliceViewer:
             render_method=self.state.render_method,
             ray_rows=self.state.ray_rows,
             ray_max_segments=self.state.ray_max_segments,
+            ray_validation=self.state.ray_validation,
             error_mode=self.state.error_mode,
             max_pixels=self.state.normalized_max_pixels(),
             show_contours=self.state.show_contours,
             label_by=self.state.label_by,
             label_min_pixels=self.state.label_min_pixels,
+            show_surface_labels=self.state.show_surface_labels,
+            label_font_size=self.state.label_font_size,
             request_id=self._request_id,
         )
 

@@ -15,7 +15,7 @@ import numpy as np
 from .cache import GridCache
 from .colors import ColorMapper, LegendEntry, ensure_cell_fields
 from .plane import SlicePlane
-from .ray_slice import RaySliceResult, trace_ray_slice
+from .ray_slice import RaySliceResult, trace_ray_slice, validate_ray_slice
 
 
 @dataclass(frozen=True)
@@ -30,12 +30,15 @@ class RenderRequest:
     render_method: str = "grid"
     ray_rows: int = 200
     ray_max_segments: int = 0
+    ray_validation: str = "none"
     error_mode: str = "none"
     max_pixels: int = 1_000_000
     show_contours: bool = True
     contour_mode: str = "auto"
     label_by: str = "none"
     label_min_pixels: int = 100
+    show_surface_labels: bool = False
+    label_font_size: int = 10
     request_id: int = 0
 
 
@@ -63,6 +66,8 @@ class RenderResult:
     contour_segments: Optional[List[Tuple[Tuple[float, float], Tuple[float, float]]]] = None
     labels: Optional[List[Dict[str, Any]]] = None
     contour_mode: str = "none"
+    validation_intervals: Optional[List[Tuple[float, float, float, float]]] = None
+    label_font_size: int = 10
 
 
 class SliceRenderService:
@@ -82,7 +87,7 @@ class SliceRenderService:
             request.max_pixels,
         )
         phase_started = perf_counter()
-        grid = self._sample_grid(request, resolution)
+        grid, validation_intervals = self._sample_grid(request, resolution)
         sample_s = perf_counter() - phase_started
         sampled_resolution = _grid_resolution(grid, resolution)
         phase_started = perf_counter()
@@ -102,7 +107,9 @@ class SliceRenderService:
         contours_s = perf_counter() - phase_started
         phase_started = perf_counter()
         labels = _grid_labels(
-            self.model, grid, request.label_by, request.label_min_pixels)
+            self.model, grid, request.label_by, request.label_min_pixels,
+            request.show_surface_labels and request.show_contours,
+            _surface_label_boundary_by(request.line_by, request.color_by))
         labels_s = perf_counter() - phase_started
         return RenderResult(
             request_id=request.request_id,
@@ -124,20 +131,31 @@ class SliceRenderService:
             contour_segments=contour_segments,
             labels=labels,
             contour_mode=contour_mode,
+            validation_intervals=validation_intervals,
+            label_font_size=max(1, int(request.label_font_size)),
         )
 
     def _sample_grid(
         self,
         request: RenderRequest,
         resolution: Tuple[int, int],
-    ) -> Dict[str, Any]:
+    ) -> Tuple[Dict[str, Any], List[Tuple[float, float, float, float]]]:
         if request.render_method == "ray":
             ray_rows = max(1, int(request.ray_rows))
+            if request.ray_validation == "fast_bidirectional":
+                validation = validate_ray_slice(
+                    self.model, request.plane, request.bounds, n_rays=ray_rows,
+                    universe_depth=request.universe_depth,
+                    max_trace_intervals=max(0, int(request.ray_max_segments)))
+                return (ray_slice_grid(validation.render, resolution[0]),
+                        ray_validation_intervals(validation))
+            if request.ray_validation != "none":
+                raise ValueError("ray_validation must be 'none' or 'fast_bidirectional'")
             ray_result = trace_ray_slice(
                 self.model, request.plane, request.bounds, n_rays=ray_rows,
                 universe_depth=request.universe_depth,
                 max_segments=max(0, int(request.ray_max_segments)))
-            return ray_slice_grid(ray_result, resolution[0])
+            return ray_slice_grid(ray_result, resolution[0]), []
         if request.render_method != "grid":
             raise ValueError("render_method must be 'grid' or 'ray'")
         plane = request.plane
@@ -149,7 +167,7 @@ class SliceRenderService:
                 resolution=resolution,
                 universe_depth=request.universe_depth,
                 error_mode=request.error_mode,
-            )
+            ), []
         if plane.origin is None or plane.normal is None:
             raise ValueError("arbitrary render request requires origin and normal")
         return self.model.slice.grid(
@@ -160,7 +178,21 @@ class SliceRenderService:
             resolution=resolution,
             universe_depth=request.universe_depth,
             error_mode=request.error_mode,
-        )
+        ), []
+
+
+def ray_validation_intervals(validation) -> List[Tuple[float, float, float, float]]:
+    """Convert native CSR findings to viewport rectangles for an overlay."""
+    render = validation.render
+    half_height = render.row_height / 2.0
+    rectangles = []
+    for row in range(validation.row_count):
+        bottom = render.row_v_centers[row] - half_height
+        top = render.row_v_centers[row] + half_height
+        for index in range(*validation.row_slice(row).indices(validation.interval_count)):
+            rectangles.append((float(validation.u_enter[index]), float(validation.u_exit[index]),
+                               float(bottom), float(top)))
+    return rectangles
 
 
 def ray_slice_grid(result: RaySliceResult, n_u: int) -> Dict[str, Any]:
@@ -200,11 +232,26 @@ def ray_slice_grid(result: RaySliceResult, n_u: int) -> Dict[str, Any]:
                 fields[name][row, lo:hi] = values[index]
             if result.resolution_flags[index] & 0x1:
                 fields["errors"][row, lo:hi] = 3
+    origin, normal, up = _ray_slice_native_plane(result.plane)
     return {
         "nu": n_u, "nv": n_v,
         "u_min": u_min, "u_max": u_max, "v_min": v_min, "v_max": v_max,
+        "origin": origin, "normal": normal, "up": up,
         **{name: values.reshape(-1) for name, values in fields.items()},
     }
+
+
+def _ray_slice_native_plane(plane: SlicePlane):
+    """Match the native compact ray-slice orientation for surface labels."""
+    if plane.axis == "z":
+        return (0.0, 0.0, float(plane.value)), (0.0, 0.0, 1.0), (0.0, 1.0, 0.0)
+    if plane.axis == "y":
+        return (0.0, float(plane.value), 0.0), (0.0, -1.0, 0.0), (0.0, 0.0, 1.0)
+    if plane.axis == "x":
+        return (float(plane.value), 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0)
+    if plane.origin is None or plane.normal is None:
+        raise ValueError("arbitrary ray slice requires plane origin and normal")
+    return plane.origin, plane.normal, plane.up or (0.0, 0.0, 1.0)
 
 
 def _grid_resolution(grid: Dict[str, Any], fallback: Tuple[int, int]) -> Tuple[int, int]:
@@ -390,29 +437,36 @@ def _grid_labels(
     grid: Dict[str, Any],
     label_by: str,
     min_pixels: int,
+    show_surface_labels: bool = False,
+    surface_boundary_by: Optional[str] = "cell",
 ) -> List[Dict[str, Any]]:
     label_by = _normalized_label_by(label_by)
-    if label_by == "none":
+    if label_by == "none" and not show_surface_labels:
         return []
     n_horiz, n_vert, h_min, h_max, v_min, v_max = _grid_geometry(grid)
-    try:
-        raw_labels = model.slice.labels(
-            grid, min_pixels=int(min_pixels), label_by=label_by)
-    except Exception:
-        return []
-    prefix = "C" if label_by == "cell" else "M"
     labels = []
-    for label in raw_labels:
-        x = h_min + (float(label["px"]) + 0.5) / n_horiz * (h_max - h_min)
-        y = v_min + (float(label["py"]) + 0.5) / n_vert * (v_max - v_min)
-        value = label["id"]
-        labels.append({
-            "x": x,
-            "y": y,
-            "text": f"{prefix}{value}",
-            "id": value,
-            "kind": label_by,
-        })
+
+    def add(raw_labels, prefix: str, kind: str) -> None:
+        for label in raw_labels:
+            x = h_min + (float(label["px"]) + 0.5) / n_horiz * (h_max - h_min)
+            y = v_min + (float(label["py"]) + 0.5) / n_vert * (v_max - v_min)
+            value = label["id"]
+            labels.append({
+                "x": x, "y": y, "text": f"{prefix}{value}",
+                "id": value, "kind": kind,
+            })
+    if label_by != "none":
+        try:
+            add(model.slice.labels(grid, min_pixels=int(min_pixels), label_by=label_by),
+                "C" if label_by == "cell" else "M", label_by)
+        except Exception:
+            pass
+    if show_surface_labels and surface_boundary_by is not None:
+        try:
+            add(model.slice.surface_labels(grid, margin=20, boundary_by=surface_boundary_by),
+                "S", "surface")
+        except Exception:
+            pass
     return labels
 
 
@@ -435,6 +489,16 @@ def _normalized_label_by(label_by: Optional[str]) -> str:
     if key not in aliases:
         raise ValueError("label_by must be 'none', 'cell', or 'material'")
     return aliases[key]
+
+
+def _surface_label_boundary_by(line_by: Optional[str], color_by: str) -> str:
+    """Return the closest native surface-label visibility filter.
+
+    libalea currently filters surface labels by cell or material boundaries;
+    for universe/fill contours we retain the useful cell-boundary fallback.
+    """
+    contour_by = _normalized_line_by(line_by, color_by)
+    return contour_by if contour_by in {"cell", "material"} else "cell"
 
 
 def _normalized_line_by(line_by: Optional[str], color_by: str) -> str:

@@ -37,6 +37,7 @@
 #include "alea_serpent.h"
 #include "alea_slice.h"
 #include "alea_raycast.h"
+#include "alea_geo_validator.h"
 /* Internal header for direct segment access (resolution_flags); the binding
  * builds against the vendored csrc/libalea tree, so internal layout is in
  * lockstep with the linked static library. */
@@ -790,6 +791,14 @@ static PyMethodDef AleaTHORSystem_methods[] = {
      "                        max_path_entries=0, max_output_bytes=0) -> dict[str, numpy.ndarray]\n\n"
      "Trace an arbitrary-plane ray slice into compact CSR arrays. Distances are\n"
      "clipped view-U coordinates; row_offsets indexes increasing-V rows."},
+    {"validate_ray_slice_compact", (PyCFunction)AleaTHORSystem_validate_ray_slice_compact,
+     METH_VARARGS | METH_KEYWORDS,
+     "validate_ray_slice_compact(origin, normal, up, u_min, u_max, v_min, v_max, row_count,\n"
+     "                           projected_depth=-1, include_agreements=False,\n"
+     "                           max_trace_intervals=0, max_path_entries=0,\n"
+     "                           max_output_intervals=0, max_output_bytes=0) -> dict\n\n"
+     "Run native fast bidirectional ray-slice validation and return diagnostics plus\n"
+     "the forward compact render result."},
 
     /* Geometry validator */
     {"validate_geometry", (PyCFunction)AleaTHORSystem_validate_geometry,

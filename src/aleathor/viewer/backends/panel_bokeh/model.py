@@ -110,3 +110,6 @@ class ViewSnapshot:
     ray_max_segments: int
     label_by: str
     label_min_pixels: int
+    ray_validation: str = "none"
+    show_surface_labels: bool = False
+    label_font_size: int = 10

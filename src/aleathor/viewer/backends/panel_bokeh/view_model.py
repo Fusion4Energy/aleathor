@@ -41,16 +41,17 @@ class SliceViewModel(param.Parameterized):
     viewport_mode = param.Selector(default="Bounds", objects=["Bounds", "Extents around center"])
     u_span = param.Number(default=20.0, bounds=(0, None))
     v_span = param.Number(default=20.0, bounds=(0, None))
-    color_by = param.Selector(default="material", objects=["cell", "material", "density", "universe", "fill", "importance"])
+    color_by = param.Selector(default="material", objects=["cell", "material", "density", "universe", "importance"])
     line_by = param.Selector(default="cell", objects=["cell", "material", "universe", "fill"])
     universe_depth = param.Integer(default=-1)
     render_method = param.Selector(default="Grid", objects=["Grid", "Ray trace"])
     ray_rows = param.Integer(default=200, bounds=(1, None))
     ray_max_segments = param.Integer(default=0, bounds=(0, None))
+    ray_validation = param.Selector(default="None", objects=["None", "Fast bidirectional (experimental)"])
     label_by = param.Selector(default="none", objects=["none", "cell", "material"])
     label_min_pixels = param.Integer(default=100, bounds=(0, None))
-    inspect_u = param.Number(default=0.0)
-    inspect_v = param.Number(default=0.0)
+    show_surface_labels = param.Boolean(default=False)
+    label_font_size = param.Integer(default=10, bounds=(1, 72))
     collect_points = param.Boolean(default=False)
     slice_step = param.Number(default=1.0, bounds=(0, None))
     export_filename = param.String(default="slice.png")
@@ -73,6 +74,7 @@ class SliceViewModel(param.Parameterized):
     saved_views_text = param.String(default="Saved views: none")
     selection_revision = param.Integer(default=0, precedence=-1)
     render_result = param.Parameter(default=None, precedence=-1)
+    is_rendering = param.Boolean(default=False, precedence=-1)
     can_go_back = param.Boolean(default=False, precedence=-1)
     can_go_forward = param.Boolean(default=False, precedence=-1)
 
@@ -88,6 +90,8 @@ class SliceViewModel(param.Parameterized):
         self._raw_result = None
         self._load_snapshot(self.initial)
         self.param.watch(lambda _event: self._apply_filter(), ["filter_mode", "filter_action", "filter_ids"])
+        self.param.watch(self._refresh_surface_labels, "show_surface_labels")
+        self.param.watch(self._refresh_universe_depth, "universe_depth")
         self._refresh_collection_text()
 
     def _snapshot(self) -> ViewSnapshot:
@@ -95,7 +99,8 @@ class SliceViewModel(param.Parameterized):
         return ViewSnapshot(self.viewer.plane, state.normalized_bounds(), state.color_by,
                             state.line_by, state.universe_depth, state.render_method,
                             state.ray_rows, state.ray_max_segments, state.label_by,
-                            state.label_min_pixels)
+                            state.label_min_pixels, state.ray_validation,
+                            state.show_surface_labels, state.label_font_size)
 
     def _load_snapshot(self, snapshot: ViewSnapshot) -> None:
         self.viewer._plane = snapshot.plane
@@ -106,14 +111,21 @@ class SliceViewModel(param.Parameterized):
         self.viewer.state.render_method = snapshot.render_method
         self.viewer.state.ray_rows = snapshot.ray_rows
         self.viewer.state.ray_max_segments = snapshot.ray_max_segments
+        self.viewer.state.ray_validation = snapshot.ray_validation
         self.viewer.state.label_by = snapshot.label_by
         self.viewer.state.label_min_pixels = snapshot.label_min_pixels
+        self.viewer.state.show_surface_labels = snapshot.show_surface_labels
+        self.viewer.state.label_font_size = snapshot.label_font_size
         self._sync_bounds(snapshot.bounds)
-        self.color_by, self.line_by = snapshot.color_by, snapshot.line_by or "cell"
+        self.color_by = snapshot.color_by
+        self.line_by = snapshot.line_by or "cell"
         self.universe_depth = snapshot.universe_depth
         self.render_method = "Ray trace" if snapshot.render_method == "ray" else "Grid"
         self.ray_rows, self.ray_max_segments = snapshot.ray_rows, snapshot.ray_max_segments
+        self.ray_validation = ("Fast bidirectional (experimental)"
+                               if snapshot.ray_validation == "fast_bidirectional" else "None")
         self.label_by, self.label_min_pixels = snapshot.label_by, snapshot.label_min_pixels
+        self.show_surface_labels, self.label_font_size = snapshot.show_surface_labels, snapshot.label_font_size
         plane = snapshot.plane
         if plane.axis is not None:
             self.plane_mode, self.axis = "Axis", plane.axis
@@ -148,6 +160,7 @@ class SliceViewModel(param.Parameterized):
             (self.up_x, self.up_y, self.up_z))
 
     def apply(self, *, plane: bool = True, record_history: bool = True) -> None:
+        self.is_rendering = True
         try:
             frame_size(self.bounds, self.frame_box)
             self.viewer.state.bounds = self.bounds
@@ -157,8 +170,13 @@ class SliceViewModel(param.Parameterized):
             self.viewer.state.render_method = "ray" if self.render_method == "Ray trace" else "grid"
             self.viewer.state.ray_rows = self.ray_rows
             self.viewer.state.ray_max_segments = self.ray_max_segments
+            self.viewer.state.ray_validation = ("fast_bidirectional"
+                                                if self.ray_validation == "Fast bidirectional (experimental)"
+                                                else "none")
             self.viewer.state.label_by = self.label_by
             self.viewer.state.label_min_pixels = self.label_min_pixels
+            self.viewer.state.show_surface_labels = self.show_surface_labels
+            self.viewer.state.label_font_size = self.label_font_size
             if plane:
                 self.viewer._plane = self.draft_plane()
             self.viewer.state.pixel_size = render_size(
@@ -171,15 +189,30 @@ class SliceViewModel(param.Parameterized):
             self._sync_bounds(self.bounds)
         except (RuntimeError, TypeError, ValueError) as exc:
             self.status_text = "Render failed: {}".format(exc)
+        finally:
+            self.is_rendering = False
 
     def refresh(self) -> None:
         """Re-render the committed view without applying draft control edits."""
+        self.is_rendering = True
         try:
             self._raw_result = self.viewer.render()
             self._apply_filter()
             self.status_text = _status(self._raw_result)
         except (RuntimeError, TypeError, ValueError) as exc:
             self.status_text = "Render failed: {}".format(exc)
+        finally:
+            self.is_rendering = False
+
+    def _refresh_surface_labels(self, event) -> None:
+        """Surface-label visibility is a presentation toggle, not a draft edit."""
+        self.viewer.state.show_surface_labels = bool(event.new)
+        self.refresh()
+
+    def _refresh_universe_depth(self, event) -> None:
+        """Depth affects resolved ownership and should take effect immediately."""
+        self.viewer.state.universe_depth = int(event.new)
+        self.refresh()
 
     def reset(self) -> None:
         self._load_snapshot(self.initial)
@@ -234,8 +267,8 @@ class SliceViewModel(param.Parameterized):
         self.apply(plane=False, record_history=False)
         self._update_history_availability()
 
-    def inspect(self, u: Optional[float] = None, v: Optional[float] = None) -> None:
-        u, v = float(self.inspect_u if u is None else u), float(self.inspect_v if v is None else v)
+    def inspect(self, u: float, v: float) -> None:
+        u, v = float(u), float(v)
         try:
             self.viewer.collect_mode = self.collect_points
             info = self.viewer.inspect(u, v)
@@ -245,6 +278,7 @@ class SliceViewModel(param.Parameterized):
             self.selection_text = "Inspection failed: {}".format(exc)
 
     def export_png(self) -> None:
+        self.is_rendering = True
         try:
             from matplotlib.image import imsave
             filename = self.export_filename.strip() or "slice.png"
@@ -260,7 +294,9 @@ class SliceViewModel(param.Parameterized):
                 raise ValueError("export dimensions must be positive")
             request = self.viewer.build_render_request(pixel_size=resolution)
             result = self.viewer.render_service.render(replace(request, max_pixels=resolution[0] * resolution[1]))
-            image = _export_background(result.image_rgba, self.export_background)
+            result = self._presentation_result(result)
+            image = _export_background(_validation_overlay_image(result.image_rgba, result),
+                                       self.export_background)
             imsave(filename, image)
             if self.export_metadata:
                 metadata_filename = str(Path(filename).with_suffix(".json"))
@@ -275,6 +311,8 @@ class SliceViewModel(param.Parameterized):
             self.status_text = "Saved {} at {} × {} pixels.".format(filename, *resolution)
         except (OSError, RuntimeError, TypeError, ValueError) as exc:
             self.status_text = "PNG export failed: {}".format(exc)
+        finally:
+            self.is_rendering = False
 
     def set_external_result(self, result) -> None:
         """Accept a facade refresh result while retaining presentation filters."""
@@ -358,33 +396,108 @@ class SliceViewModel(param.Parameterized):
         except OSError as exc:
             self.status_text = "View configuration export failed: {}".format(exc)
 
+    def load_view_config(self) -> None:
+        """Load, validate, and then apply a JSON configuration atomically."""
+        try:
+            filename = self.view_config_filename.strip() or "slice_view.json"
+            if not filename.lower().endswith(".json"):
+                filename += ".json"
+            with open(filename, encoding="utf-8") as source:
+                configuration = json.load(source)
+            snapshot, filter_config = self._snapshot_from_configuration(configuration)
+            self._load_snapshot(snapshot)
+            self.filter_mode = filter_config["category"]
+            self.filter_action = filter_config["action"]
+            self.filter_ids = filter_config["ids"]
+            self.apply(plane=False)
+            self.status_text = "Loaded view configuration from {}.".format(filename)
+        except (OSError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            self.status_text = "Load JSON configuration failed: {}".format(exc)
+
+    def _snapshot_from_configuration(self, configuration):
+        if not isinstance(configuration, dict):
+            raise ValueError("configuration root must be an object")
+        current = self._snapshot()
+        plane_config = configuration.get("plane")
+        if not isinstance(plane_config, dict):
+            raise ValueError("configuration requires a plane object")
+        axis = plane_config.get("axis")
+        if axis in {"x", "y", "z"}:
+            plane = SlicePlane.from_axis(axis, float(plane_config.get("value", 0.0)))
+        else:
+            origin, normal, up = (plane_config.get(name) for name in ("origin", "normal", "up"))
+            if not all(isinstance(vector, (list, tuple)) and len(vector) == 3
+                       for vector in (origin, normal, up)):
+                raise ValueError("arbitrary plane requires origin, normal, and up triples")
+            plane = SlicePlane.from_arbitrary(tuple(float(value) for value in origin),
+                                              tuple(float(value) for value in normal),
+                                              tuple(float(value) for value in up))
+        bounds = tuple(float(value) for value in configuration.get("bounds", current.bounds))
+        if len(bounds) != 4:
+            raise ValueError("bounds must contain four values")
+        frame_size(bounds, self.frame_box)
+        render_method = configuration.get("render_method", current.render_method)
+        if render_method not in {"grid", "ray"}:
+            raise ValueError("render_method must be 'grid' or 'ray'")
+        ray_validation = configuration.get("ray_validation", current.ray_validation)
+        if ray_validation not in {"none", "fast_bidirectional"}:
+            raise ValueError("unsupported ray_validation mode")
+        color_by = configuration.get("color_by", current.color_by)
+        line_by = configuration.get("line_by", current.line_by)
+        if color_by not in self.param.color_by.objects or line_by not in self.param.line_by.objects:
+            raise ValueError("unsupported color or line category")
+        filter_config = configuration.get("filter", {})
+        if not isinstance(filter_config, dict):
+            raise ValueError("filter must be an object")
+        category = filter_config.get("category", self.filter_mode)
+        action = filter_config.get("action", self.filter_action)
+        if category not in self.param.filter_mode.objects or action not in self.param.filter_action.objects:
+            raise ValueError("unsupported filter category or action")
+        snapshot = ViewSnapshot(
+            plane, bounds, color_by, line_by, int(configuration.get("universe_depth", current.universe_depth)),
+            render_method, max(1, int(configuration.get("ray_rows", current.ray_rows))),
+            max(0, int(configuration.get("ray_max_segments", current.ray_max_segments))),
+            configuration.get("label_by", current.label_by),
+            max(0, int(configuration.get("label_min_pixels", current.label_min_pixels))), ray_validation,
+            bool(configuration.get("show_surface_labels", current.show_surface_labels)),
+            max(1, int(configuration.get("label_font_size", current.label_font_size))))
+        if snapshot.label_by not in self.param.label_by.objects:
+            raise ValueError("unsupported label category")
+        return snapshot, {"category": category, "action": action,
+                          "ids": str(filter_config.get("ids", self.filter_ids))}
+
     def _apply_filter(self) -> None:
         """Mask a cached final grid for material/universe focus without sampling."""
         if self._raw_result is None:
             return
         try:
+            self.render_result = self._presentation_result(self._raw_result)
             allowed = _parse_ids(self.filter_ids)
-            if not allowed:
-                self.render_result = self._raw_result
-                return
-            key = {
-                "Cell": "cell_ids",
-                "Material": "material_ids",
-                "Universe": "universe_ids",
-            }[self.filter_mode]
-            grid = self.viewer.render_service.cache.get(self._raw_result.grid_ref)
-            identifiers = np.asarray(grid[key]).reshape(self._raw_result.image_rgba.shape[:2])
-            keep = np.isin(identifiers, allowed)
-            if self.filter_action == "Exclude":
-                keep = ~keep
-            image = self._raw_result.image_rgba.copy()
-            image[..., 3] = np.where(keep, image[..., 3], 0)
-            self.render_result = replace(self._raw_result, image_rgba=image)
-            self.status_text = "Focus filter: {} {} {}.".format(
-                self.filter_action.lower(), self.filter_mode.lower(),
-                ", ".join(str(value) for value in allowed))
+            if allowed:
+                self.status_text = "Focus filter: {} {} {}.".format(
+                    self.filter_action.lower(), self.filter_mode.lower(),
+                    ", ".join(str(value) for value in allowed))
         except (KeyError, TypeError, ValueError) as exc:
             self.status_text = "Filter failed: {}".format(exc)
+
+    def _presentation_result(self, result):
+        """Apply presentation-only filtering to a fresh or cached render."""
+        allowed = _parse_ids(self.filter_ids)
+        if not allowed:
+            return result
+        key = {
+            "Cell": "cell_ids",
+            "Material": "material_ids",
+            "Universe": "universe_ids",
+        }[self.filter_mode]
+        grid = self.viewer.render_service.cache.get(result.grid_ref)
+        identifiers = np.asarray(grid[key]).reshape(result.image_rgba.shape[:2])
+        keep = np.isin(identifiers, allowed)
+        if self.filter_action == "Exclude":
+            keep = ~keep
+        image = result.image_rgba.copy()
+        image[..., 3] = np.where(keep, image[..., 3], 0)
+        return replace(result, image_rgba=image)
 
     def _record_history(self) -> None:
         snapshot = self._snapshot()
@@ -432,8 +545,11 @@ class SliceViewModel(param.Parameterized):
             "render_method": self.viewer.state.render_method,
             "ray_rows": self.viewer.state.ray_rows,
             "ray_max_segments": self.viewer.state.ray_max_segments,
+            "ray_validation": self.viewer.state.ray_validation,
             "label_by": snapshot.label_by,
             "label_min_pixels": snapshot.label_min_pixels,
+            "show_surface_labels": snapshot.show_surface_labels,
+            "label_font_size": snapshot.label_font_size,
             "filter": {
                 "category": self.filter_mode, "action": self.filter_action, "ids": self.filter_ids,
             },
@@ -475,4 +591,25 @@ def _export_background(image, background):
     alpha = output[..., 3:4].astype(float) / 255.0
     output[..., :3] = (output[..., :3] * alpha + color * (1.0 - alpha)).round().astype("uint8")
     output[..., 3] = 255
+    return output
+
+
+def _validation_overlay_image(image, result):
+    """Composite the same red validation rectangles used by the Bokeh view."""
+    rectangles = result.validation_intervals or []
+    if not rectangles:
+        return image
+    output = image.copy()
+    height, width = output.shape[:2]
+    u_min, u_max, v_min, v_max = result.extent
+    du, dv = (u_max - u_min) / width, (v_max - v_min) / height
+    for left, right, bottom, top in rectangles:
+        x0 = max(0, int(np.floor((left - u_min) / du)))
+        x1 = min(width, int(np.ceil((right - u_min) / du)))
+        y0 = max(0, int(np.floor((bottom - v_min) / dv)))
+        y1 = min(height, int(np.ceil((top - v_min) / dv)))
+        if x1 <= x0 or y1 <= y0:
+            continue
+        region = output[y0:y1, x0:x1, :3].astype(float)
+        output[y0:y1, x0:x1, :3] = (region * 0.58 + np.array([255, 61, 61]) * 0.42).round().astype(np.uint8)
     return output

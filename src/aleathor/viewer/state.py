@@ -28,10 +28,13 @@ class ViewerState:
     render_method: str = "grid"
     ray_rows: int = 200
     ray_max_segments: int = 0
+    ray_validation: str = "none"
     error_mode: str = "none"
     show_contours: bool = True
     label_by: str = "none"
     label_min_pixels: int = 100
+    show_surface_labels: bool = False
+    label_font_size: int = 10
     selection: Optional[Dict[str, Any]] = None
     selected_cell_id: Optional[int] = None
     selected_point: Optional[Tuple[float, float, float]] = None

@@ -103,6 +103,39 @@ class RaySliceResult:
         return ~mask if action == "exclude" else mask
 
 
+@dataclass(frozen=True)
+class RaySliceValidationResult:
+    """Fast forward/reverse diagnostic intervals for one compact ray slice.
+
+    ``render`` is the forward trace produced by the same native call, so
+    enabling validation does not trace the normal viewer slice twice.
+    """
+
+    render: RaySliceResult
+    row_offsets: np.ndarray
+    u_enter: np.ndarray
+    u_exit: np.ndarray
+    flags: np.ndarray
+    fast_forward_cell_ids: np.ndarray
+    fast_reverse_cell_ids: np.ndarray
+    fast_forward_occurrence_keys: np.ndarray
+    fast_reverse_occurrence_keys: np.ndarray
+    validation_seconds: float
+
+    @property
+    def row_count(self) -> int:
+        return self.render.row_count
+
+    @property
+    def interval_count(self) -> int:
+        return int(self.u_enter.size)
+
+    def row_slice(self, row: int) -> slice:
+        if row < 0 or row >= self.row_count:
+            raise IndexError("ray-slice validation row index out of range")
+        return slice(int(self.row_offsets[row]), int(self.row_offsets[row + 1]))
+
+
 def _native_plane(plane: SlicePlane) -> Tuple[Tuple[float, float, float],
                                                Tuple[float, float, float],
                                                Tuple[float, float, float]]:
@@ -145,14 +178,68 @@ def trace_ray_slice(model, plane: SlicePlane, bounds: Bounds, *, n_rays: int = 2
         max_segments=int(max_segments), max_path_entries=int(max_path_entries),
         max_output_bytes=int(max_output_bytes),
     )
-    row_v_centers = np.linspace(v_min, v_max, int(n_rays), endpoint=False)
-    row_v_centers += (v_max - v_min) / (2 * int(n_rays))
+    return _ray_slice_result_from_raw(model, plane, (u_min, u_max, v_min, v_max), raw,
+                                      trace_seconds=perf_counter() - started)
+
+
+def validate_ray_slice(model, plane: SlicePlane, bounds: Bounds, *, n_rays: int = 200,
+                       universe_depth: int = -1, include_agreements: bool = False,
+                       max_trace_intervals: int = 0, max_path_entries: int = 0,
+                       max_output_intervals: int = 0,
+                       max_output_bytes: int = 0) -> RaySliceValidationResult:
+    """Run native fast bidirectional slice validation.
+
+    This currently exposes Phase 1 of the libalea API: forward/reverse
+    disagreements in the fast hierarchical tracer.  Global and oracle modes
+    will be added when libalea provides them.
+    """
+    if not isinstance(plane, SlicePlane):
+        raise TypeError("plane must be a SlicePlane")
+    if int(n_rays) < 1:
+        raise ValueError("n_rays must be positive")
+    u_min, u_max, v_min, v_max = (float(value) for value in bounds)
+    if not np.isfinite((u_min, u_max, v_min, v_max)).all() or u_max <= u_min or v_max <= v_min:
+        raise ValueError("ray-slice bounds must be finite and increasing")
+    limits = (max_trace_intervals, max_path_entries, max_output_intervals, max_output_bytes)
+    if any(int(limit) < 0 for limit in limits):
+        raise ValueError("ray-slice validation limits must be non-negative")
+    system = getattr(model, "_sys", None)
+    if system is None or not hasattr(system, "validate_ray_slice_compact"):
+        raise RuntimeError("the active AleaTHOR native extension lacks compact ray-slice validation support")
+    origin, normal, up = _native_plane(plane)
+    started = perf_counter()
+    raw = system.validate_ray_slice_compact(
+        origin, normal, up, u_min, u_max, v_min, v_max, int(n_rays),
+        projected_depth=int(universe_depth), include_agreements=bool(include_agreements),
+        max_trace_intervals=int(max_trace_intervals), max_path_entries=int(max_path_entries),
+        max_output_intervals=int(max_output_intervals), max_output_bytes=int(max_output_bytes),
+    )
+    elapsed = perf_counter() - started
+    render = _ray_slice_result_from_raw(model, plane, (u_min, u_max, v_min, v_max), raw["render"],
+                                        trace_seconds=elapsed)
+    return RaySliceValidationResult(
+        render=render, row_offsets=raw["row_offsets"], u_enter=raw["u_enter"],
+        u_exit=raw["u_exit"], flags=raw["flags"],
+        fast_forward_cell_ids=raw["fast_forward_cell_ids"],
+        fast_reverse_cell_ids=raw["fast_reverse_cell_ids"],
+        fast_forward_occurrence_keys=raw["fast_forward_occurrence_keys"],
+        fast_reverse_occurrence_keys=raw["fast_reverse_occurrence_keys"],
+        validation_seconds=elapsed,
+    )
+
+
+def _ray_slice_result_from_raw(model, plane: SlicePlane, bounds: Bounds, raw, *,
+                               trace_seconds: float) -> RaySliceResult:
+    u_min, u_max, v_min, v_max = bounds
+    row_count = int(raw["row_count"])
+    row_v_centers = np.linspace(v_min, v_max, row_count, endpoint=False)
+    row_v_centers += (v_max - v_min) / (2 * row_count)
     path_lattice_origins = raw.get("path_lattice_origins_xyz")
     if path_lattice_origins is not None:
         path_lattice_origins = path_lattice_origins.reshape((-1, 3))
     importances = _cell_importances(model, raw["projected_cell_ids"])
     return RaySliceResult(
-        plane=plane, bounds=(u_min, u_max, v_min, v_max), row_v_centers=row_v_centers,
+        plane=plane, bounds=bounds, row_v_centers=row_v_centers,
         row_offsets=raw["row_offsets"], u_enter=raw["u_enter"], u_exit=raw["u_exit"],
         cell_ids=raw["cell_ids"], material_ids=raw["material_ids"], densities=raw["densities"],
         enter_surface_ids=raw["enter_surface_ids"], exit_surface_ids=raw["exit_surface_ids"],
@@ -165,7 +252,7 @@ def trace_ray_slice(model, plane: SlicePlane, bounds: Bounds, *, n_rays: int = 2
         projected_is_lattice=raw["projected_is_lattice"],
         projected_occurrence_keys=raw["projected_occurrence_keys"],
         importances=importances,
-        trace_seconds=perf_counter() - started,
+        trace_seconds=trace_seconds,
         segment_path_offsets=raw.get("segment_path_offsets"),
         path_cell_ids=raw.get("path_cell_ids"), path_material_ids=raw.get("path_material_ids"),
         path_universe_ids=raw.get("path_universe_ids"),

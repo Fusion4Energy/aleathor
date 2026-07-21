@@ -87,6 +87,22 @@ def test_compact_ray_slice_filters_cached_intervals(simple_model):
     assert (include == ~exclude).all()
 
 
+def test_compact_ray_slice_fast_bidirectional_validation_returns_forward_render():
+    import aleathor as ath
+
+    model = ath.Model()
+    model.add_cell(ath.Sphere(0, 0, 0, radius=3).interior(), material=1, density=1.0)
+    result = ath.validate_ray_slice(
+        model, ath.SlicePlane.from_axis("z", 0.0),
+        (-5.0, 5.0, -2.0, 2.0), n_rays=3)
+
+    assert result.render.row_count == 3
+    assert result.render.segment_count > 0
+    assert result.row_offsets.shape == (4,)
+    assert result.row_offsets[-1] == result.interval_count
+    assert result.interval_count == 0
+
+
 def test_viewer_ray_method_reuses_shared_render_pipeline(simple_model):
     import aleathor as ath
 

@@ -62,17 +62,14 @@ class SelectionSet:
         return [point.cell_id for point in self._points]
 
     def to_records(self) -> List[Dict[str, Any]]:
-        """List of plain dicts: x, y, z, u, v, cell, material, density."""
+        """List of plain dicts: x, y, z, cell, material, density."""
         records = []
         for selected in self._points:
             x, y, z = selected.point
-            u, v = selected.uv
             records.append({
                 "x": x,
                 "y": y,
                 "z": z,
-                "u": u,
-                "v": v,
                 "cell": selected.cell_id,
                 "material": selected.material,
                 "density": selected.density,

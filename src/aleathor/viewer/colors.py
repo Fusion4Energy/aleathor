@@ -177,7 +177,11 @@ class ColorMapper:
             raise ValueError("grid field size does not match grid dimensions")
         data = values.reshape(shape)
         if color_by in _CONTINUOUS:
-            return self._continuous(data)
+            cell_ids = grid.get("cell_ids")
+            valid = None
+            if cell_ids is not None:
+                valid = np.asarray(cell_ids).reshape(shape) >= 0
+            return self._continuous(data, valid)
         return self._categorical(data, color_by)
 
     def _color_for(self, color_by: str, value: int) -> RGBA:
@@ -243,8 +247,12 @@ class ColorMapper:
         image = small[inv].reshape(data.shape[0], data.shape[1], 4)
         return image, _legend([int(v) for v in present], colors)
 
-    def _continuous(self, data: np.ndarray) -> Tuple[np.ndarray, List[LegendEntry]]:
+    def _continuous(
+        self, data: np.ndarray, valid: Optional[np.ndarray] = None
+    ) -> Tuple[np.ndarray, List[LegendEntry]]:
         finite = np.isfinite(data)
+        if valid is not None:
+            finite &= valid
         if not finite.any():
             image = np.zeros((data.shape[0], data.shape[1], 4), dtype=np.uint8)
             return image, []
@@ -272,9 +280,15 @@ class ColorMapper:
         image = np.zeros((data.shape[0], data.shape[1], 4), dtype=np.uint8)
         image[..., :3] = rgb.astype(np.uint8)
         image[..., 3] = 255
-        image[~finite] = (0, 0, 0, 0)
-        legend = [
-            LegendEntry(value=vmin, label=f"{vmin:g}", color=tuple(image[finite][0])),
-            LegendEntry(value=vmax, label=f"{vmax:g}", color=tuple(image[finite][-1])),
-        ]
+        image[~finite] = (0, 0, 0, 0)  # void and non-finite values
+        endpoint_colours = [tuple(stops[0].astype(np.uint8)) + (255,),
+                            tuple(stops[-1].astype(np.uint8)) + (255,)]
+        if vmax <= vmin:
+            colour = tuple(rgb[finite][0].astype(np.uint8)) + (255,)
+            legend = [LegendEntry(value=vmin, label=f"{vmin:g}", color=colour)]
+        else:
+            legend = [
+                LegendEntry(value=vmin, label=f"{vmin:g}", color=endpoint_colours[0]),
+                LegendEntry(value=vmax, label=f"{vmax:g}", color=endpoint_colours[1]),
+            ]
         return image, legend

@@ -238,6 +238,25 @@ def test_selection_set_add_save_and_clear():
     assert selections.points.shape == (0, 3)
     assert saved == selections.groups["chosen"]
     assert len(selections.groups["chosen"]) == 1
+    assert set(selections.to_records()[0]) == {"x", "y", "z", "cell", "material", "density"}
+
+
+def test_density_colors_are_continuous_and_exclude_void_pixels():
+    from aleathor.viewer.colors import ColorMapper
+
+    grid = {
+        "nu": 3, "nv": 1,
+        "cell_ids": np.array([-1, 1, 2], dtype=np.intc),
+        "densities": np.array([0.0, 1.0, 2.0]),
+        "universe_ids": np.array([-1, 0, 0], dtype=np.intc),
+        "fill_universe_ids": np.zeros(3, dtype=np.intc),
+        "importances": np.ones(3),
+    }
+    image, legend = ColorMapper().map_grid(None, grid, color_by="density")
+
+    assert tuple(image[0, 0]) == (0, 0, 0, 0)
+    assert not np.array_equal(image[0, 1], image[0, 2])
+    assert [entry.value for entry in legend] == [1.0, 2.0]
 
 
 def test_viewer_collect_mode_and_marker_clear(simple_model):

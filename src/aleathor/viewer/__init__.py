@@ -15,7 +15,7 @@ from .state import ViewerState
 from .plane import SlicePlane
 from .render import RenderRequest, RenderResult, SliceRenderService
 from .selection import SelectionSet, SelectedPoint
-from .ray_slice import RaySliceResult, trace_ray_slice
+from .ray_slice import RaySliceResult, RaySliceValidationResult, trace_ray_slice, validate_ray_slice
 from .viewer import SliceViewer, viewer
 
 __all__ = [
@@ -26,7 +26,9 @@ __all__ = [
     "SelectionSet",
     "SelectedPoint",
     "RaySliceResult",
+    "RaySliceValidationResult",
     "trace_ray_slice",
+    "validate_ray_slice",
     "SliceRenderService",
     "SliceViewer",
     "viewer",

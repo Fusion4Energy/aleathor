@@ -102,9 +102,11 @@ from .nucdata import (
 
 from .viewer import (
     RaySliceResult,
+    RaySliceValidationResult,
     SlicePlane,
     SliceViewer,
     trace_ray_slice,
+    validate_ray_slice,
     viewer,
 )
 
@@ -233,6 +235,7 @@ __all__ = [
     'Material',
     'Universe',
     'ValidationResult',
+    'RaySliceValidationResult',
     # I/O
     'load',
     'read_mcnp',
@@ -297,5 +300,6 @@ __all__ = [
     'SlicePlane',
     'SliceViewer',
     'trace_ray_slice',
+    'validate_ray_slice',
     'viewer',
 ]

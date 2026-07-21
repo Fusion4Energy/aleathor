@@ -20,7 +20,9 @@ class PanelBokehView:
         self.figure = None
         self.source = None
         self.contours = None
+        self.validation = None
         self.labels = None
+        self.surface_labels = None
         self.selection = None
         self.contour_renderer = None
         self.status = None
@@ -42,7 +44,9 @@ class PanelBokehView:
         result = self.vm.render_result
         self.source = ColumnDataSource(_image_data(result))
         self.contours = ColumnDataSource(_contour_data(result))
-        self.labels = ColumnDataSource(_label_data(result))
+        self.validation = ColumnDataSource(_validation_data(result))
+        self.labels = ColumnDataSource(_label_data(result, kind=None))
+        self.surface_labels = ColumnDataSource(_label_data(result, kind="surface"))
         self.selection = ColumnDataSource({"x": [], "y": []})
         width, height = frame_size(result.extent, self.vm.frame_box)
         self.figure = figure(
@@ -63,9 +67,17 @@ class PanelBokehView:
         image.level = "image"
         self.contour_renderer = self.figure.multi_line(xs="xs", ys="ys", source=self.contours,
                                                         line_color="black", line_width=1.25)
-        self.figure.text(x="x", y="y", text="text", source=self.labels, text_color="white",
-                         text_align="center", text_baseline="middle", background_fill_color="black",
-                         background_fill_alpha=0.45)
+        self.figure.quad(left="left", right="right", bottom="bottom", top="top", source=self.validation,
+                         fill_color="#ff3d3d", fill_alpha=0.42, line_color="#ff3d3d", line_alpha=0.9,
+                         line_width=1.0)
+        self.label_renderer = self.figure.text(x="x", y="y", text="text", source=self.labels, text_color="white",
+                                               text_align="center", text_baseline="middle", background_fill_color="black",
+                                               background_fill_alpha=0.45, text_font_size="{}pt".format(result.label_font_size))
+        self.surface_label_renderer = self.figure.text(
+            x="x", y="y", text="text", source=self.surface_labels, text_color="white",
+            text_align="center", text_baseline="middle", background_fill_color="#8b0000",
+            background_fill_alpha=0.7, text_font_style="bold",
+            text_font_size="{}pt".format(result.label_font_size))
         self.figure.scatter(x="x", y="y", source=self.selection, marker="cross", size=12,
                             line_color="white", line_width=2)
         self.figure.on_event(RangesUpdate, self._ranges_changed)
@@ -104,20 +116,18 @@ class PanelBokehView:
 
     def _topbar(self, toggle):
         pn = self.pn
-        previous = pn.widgets.Button(name="Slice −")
-        following = pn.widgets.Button(name="Slice +")
         back = pn.widgets.Button(name="Back")
         forward = pn.widgets.Button(name="Forward")
         back.disabled, forward.disabled = not self.vm.can_go_back, not self.vm.can_go_forward
         refresh = pn.widgets.Button(name="Refresh", button_type="primary")
         reset = pn.widgets.Button(name="Reset view")
         fullscreen = pn.widgets.Button(name="Fullscreen")
-        previous.on_click(lambda _event: self.vm.step_slice(-1.0))
-        following.on_click(lambda _event: self.vm.step_slice(1.0))
+        rendering = pn.indicators.LoadingSpinner(value=False, size=18, width=22, height=22)
         back.on_click(lambda _event: self.vm.go_history(-1))
         forward.on_click(lambda _event: self.vm.go_history(1))
         self.vm.param.watch(lambda event: setattr(back, "disabled", not event.new), "can_go_back")
         self.vm.param.watch(lambda event: setattr(forward, "disabled", not event.new), "can_go_forward")
+        self.vm.param.watch(lambda event: setattr(rendering, "value", event.new), "is_rendering")
         refresh.on_click(lambda _event: self.vm.refresh())
         reset.on_click(lambda _event: self.vm.reset())
         fullscreen.js_on_click(code="""
@@ -127,8 +137,7 @@ if (root && document.fullscreenEnabled !== false) {
   else root.requestFullscreen().catch(() => {})
 }
 """)
-        step = _number_widget(self.vm, "slice_step", "Slice step")
-        return pn.FlexBox(toggle, previous, following, step, back, forward, refresh, reset, fullscreen,
+        return pn.FlexBox(toggle, back, forward, refresh, reset, fullscreen, rendering,
                           flex_wrap="wrap", gap="6px", css_classes=["aleathor-panel-topbar"])
 
     def _controls(self):
@@ -184,15 +193,23 @@ if (root && document.fullscreenEnabled !== false) {
 
         def update_ray_options(_event=None):
             ray_options.objects = ([_number_widget(vm, "ray_rows", "Ray rows"),
-                                    _number_widget(vm, "ray_max_segments", "Max intervals (0 = no limit)")]
+                                    ]
                                    if vm.render_method == "Ray trace" else [])
 
         vm.param.watch(update_ray_options, "render_method")
         update_ray_options()
+        diagnostics = pn.Column(
+            pn.pane.Markdown("#### Errors & diagnostics"),
+            _select_widget(vm, "ray_validation", "Ray validation"),
+            pn.pane.Markdown(
+                "Fast bidirectional applies to Ray trace rendering and is experimental; "
+                "tangent contacts can produce false positives."),
+        )
         display = pn.Column(
             _select_widget(vm, "render_method", "Render method"), ray_options,
             _select_widget(vm, "color_by", "Color by"), _select_widget(vm, "line_by", "Line by"),
             _number_widget(vm, "universe_depth", "Universe depth"),
+            pn.pane.Markdown("`-1` = innermost resolved cell; `0` = root universe."),
             pn.pane.Markdown("#### Focus filter"),
             _select_widget(vm, "filter_mode", "Category"),
             _select_widget(vm, "filter_action", "Action"),
@@ -200,25 +217,9 @@ if (root && document.fullscreenEnabled !== false) {
         )
         export = pn.widgets.Button(name="Save high-quality PNG", button_type="primary")
         export.on_click(lambda _event: vm.export_png())
-        export_size_fields = pn.Column()
-
-        def update_export_size_fields(_event=None):
-            if vm.export_size_mode == "Exact size":
-                export_size_fields.objects = [
-                    _number_widget(vm, "export_width", "Export width"),
-                    _number_widget(vm, "export_height", "Export height"),
-                ]
-            else:
-                export_size_fields.objects = [
-                    _number_widget(vm, "export_max_dimension", "Export max px"),
-                ]
-
-        vm.param.watch(update_export_size_fields, "export_size_mode")
-        update_export_size_fields()
         export_section = pn.Column(
             pn.pane.Markdown("Apply changes before exporting a new draft view."),
             _string_widget(vm, "export_filename", "PNG file"),
-            _select_widget(vm, "export_size_mode", "Resolution policy"), export_size_fields,
             _select_widget(vm, "export_background", "Background"),
             _bool_widget(vm, "export_metadata", "Write JSON metadata"), export,
         )
@@ -228,15 +229,18 @@ if (root && document.fullscreenEnabled !== false) {
         restore_view = pn.widgets.Button(name="Restore view")
         delete_view = pn.widgets.Button(name="Delete view")
         save_config = pn.widgets.Button(name="Save JSON configuration")
+        load_config = pn.widgets.Button(name="Load JSON configuration")
         save_view.on_click(lambda _event: vm.save_named_view())
         restore_view.on_click(lambda _event: vm.restore_named_view())
         delete_view.on_click(lambda _event: vm.delete_named_view())
         save_config.on_click(lambda _event: vm.export_view_config())
+        load_config.on_click(lambda _event: vm.load_view_config())
         views = pn.Column(
             _string_widget(vm, "view_name", "View name"),
             pn.Row(save_view, restore_view), delete_view, saved_views,
             pn.pane.Markdown("#### Configuration"),
-            _string_widget(vm, "view_config_filename", "JSON file"), save_config,
+            _string_widget(vm, "view_config_filename", "JSON file"),
+            pn.Row(save_config, load_config),
         )
         viewport_fields = pn.Column()
 
@@ -260,15 +264,15 @@ if (root && document.fullscreenEnabled !== false) {
         zoom_out.on_click(lambda _event: vm.zoom(2.0))
         viewport.append(pn.Row(zoom_in, zoom_out))
         labels = pn.Column(_select_widget(vm, "label_by", "Labels"),
-                           _number_widget(vm, "label_min_pixels", "Label min px"))
+                           _number_widget(vm, "label_min_pixels", "Label min px"),
+                           _bool_widget(vm, "show_surface_labels", "Surface labels"),
+                           _number_widget(vm, "label_font_size", "Font size (pt)"))
         inspect = pn.Column(
-            pn.Row(_number_widget(vm, "inspect_u", "U", 105), _number_widget(vm, "inspect_v", "V", 105)),
+            pn.pane.Markdown("Click the slice to inspect a point."),
             _bool_widget(vm, "collect_points", "Collect points"),
             _string_widget(vm, "selection_group", "Selection group"),
             _string_widget(vm, "selection_export_filename", "CSV file"),
         )
-        inspect_button = pn.widgets.Button(name="Inspect")
-        inspect_button.on_click(lambda _event: self._inspect_from_controls())
         save_group = pn.widgets.Button(name="Save group")
         delete_group = pn.widgets.Button(name="Delete group")
         clear_selection = pn.widgets.Button(name="Clear")
@@ -277,19 +281,16 @@ if (root && document.fullscreenEnabled !== false) {
         clear_selection.on_click(lambda _event: self._clear_selection())
         export_csv = pn.widgets.Button(name="Export CSV")
         export_csv.on_click(lambda _event: vm.export_selection_csv())
-        inspect.extend([inspect_button, pn.Row(save_group, delete_group), pn.Row(clear_selection, export_csv)])
+        inspect.extend([pn.Row(save_group, delete_group), pn.Row(clear_selection, export_csv)])
         accordion = pn.Accordion(
             ("Plane", plane), ("Display", display), ("Viewport", viewport),
+            ("Errors & diagnostics", diagnostics),
             ("Labels", labels), ("Inspect & collect", inspect), ("Views", views),
             ("Export", export_section),
             active=[0], toggle=True, width=275, css_classes=["aleathor-panel-controls"])
         apply_changes = pn.widgets.Button(name="Apply changes", button_type="primary", width=230)
         apply_changes.on_click(lambda _event: vm.apply(plane=True))
         return pn.Column(accordion, apply_changes)
-
-    def _inspect_from_controls(self):
-        self.vm.inspect()
-        self._sync_selection_markers((self.vm.inspect_u, self.vm.inspect_v))
 
     def _tap(self, event):
         self.vm.inspect(event.x, event.y)
@@ -325,7 +326,11 @@ if (root && document.fullscreenEnabled !== false) {
         result = event.new
         if result is None or self.source is None:
             return
-        self.source.data, self.contours.data, self.labels.data = _image_data(result), _contour_data(result), _label_data(result)
+        self.source.data, self.contours.data, self.labels.data = _image_data(result), _contour_data(result), _label_data(result, kind=None)
+        self.surface_labels.data = _label_data(result, kind="surface")
+        self.validation.data = _validation_data(result)
+        self.label_renderer.glyph.text_font_size = "{}pt".format(result.label_font_size)
+        self.surface_label_renderer.glyph.text_font_size = "{}pt".format(result.label_font_size)
         self.contour_renderer.visible = result.contour_mode == "vector"
         width, height = frame_size(result.extent, self.vm.frame_box)
         self.figure.frame_width, self.figure.frame_height = width, height
@@ -412,8 +417,20 @@ def _contour_data(result):
     return {"xs": [[a[0], b[0]] for a, b in segments], "ys": [[a[1], b[1]] for a, b in segments]}
 
 
-def _label_data(result):
+def _validation_data(result):
+    rectangles = result.validation_intervals or []
+    return {
+        "left": [item[0] for item in rectangles], "right": [item[1] for item in rectangles],
+        "bottom": [item[2] for item in rectangles], "top": [item[3] for item in rectangles],
+    }
+
+
+def _label_data(result, kind=None):
     labels = result.labels or []
+    if kind is None:
+        labels = [item for item in labels if item.get("kind") != "surface"]
+    else:
+        labels = [item for item in labels if item.get("kind") == kind]
     return {"x": [item["x"] for item in labels], "y": [item["y"] for item in labels], "text": [item["text"] for item in labels]}
 
 
