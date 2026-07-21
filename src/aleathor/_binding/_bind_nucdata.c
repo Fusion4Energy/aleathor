@@ -223,6 +223,34 @@ static PyObject* AleaTHORNuclide_xs_heating(AleaTHORNuclideObject* self, PyObjec
     return PyFloat_FromDouble(alea_nuc_xs_heating(self->nuc, energy));
 }
 
+static PyObject* AleaTHORNuclide_xs_values(AleaTHORNuclideObject* self, PyObject* args) {
+    int kind, mt;
+    PyObject* energies_obj;
+    if (!PyArg_ParseTuple(args, "iiO", &kind, &mt, &energies_obj)) return NULL;
+    if (!self->nuc) { PyErr_SetString(PyExc_RuntimeError, "Nuclide not initialized"); return NULL; }
+    if (kind < 0 || kind > 4) { PyErr_SetString(PyExc_ValueError, "invalid cross-section kind"); return NULL; }
+    PyArrayObject* energies = (PyArrayObject*)PyArray_FROM_OTF(energies_obj, NPY_DOUBLE, NPY_ARRAY_CARRAY_RO);
+    if (!energies) return NULL;
+    npy_intp size = PyArray_SIZE(energies), dims[1] = {size};
+    PyArrayObject* values = (PyArrayObject*)PyArray_SimpleNew(1, dims, NPY_DOUBLE);
+    if (!values) { Py_DECREF(energies); return NULL; }
+    const double* input = PyArray_DATA(energies);
+    double* output = PyArray_DATA(values);
+    Py_BEGIN_ALLOW_THREADS
+    for (npy_intp i = 0; i < size; i++) {
+        switch (kind) {
+            case 0: output[i] = alea_nuc_xs_total(self->nuc, input[i]); break;
+            case 1: output[i] = alea_nuc_xs_absorption(self->nuc, input[i]); break;
+            case 2: output[i] = alea_nuc_xs_elastic(self->nuc, input[i]); break;
+            case 3: output[i] = alea_nuc_xs_reaction(self->nuc, mt, input[i]); break;
+            default: output[i] = alea_nuc_xs_heating(self->nuc, input[i]); break;
+        }
+    }
+    Py_END_ALLOW_THREADS
+    Py_DECREF(energies);
+    return (PyObject*)values;
+}
+
 static PyObject* AleaTHORNuclide_heating_per_collision(AleaTHORNuclideObject* self, PyObject* args) {
     double energy;
     if (!PyArg_ParseTuple(args, "d", &energy)) return NULL;
@@ -429,6 +457,8 @@ static PyMethodDef AleaTHORNuclide_methods[] = {
      "xs_reaction(mt, energy) -> float\n\nCross section for reaction MT at energy (MeV)."},
     {"xs_heating", (PyCFunction)AleaTHORNuclide_xs_heating, METH_VARARGS,
      "xs_heating(energy) -> float\n\nHeating number (MeV·barn) at energy."},
+    {"xs_values", (PyCFunction)AleaTHORNuclide_xs_values, METH_VARARGS,
+     "xs_values(kind, mt, energies) -> numpy.ndarray\n\nBulk cross-section evaluation."},
     {"heating_per_collision", (PyCFunction)AleaTHORNuclide_heating_per_collision, METH_VARARGS,
      "heating_per_collision(energy) -> float\n\nAverage energy deposited per collision (MeV)."},
     {"nu_bar", (PyCFunction)AleaTHORNuclide_nu_bar, METH_VARARGS,

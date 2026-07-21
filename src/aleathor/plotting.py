@@ -16,6 +16,7 @@ the Model class for convenience.
 """
 
 from __future__ import annotations
+from math import ceil
 from typing import Optional, Tuple, Dict, Any, Set, Union, TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -67,6 +68,30 @@ def _finish_own_figure(fig, own_fig: bool, save: Optional[str]) -> None:
             plt.show()
 
 
+def _save_slice_figure(fig, axes, save: str, resolution: Tuple[int, int]) -> None:
+    """Save a slice figure without downsampling its sampled grid.
+
+    Matplotlib rasterises ``imshow`` artists at the output DPI.  A fixed DPI
+    therefore silently reduced a high-resolution slice to the size of its
+    on-screen axes.  Choose an output DPI from the rendered axes dimensions so
+    that every supplied grid pixel has at least one output pixel.
+    """
+    n_horiz, n_vert = resolution
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    figure_dpi = fig.dpi
+    required_dpi = figure_dpi
+    for ax in axes:
+        bbox = ax.get_window_extent(renderer=renderer)
+        width_inches = bbox.width / figure_dpi
+        height_inches = bbox.height / figure_dpi
+        if width_inches > 0:
+            required_dpi = max(required_dpi, ceil(n_horiz / width_inches))
+        if height_inches > 0:
+            required_dpi = max(required_dpi, ceil(n_vert / height_inches))
+    fig.savefig(save, dpi=required_dpi, bbox_inches='tight')
+
+
 def _material_palette(n: int):
     """Return ``n`` distinct colors for material legends.
 
@@ -80,6 +105,50 @@ def _material_palette(n: int):
         return list(plt.cm.tab20.colors)
     cmap = plt.cm.gist_ncar
     return [cmap(i / max(n - 1, 1)) for i in range(n)]
+
+
+class _CategoricalColorRegistry:
+    """Keep categorical slice colors stable for one model.
+
+    Matplotlib colormaps normally assign colors from the set of IDs visible in
+    an individual grid.  That makes a material change color when another
+    material enters or leaves a later slice.  This registry instead assigns a
+    palette entry the first time an ID is plotted and retains that assignment.
+    """
+
+    def __init__(self) -> None:
+        self._colors: Dict[str, Dict[int, Any]] = {}
+        self._next_index: Dict[str, int] = {}
+
+    def colors_for(self, color_by: str, values) -> list:
+        colors = self._colors.setdefault(color_by, {})
+        next_index = self._next_index.get(color_by, 0)
+        assigned = []
+        base_palette = _material_palette(20)
+        for value in values:
+            value = int(value)
+            color = colors.get(value)
+            if color is None:
+                if next_index < len(base_palette):
+                    color = base_palette[next_index]
+                else:
+                    # A fixed irrational stride gives reproducible, well-spaced
+                    # colors without changing assignments already in use.
+                    color = plt.cm.gist_ncar((next_index * 0.61803398875) % 1.0)
+                colors[value] = color
+                next_index += 1
+            assigned.append(color)
+        self._next_index[color_by] = next_index
+        return assigned
+
+
+def _model_color_registry(model: 'Model') -> _CategoricalColorRegistry:
+    """Return the categorical color registry retained by ``model``."""
+    registry = getattr(model, '_plot_color_registry', None)
+    if registry is None:
+        registry = _CategoricalColorRegistry()
+        model._plot_color_registry = registry
+    return registry
 
 
 _COLOR_BY_ALIASES = {
@@ -145,62 +214,41 @@ def _color_grid_key(color_by: str) -> str:
 
 
 def _add_color_by_fields(model: 'Model', grid_result: Dict[str, Any]) -> None:
-    """Add derived per-pixel fields that are not returned by the C slice API."""
+    """Add derived fields by looking up each distinct cell only once."""
     cell_ids = grid_result.get('cell_ids')
     if cell_ids is None:
         return
+    ids = np.asarray(cell_ids)
+    unique, inverse = np.unique(ids, return_inverse=True)
+    densities = np.zeros(unique.size, dtype=float)
+    universe_ids = np.full(unique.size, -1, dtype=np.intc)
+    fill_universe_ids = np.zeros(unique.size, dtype=np.intc)
+    importances = np.zeros(unique.size, dtype=float)
 
-    cache: Dict[int, Tuple[float, int, int, float]] = {}
-
-    densities = []
-    universe_ids = []
-    fill_universe_ids = []
-    importances = []
-
-    for cell_id in cell_ids:
+    for index, cell_id in enumerate(unique):
         if cell_id < 0:
-            densities.append(0.0)
-            universe_ids.append(-1)
-            fill_universe_ids.append(0)
-            importances.append(0.0)
             continue
+        try:
+            cell = model.get_cell(int(cell_id))
+        except KeyError:
+            continue
+        densities[index] = getattr(cell, 'density', 0.0)
+        universe_ids[index] = getattr(cell, 'universe', -1)
+        fill_universe_ids[index] = getattr(cell, 'fill', 0) or 0
+        importances[index] = getattr(cell, 'importance', 1.0)
 
-        if cell_id not in cache:
-            try:
-                cell = model.get_cell(cell_id)
-                cache[cell_id] = (
-                    cell.density,
-                    cell.universe,
-                    cell.fill or 0,
-                    getattr(cell, 'importance', 1.0),
-                )
-            except KeyError:
-                cache[cell_id] = (0.0, -1, 0, 0.0)
-
-        density, universe_id, fill_universe_id, importance = cache[cell_id]
-        densities.append(density)
-        universe_ids.append(universe_id)
-        fill_universe_ids.append(fill_universe_id)
-        importances.append(importance)
-
-    grid_result.setdefault('densities', densities)
-    grid_result.setdefault('universe_ids', universe_ids)
-    grid_result.setdefault('fill_universe_ids', fill_universe_ids)
-    grid_result.setdefault('importances', importances)
+    grid_result.setdefault('densities', densities[inverse])
+    grid_result.setdefault('universe_ids', universe_ids[inverse])
+    grid_result.setdefault('fill_universe_ids', fill_universe_ids[inverse])
+    grid_result.setdefault('importances', importances[inverse])
 
 
 def _categorical_image_data(masked_data):
     """Map arbitrary category IDs to dense color indices for imshow."""
-    values = np.asarray(masked_data.compressed())
-    unique = sorted(set(values.tolist()))
-    index_for_value = {value: i for i, value in enumerate(unique)}
-
-    display_data = np.ma.masked_all(masked_data.shape, dtype=int)
     mask = np.ma.getmaskarray(masked_data)
     raw = np.asarray(masked_data.data)
-    for value, index in index_for_value.items():
-        display_data[(~mask) & (raw == value)] = index
-
+    unique = np.unique(masked_data.compressed())
+    display_data = np.ma.array(np.searchsorted(unique, raw), mask=mask)
     return display_data, unique
 
 
@@ -521,6 +569,299 @@ def plot_ray_path(trace,
     return ax
 
 
+def plot_ray_slice(model: 'Model', axis: str = 'z', value: float = 0,
+                   bounds=(-10, 10, -10, 10), resolution=(200, 200),
+                   color_by: str = 'cell', show_contours: bool = True,
+                   contour_color: str = 'black', contour_width: float = 0.5,
+                   show_undefined_fill: bool = False,
+                   undefined_fill_color: str = 'magenta',
+                   universe_depth: int = -1,
+                   plane: Optional['SlicePlane'] = None,
+                   ax=None) -> 'Axes':
+    """Plot a 2D slice reconstructed from native compact ray segments.
+
+    One U-directed ray is traced for every output row. Its cell/material
+    intervals are rasterized into that row without point-grid queries.
+
+    Args:
+        axis: Plane normal, one of ``'x'``, ``'y'``, or ``'z'``. Ignored
+            when ``plane`` is supplied.
+        value: Coordinate value of the axis-aligned slice plane.
+        bounds: Display bounds in the plane, ``(u_min, u_max, v_min, v_max)``.
+        resolution: Output raster resolution, ``(n_u, n_v)``.
+        color_by: ``'cell'`` or ``'material'``.
+        plane: Optional arbitrary :class:`SlicePlane`. Its coordinate labels
+            are ``U`` and ``V``.
+        show_undefined_fill: Outline undefined-fill regions (segments whose
+            cell is a fill/lattice container with no filling content there),
+            mirroring ``plot(..., show_undefined_fill=True)``. Default off.
+        undefined_fill_color: Color for undefined-fill boundary lines.
+        universe_depth: Hierarchy depth to display. ``-1`` selects the leaf;
+            ``0`` selects the root cell; positive values select that depth,
+            falling back to the deepest available path entry.
+    """
+    if not HAS_MATPLOTLIB or not HAS_NUMPY:
+        raise ImportError("matplotlib and numpy are required for plotting")
+    if color_by not in ('material', 'cell'):
+        raise ValueError("color_by must be 'material' or 'cell'")
+    if plane is None and axis not in ('x', 'y', 'z'):
+        raise ValueError("axis must be 'x', 'y', or 'z'")
+    nu, nv = (resolution, resolution) if isinstance(resolution, int) else resolution
+    u_min, u_max, v_min, v_max = bounds
+    if nu < 1 or nv < 1 or u_max <= u_min or v_max <= v_min:
+        raise ValueError("resolution must be positive and bounds must increase")
+    from .viewer.ray_slice import trace_ray_slice
+    from .viewer.plane import SlicePlane
+
+    slice_plane = plane or SlicePlane.from_axis(axis, value)
+    ray_slice = trace_ray_slice(
+        model, slice_plane, bounds, n_rays=nv,
+        universe_depth=universe_depth)
+    labels = _ray_slice_axis_labels(slice_plane)
+    values = np.zeros((nv, nu), dtype=int)
+    cell_values = np.full((nv, nu), -1, dtype=int)
+    errors = np.zeros((nv, nu), dtype=np.uint8) if show_undefined_fill else None
+    display_values = ray_slice.display_values(color_by)
+    du = (u_max - u_min) / nu
+    for row in range(ray_slice.row_count):
+        for index in range(*ray_slice.row_slice(row).indices(ray_slice.segment_count)):
+            if ray_slice.projected_cell_ids[index] < 0:
+                continue
+            left, right = ray_slice.u_enter[index], ray_slice.u_exit[index]
+            lo = max(0, int(np.ceil((left - u_min) / du - 0.5)))
+            hi = min(nu, int(np.ceil((right - u_min) / du - 0.5)))
+            if hi > lo:
+                cell_values[row, lo:hi] = ray_slice.projected_cell_ids[index]
+                if color_by != 'material' or ray_slice.projected_material_ids[index] != 0:
+                    values[row, lo:hi] = display_values[index]
+                if errors is not None and ray_slice.resolution_flags[index] & 0x1:
+                    errors[row, lo:hi] = GRID_ERROR_UNDEFINED_FILL
+    data = np.ma.masked_equal(values, 0)
+    image, categories = _categorical_image_data(data)
+    from matplotlib.colors import BoundaryNorm, ListedColormap
+    n = max(len(categories), 1)
+    category_colors = (_model_color_registry(model).colors_for(color_by, categories)
+                       if len(categories) else ['white'])
+    cmap = ListedColormap(category_colors)
+    cmap.set_bad('white')
+    if ax is None:
+        _, ax = plt.subplots()
+    ax.imshow(image, origin='lower', extent=bounds, aspect='equal', cmap=cmap,
+              norm=BoundaryNorm(np.arange(-0.5, n + 0.5), n), interpolation='nearest')
+    if show_contours:
+        _draw_grid_contours(
+            ax, cell_values, errors, nu, nv, u_min, u_max, v_min, v_max,
+            contour_color, contour_width, 'solid',
+            show_undefined_fill,
+            'red', 'orange', undefined_fill_color, 'dashed',
+        )
+    ax.set_xlabel(labels[0])
+    ax.set_ylabel(labels[1])
+    ax.set_title(_ray_slice_title('Experimental ray slice', slice_plane))
+    return ax
+
+
+def plot_ray_slice_segments(model: 'Model', axis: str = 'z', value: float = 0,
+                            bounds=(-10, 10, -10, 10), n_rays: int = 200,
+                            color_by: str = 'cell', show_contours: bool = True,
+                            contour_color: str = 'black',
+                            contour_width: float = 0.2,
+                            contour_by: Optional[str] = 'cell',
+                            universe_depth: int = -1,
+                            show_legend: bool = False,
+                            plane: Optional['SlicePlane'] = None,
+                            ax=None) -> 'Axes':
+    """Plot a 2D ray slice as traced segment rectangles.
+
+    Unlike :func:`plot_ray_slice`, this function does not allocate an
+    ``(n_rows, n_columns)`` image array.  It traces one ray per displayed row
+    and draws each finite, non-void interval as a Matplotlib rectangle.  The
+    number of samples is therefore controlled only by ``n_rays``; distances
+    along each ray remain continuous until Matplotlib rasterizes the figure.
+
+    Args:
+        axis: Plane normal, one of ``'x'``, ``'y'``, or ``'z'``.
+        value: Coordinate value of the slice plane.
+        bounds: Display bounds in the plane, ``(u_min, u_max, v_min, v_max)``.
+        n_rays: Number of in-plane rays, and therefore displayed rows.
+        color_by: ``'cell'`` or ``'material'``.
+        show_contours: Draw geometry contours from traced owner changes.
+        contour_color: Geometry contour color when ``show_contours`` is true.
+        contour_width: Geometry contour width when ``show_contours`` is true.
+        contour_by: Which owner to use for contour boundaries: ``'cell'`` or
+            ``'material'``. ``None`` preserves the default ``'cell'``.
+        universe_depth: Hierarchy depth to display. ``-1`` selects the leaf;
+            ``0`` selects the root cell; positive values select that depth,
+            falling back to the deepest available path entry.
+        show_legend: Show categorical cell/material legend.
+        plane: Optional arbitrary :class:`SlicePlane`. When provided, it
+            supersedes ``axis`` and ``value`` and uses ``U``/``V`` labels.
+        ax: Existing Matplotlib axes. Created when omitted.
+    """
+    if not HAS_MATPLOTLIB or not HAS_NUMPY:
+        raise ImportError("matplotlib and numpy are required for plotting")
+    if color_by not in ('material', 'cell'):
+        raise ValueError("color_by must be 'material' or 'cell'")
+    if contour_by is None:
+        contour_by = 'cell'
+    if contour_by not in ('material', 'cell'):
+        raise ValueError("contour_by must be 'material', 'cell', or None")
+    if plane is None and axis not in ('x', 'y', 'z'):
+        raise ValueError("axis must be 'x', 'y', or 'z'")
+    if n_rays < 1:
+        raise ValueError("n_rays must be positive")
+    u_min, u_max, v_min, v_max = bounds
+    if u_max <= u_min or v_max <= v_min:
+        raise ValueError("bounds must increase")
+
+    from .viewer.ray_slice import trace_ray_slice
+    from .viewer.plane import SlicePlane
+
+    slice_plane = plane or SlicePlane.from_axis(axis, value)
+    ray_slice = trace_ray_slice(
+        model, slice_plane, bounds, n_rays=n_rays,
+        universe_depth=universe_depth)
+    dv = ray_slice.row_height
+    labels = _ray_slice_axis_labels(slice_plane)
+
+    from matplotlib.collections import PolyCollection
+    from matplotlib.patches import Patch
+
+    segment_lefts = []
+    segment_rights = []
+    segment_bottoms = []
+    patch_values = []
+    patch_values_for = ray_slice.display_values(color_by)
+    contour_values = ray_slice.display_values(contour_by)
+    contour_rows = []
+    epsilon = max((u_max - u_min) * 1e-12, 1e-12)
+    for row in range(ray_slice.row_count):
+        bottom = v_min + row * dv
+        contour_intervals = []
+        for index in range(*ray_slice.row_slice(row).indices(ray_slice.segment_count)):
+            left, right = ray_slice.u_enter[index], ray_slice.u_exit[index]
+            if right - left <= epsilon:
+                continue
+            contour_intervals.append((left, right, int(contour_values[index])))
+            if ray_slice.projected_cell_ids[index] < 0:
+                continue
+            if color_by == 'material' and ray_slice.projected_material_ids[index] == 0:
+                continue
+            segment_lefts.append(left)
+            segment_rights.append(right)
+            segment_bottoms.append(bottom)
+            patch_values.append(int(patch_values_for[index]))
+        contour_rows.append(contour_intervals)
+
+    if ax is None:
+        _, ax = plt.subplots()
+
+    if patch_values:
+        categories = []
+        seen = set()
+        for category in patch_values:
+            if category not in seen:
+                seen.add(category)
+                categories.append(category)
+        color_map = dict(zip(
+            categories,
+            _model_color_registry(model).colors_for(color_by, categories)
+        ))
+        facecolors = [color_map[value] for value in patch_values]
+        lefts = np.asarray(segment_lefts, dtype=float)
+        rights = np.asarray(segment_rights, dtype=float)
+        bottoms = np.asarray(segment_bottoms, dtype=float)
+        vertices = np.empty((len(patch_values), 4, 2), dtype=float)
+        vertices[:, 0, 0] = lefts
+        vertices[:, 0, 1] = bottoms
+        vertices[:, 1, 0] = rights
+        vertices[:, 1, 1] = bottoms
+        vertices[:, 2, 0] = rights
+        vertices[:, 2, 1] = bottoms + dv
+        vertices[:, 3, 0] = lefts
+        vertices[:, 3, 1] = bottoms + dv
+        collection = PolyCollection(
+            vertices, facecolors=facecolors, edgecolors='none', linewidths=0)
+        ax.add_collection(collection)
+
+        if show_legend:
+            handles = [
+                Patch(facecolor=color_map[value], edgecolor='black',
+                      label=f"{_COLOR_BY_LABELS[color_by]} {value}")
+                for value in categories
+            ]
+            ax.legend(handles=handles, loc='upper center',
+                      bbox_to_anchor=(0.5, -0.12), ncol=min(4, len(handles)))
+
+    if show_contours:
+        _draw_ray_segment_contours(
+            ax, contour_rows, v_min, dv, contour_color, contour_width, epsilon)
+
+    ax.set_xlim(u_min, u_max)
+    ax.set_ylim(v_min, v_max)
+    ax.set_aspect('equal')
+    ax.set_xlabel(labels[0])
+    ax.set_ylabel(labels[1])
+    ax.set_title(_ray_slice_title('Ray segment slice', slice_plane))
+    return ax
+
+
+def _ray_slice_axis_labels(plane: 'SlicePlane') -> Tuple[str, str]:
+    return {'z': ('X', 'Y'), 'y': ('X', 'Z'), 'x': ('Y', 'Z')}.get(
+        plane.axis, ('U', 'V'))
+
+
+def _ray_slice_title(prefix: str, plane: 'SlicePlane') -> str:
+    if plane.axis is None:
+        return prefix + ': arbitrary plane'
+    return '{}: {} = {}'.format(prefix, plane.axis.upper(), plane.value)
+
+
+def _draw_ray_segment_contours(ax, contour_rows, v_min: float, dv: float,
+                               contour_color: str, contour_width: float,
+                               epsilon: float) -> None:
+    """Draw owner-change contours for segment-based ray slices.
+
+    ``contour_rows`` contains continuous intervals per traced ray:
+    ``[(left, right, owner_id), ...]``.  Contours are drawn only where the
+    selected owner changes, not around every traced segment rectangle.
+    """
+    lines = []
+
+    for row, intervals in enumerate(contour_rows):
+        bottom = v_min + row * dv
+        top = bottom + dv
+        for previous, current in zip(intervals, intervals[1:]):
+            if previous[2] == current[2]:
+                continue
+            x = current[0]
+            if previous[1] + epsilon < x:
+                continue
+            lines.append(((x, bottom), (x, top)))
+
+    for row, (lower, upper) in enumerate(zip(contour_rows, contour_rows[1:])):
+        y = v_min + (row + 1) * dv
+        i = j = 0
+        while i < len(lower) and j < len(upper):
+            lower_right = lower[i][1]
+            upper_right = upper[j][1]
+            left = max(lower[i][0], upper[j][0])
+            right = min(lower_right, upper_right)
+            if right - left > epsilon and lower[i][2] != upper[j][2]:
+                lines.append(((left, y), (right, y)))
+            if lower_right <= upper_right + epsilon:
+                i += 1
+            if upper_right <= lower_right + epsilon:
+                j += 1
+
+    if not lines:
+        return
+
+    from matplotlib.collections import LineCollection
+    ax.add_collection(LineCollection(
+        lines, colors=contour_color, linewidths=contour_width))
+
+
 def _collect_trace_surface_marker(markers: Dict[float, set], t: float,
                                   surface_id: Optional[int]) -> None:
     """Collect a visible boundary marker for a trace surface crossing."""
@@ -786,7 +1127,7 @@ def plot_slice_filled(grid_result: Dict[str, Any],
                       colorbar_orientation: str = 'horizontal',
                       show_legend: bool = False,
                       legend_ncol: Optional[int] = None,
-                      show_fill: bool = True,
+                      show_colors: bool = True,
                       show_contours: bool = True,
                       contour_color: str = 'black',
                       contour_width: float = 0.5,
@@ -796,6 +1137,8 @@ def plot_slice_filled(grid_result: Dict[str, Any],
                       show_error_lines: bool = True,
                       overlap_color: str = 'red',
                       undefined_color: str = 'orange',
+                      show_undefined_fill: bool = False,
+                      undefined_fill_color: str = 'magenta',
                       error_contour_style: str = 'dashed',
                       title: Optional[str] = None,
                       xlabel: Optional[str] = None,
@@ -808,7 +1151,8 @@ def plot_slice_filled(grid_result: Dict[str, Any],
                       overlay_vmin: Optional[float] = None,
                       overlay_vmax: Optional[float] = None,
                       overlay_label: Optional[str] = None,
-                      contour_by: Optional[str] = None) -> 'Axes':
+                      contour_by: Optional[str] = 'cell',
+                      _color_registry: Optional[_CategoricalColorRegistry] = None) -> 'Axes':
     """Plot slice with grid-based contours (recommended approach).
 
     Contours are detected by finding boundaries between adjacent pixels with
@@ -828,7 +1172,7 @@ def plot_slice_filled(grid_result: Dict[str, Any],
         show_legend: Show an outside legend for categorical fields.
         legend_ncol: Number of columns in the categorical legend. ``None``
             auto-selects based on entry count.
-        show_fill: If True, show filled regions; if False, show only contours
+        show_colors: If True, show colored regions; if False, show only contours
         show_contours: If True, draw boundary contours between cells
         contour_color: Color for normal contour lines
         contour_width: Width of contour lines
@@ -838,6 +1182,11 @@ def plot_slice_filled(grid_result: Dict[str, Any],
         show_errors: If True and grid_result has 'errors', highlight geometry errors
         overlap_color: Color for overlap boundary lines (error code 1)
         undefined_color: Color for undefined boundary lines (error code 2)
+        show_undefined_fill: If True, outline undefined-fill regions (error
+            code 3: a container whose filling universe has no content there).
+            Off by default — many models legitimately declare fills larger
+            than their windows.
+        undefined_fill_color: Color for undefined-fill boundary lines
         error_contour_style: Line style for error boundaries ('dashed' or 'solid')
         title, xlabel, ylabel: Labels
         overlay: 2D numpy array of scalar data to plot instead of geometry fill.
@@ -853,9 +1202,8 @@ def plot_slice_filled(grid_result: Dict[str, Any],
         overlay_vmax: Maximum value for overlay colormap scaling
         overlay_label: Colorbar label for overlay data
         contour_by: Which ID to use for contour boundary detection:
-            'cell' for cell boundaries, 'material' for material boundaries,
-            or None to auto-select ('material' when color_by='material' or
-            overlay is set, otherwise 'cell').
+            'cell' (the default) for cell boundaries or 'material' for
+            material boundaries. ``None`` also selects cell boundaries.
 
     Returns:
         Matplotlib Axes
@@ -918,12 +1266,12 @@ def plot_slice_filled(grid_result: Dict[str, Any],
         raise ValueError("Cannot determine grid dimensions from result")
 
     # Reshape ID arrays
-    cell_ids = np.array(grid_result['cell_ids']).reshape(n_vert, n_horiz)
-    material_ids = np.array(grid_result['material_ids']).reshape(n_vert, n_horiz)
+    cell_ids = np.asarray(grid_result['cell_ids']).reshape(n_vert, n_horiz)
+    material_ids = np.asarray(grid_result['material_ids']).reshape(n_vert, n_horiz)
 
-    # Resolve contour_by default
+    # Preserve ``None`` as a backward-compatible spelling of the default.
     if contour_by is None:
-        contour_by = 'material' if (color_by == 'material' or overlay is not None) else 'cell'
+        contour_by = 'cell'
     if contour_by not in ('cell', 'material'):
         raise ValueError(f"contour_by must be 'cell', 'material', or None, got {contour_by!r}")
     contour_ids = material_ids if contour_by == 'material' else cell_ids
@@ -935,7 +1283,7 @@ def plot_slice_filled(grid_result: Dict[str, Any],
             f"grid_result does not contain {color_key!r}; use model.plot(..., "
             f"color_by={color_by!r}) or add that field to the grid result"
         )
-    color_data = np.array(grid_result[color_key]).reshape(n_vert, n_horiz)
+    color_data = np.asarray(grid_result[color_key]).reshape(n_vert, n_horiz)
 
     extent = [h_min, h_max, v_min, v_max]
 
@@ -966,7 +1314,7 @@ def plot_slice_filled(grid_result: Dict[str, Any],
             plt.colorbar(im, ax=ax, label=overlay_label or '',
                          orientation=colorbar_orientation)
 
-    elif show_fill:
+    elif show_colors:
         # Normal geometry fill
         # Mask void regions: cell_id < 0 OR material-like value == 0.
         if color_by in ('material', 'fill'):
@@ -979,11 +1327,18 @@ def plot_slice_filled(grid_result: Dict[str, Any],
             from matplotlib.colors import BoundaryNorm, ListedColormap
 
             plot_data, category_values = _categorical_image_data(masked_data)
-            category_colors = _material_palette(len(category_values))[:len(category_values)]
-            cmap_obj = ListedColormap(category_colors)
+            if _color_registry is None:
+                category_colors = _material_palette(len(category_values))[:len(category_values)]
+            else:
+                category_colors = _color_registry.colors_for(color_by, category_values)
+            # An all-void slice has no unmasked categories.  Keep a single
+            # placeholder color and region so Matplotlib can render the
+            # entirely masked image (and therefore its white ``bad`` color).
+            n_categories = max(len(category_values), 1)
+            cmap_obj = ListedColormap(category_colors or ['white'])
             cmap_obj.set_bad(color='white')
-            norm = BoundaryNorm(np.arange(-0.5, len(category_values) + 0.5),
-                                max(len(category_values), 1))
+            norm = BoundaryNorm(np.arange(-0.5, n_categories + 0.5),
+                                n_categories)
             im = ax.imshow(plot_data, origin='lower', extent=extent,
                            aspect='equal', cmap=cmap_obj, norm=norm,
                            interpolation='nearest')
@@ -1009,7 +1364,12 @@ def plot_slice_filled(grid_result: Dict[str, Any],
     # Get errors if present
     errors = None
     if 'errors' in grid_result:
-        errors = np.array(grid_result['errors']).reshape(n_vert, n_horiz)
+        errors = np.asarray(grid_result['errors']).reshape(n_vert, n_horiz)
+        if not show_undefined_fill:
+            # Undefined-fill pixels keep their container color; without the
+            # overlay they are treated as ordinary resolved pixels.
+            errors = np.where(errors == GRID_ERROR_UNDEFINED_FILL,
+                              GRID_ERROR_OK, errors)
 
     # Draw contours by detecting boundaries between adjacent regions
     if show_contours:
@@ -1018,6 +1378,7 @@ def plot_slice_filled(grid_result: Dict[str, Any],
                            contour_color, contour_width, contour_style,
                            show_errors and show_error_pixels,
                            overlap_color, undefined_color,
+                           undefined_fill_color,
                            error_contour_style)
 
     if show_errors and show_error_lines and 'error_lines' in grid_result:
@@ -1045,6 +1406,7 @@ def _draw_grid_contours(ax, ids: np.ndarray, errors: Optional[np.ndarray],
                         contour_color: str, contour_width: float,
                         contour_style: str,
                         show_errors: bool, overlap_color: str, undefined_color: str,
+                        undefined_fill_color: str,
                         error_contour_style: str) -> None:
     """Draw contours by detecting boundaries in grid (like plotter.c draw_contours_ex).
 
@@ -1055,85 +1417,66 @@ def _draw_grid_contours(ax, ids: np.ndarray, errors: Optional[np.ndarray],
     dx = (h_max - h_min) / n_horiz
     dy = (v_max - v_min) / n_vert
 
-    # Collect boundary segments by type for efficient drawing
-    normal_h_segs = []  # Horizontal segments (between rows)
-    normal_v_segs = []  # Vertical segments (between columns)
-    overlap_h_segs = []
-    overlap_v_segs = []
-    undefined_h_segs = []
-    undefined_v_segs = []
+    def _boundary_types(id_first, id_second, error_first=None, error_second=None):
+        """Return a boundary mask and its normal/overlap/undefined type."""
+        id_diff = id_first != id_second
+        types = np.zeros(id_first.shape, dtype=np.uint8)
+        if error_first is not None:
+            overlap = ((error_first == GRID_ERROR_OVERLAP) |
+                       (error_second == GRID_ERROR_OVERLAP))
+            undefined = (~overlap &
+                         ((error_first == GRID_ERROR_UNDEFINED) |
+                          (error_second == GRID_ERROR_UNDEFINED)))
+            undefined_fill = (~overlap & ~undefined &
+                              ((error_first == GRID_ERROR_UNDEFINED_FILL) |
+                               (error_second == GRID_ERROR_UNDEFINED_FILL)))
+            types[overlap] = GRID_ERROR_OVERLAP
+            types[undefined] = GRID_ERROR_UNDEFINED
+            types[undefined_fill] = GRID_ERROR_UNDEFINED_FILL
+            # An error transition is a contour even when the IDs match.
+            return id_diff | ((types != GRID_ERROR_OK) & (error_first != error_second)), types
+        return id_diff, types
 
-    have_errors = show_errors and errors is not None
+    def _horizontal_segments(mask):
+        y, x = np.nonzero(mask)
+        segments = np.empty((len(x), 2, 2), dtype=float)
+        segments[:, 0, 0] = h_min + x * dx
+        segments[:, 1, 0] = h_min + (x + 1) * dx
+        segments[:, :, 1] = (v_min + (y + 1) * dy)[:, None]
+        return segments
 
-    # Detect horizontal boundaries (between row y and y+1)
-    for y in range(n_vert - 1):
-        for x in range(n_horiz):
-            id_diff = ids[y, x] != ids[y + 1, x]
+    def _vertical_segments(mask):
+        y, x = np.nonzero(mask)
+        segments = np.empty((len(x), 2, 2), dtype=float)
+        segments[:, :, 0] = (h_min + (x + 1) * dx)[:, None]
+        segments[:, 0, 1] = v_min + y * dy
+        segments[:, 1, 1] = v_min + (y + 1) * dy
+        return segments
 
-            # Determine error type from neighbor pair
-            error_type = 0
-            err_transition = False
-            if have_errors:
-                e1, e2 = errors[y, x], errors[y + 1, x]
-                if e1 == GRID_ERROR_OVERLAP or e2 == GRID_ERROR_OVERLAP:
-                    error_type = GRID_ERROR_OVERLAP
-                elif e1 == GRID_ERROR_UNDEFINED or e2 == GRID_ERROR_UNDEFINED:
-                    error_type = GRID_ERROR_UNDEFINED
-                # An error transition (OK<->error or error1<->error2) is itself
-                # a boundary: it must be drawn even when contour_by IDs match,
-                # otherwise an error region that shares an ID with its neighbour
-                # (e.g. undefined mat=0 next to void mat=0) is silently hidden.
-                err_transition = error_type != 0 and e1 != e2
+    horizontal_mask, horizontal_types = _boundary_types(
+        ids[:-1, :], ids[1:, :],
+        errors[:-1, :] if show_errors and errors is not None else None,
+        errors[1:, :] if show_errors and errors is not None else None,
+    )
+    vertical_mask, vertical_types = _boundary_types(
+        ids[:, :-1], ids[:, 1:],
+        errors[:, :-1] if show_errors and errors is not None else None,
+        errors[:, 1:] if show_errors and errors is not None else None,
+    )
 
-            if not id_diff and not err_transition:
-                continue
-
-            x0 = h_min + x * dx
-            x1 = h_min + (x + 1) * dx
-            y_pos = v_min + (y + 1) * dy
-
-            if error_type == GRID_ERROR_OVERLAP:
-                overlap_h_segs.append(((x0, y_pos), (x1, y_pos)))
-            elif error_type == GRID_ERROR_UNDEFINED:
-                undefined_h_segs.append(((x0, y_pos), (x1, y_pos)))
-            else:
-                normal_h_segs.append(((x0, y_pos), (x1, y_pos)))
-
-    # Detect vertical boundaries (between column x and x+1)
-    for y in range(n_vert):
-        for x in range(n_horiz - 1):
-            id_diff = ids[y, x] != ids[y, x + 1]
-
-            error_type = 0
-            err_transition = False
-            if have_errors:
-                e1, e2 = errors[y, x], errors[y, x + 1]
-                if e1 == GRID_ERROR_OVERLAP or e2 == GRID_ERROR_OVERLAP:
-                    error_type = GRID_ERROR_OVERLAP
-                elif e1 == GRID_ERROR_UNDEFINED or e2 == GRID_ERROR_UNDEFINED:
-                    error_type = GRID_ERROR_UNDEFINED
-                err_transition = error_type != 0 and e1 != e2
-
-            if not id_diff and not err_transition:
-                continue
-
-            x_pos = h_min + (x + 1) * dx
-            y0 = v_min + y * dy
-            y1 = v_min + (y + 1) * dy
-
-            if error_type == GRID_ERROR_OVERLAP:
-                overlap_v_segs.append(((x_pos, y0), (x_pos, y1)))
-            elif error_type == GRID_ERROR_UNDEFINED:
-                undefined_v_segs.append(((x_pos, y0), (x_pos, y1)))
-            else:
-                normal_v_segs.append(((x_pos, y0), (x_pos, y1)))
+    def _segments_for(error_type):
+        horizontal = _horizontal_segments(
+            horizontal_mask & (horizontal_types == error_type))
+        vertical = _vertical_segments(
+            vertical_mask & (vertical_types == error_type))
+        return np.concatenate((horizontal, vertical))
 
     # Draw segments using LineCollection for efficiency
     from matplotlib.collections import LineCollection
 
     # Normal boundaries
-    all_normal = normal_h_segs + normal_v_segs
-    if all_normal:
+    all_normal = _segments_for(GRID_ERROR_OK)
+    if len(all_normal):
         lc = LineCollection(all_normal, colors=contour_color, linewidths=contour_width,
                            linestyles=contour_style)
         ax.add_collection(lc)
@@ -1141,16 +1484,22 @@ def _draw_grid_contours(ax, ids: np.ndarray, errors: Optional[np.ndarray],
     # Error boundaries
     linestyle = '--' if error_contour_style == 'dashed' else '-'
 
-    all_overlap = overlap_h_segs + overlap_v_segs
-    if all_overlap:
+    all_overlap = _segments_for(GRID_ERROR_OVERLAP)
+    if len(all_overlap):
         lc = LineCollection(all_overlap, colors=overlap_color, linewidths=contour_width,
                            linestyles=linestyle)
         ax.add_collection(lc)
 
-    all_undefined = undefined_h_segs + undefined_v_segs
-    if all_undefined:
+    all_undefined = _segments_for(GRID_ERROR_UNDEFINED)
+    if len(all_undefined):
         lc = LineCollection(all_undefined, colors=undefined_color, linewidths=contour_width,
                            linestyles=linestyle)
+        ax.add_collection(lc)
+
+    all_undefined_fill = _segments_for(GRID_ERROR_UNDEFINED_FILL)
+    if len(all_undefined_fill):
+        lc = LineCollection(all_undefined_fill, colors=undefined_fill_color,
+                            linewidths=contour_width, linestyles=linestyle)
         ax.add_collection(lc)
 
 
@@ -1599,9 +1948,12 @@ CELL_UNDEFINED = -2
 CELL_OVERLAP = -3
 
 # Grid error codes (from find_cells_grid with error_mode != "none")
-GRID_ERROR_OK = 0          # No error - valid cell
-GRID_ERROR_OVERLAP = 1     # Multiple cells claim this point
-GRID_ERROR_UNDEFINED = 2   # No cell claims this point
+GRID_ERROR_OK = 0              # No error - valid cell
+GRID_ERROR_OVERLAP = 1         # Multiple cells claim this point
+GRID_ERROR_UNDEFINED = 2       # No cell claims this point
+GRID_ERROR_UNDEFINED_FILL = 3  # Deepest cell is a container with no fill
+                               # content here (MCNP undefined region); the
+                               # pixel shows the container cell
 
 # =============================================================================
 # Curve filtering - only show true cell boundaries
@@ -1933,7 +2285,7 @@ def plot(model: 'Model',
          normal: Optional[Tuple[float, float, float]] = None,
          up: Optional[Tuple[float, float, float]] = None,
          bounds: Optional[Tuple[float, float, float, float]] = None,
-         show_fill: bool = True,
+         show_colors: bool = True,
          color_by: Optional[str] = None,
          show_colorbar: bool = False,
          colorbar_orientation: str = 'horizontal',
@@ -1946,6 +2298,8 @@ def plot(model: 'Model',
          contour_style: str = 'solid',
          overlap_color: str = 'red',
          undefined_color: str = 'orange',
+         show_undefined_fill: bool = False,
+         undefined_fill_color: str = 'magenta',
          error_contour_style: str = 'dashed',
          error_mode: str = "none",
          error_layers: str = "auto",
@@ -1962,7 +2316,7 @@ def plot(model: 'Model',
          overlay_vmin: Optional[float] = None,
          overlay_vmax: Optional[float] = None,
          overlay_label: Optional[str] = None,
-         contour_by: Optional[str] = None,
+         contour_by: Optional[str] = 'cell',
          show_cell_labels: bool = False,
          show_material_labels: bool = False,
          show_surface_labels: bool = False,
@@ -1986,7 +2340,7 @@ def plot(model: 'Model',
         normal: Normal vector for arbitrary plane
         up: Up vector for arbitrary plane orientation
         bounds: (min1, max1, min2, max2) slice bounds. Auto-detected if None.
-        show_fill: If True, draw filled regions. If False, draw contours only.
+        show_colors: If True, draw colored regions. If False, draw contours only.
         color_by: Field used for geometry coloring. Supported values are
             ``'cell'``, ``'material'``, ``'density'``, ``'universe'``,
             ``'fill'``, and ``'importance'``. Defaults to ``'cell'``. Cell,
@@ -2010,6 +2364,13 @@ def plot(model: 'Model',
         overlap_color: Color for overlap-error contours (default ``'red'``).
         undefined_color: Color for undefined-region contours (default
             ``'orange'``).
+        show_undefined_fill: Outline undefined-fill regions (error code 3: a
+            fill/lattice container whose filling universe has no content
+            there; the pixel shows the container cell). Requires an
+            ``error_mode`` other than ``"none"``. Default off — models often
+            legitimately declare fills larger than their windows.
+        undefined_fill_color: Color for undefined-fill contours (default
+            ``'magenta'``).
         error_contour_style: Line style for error contours: ``'dashed'`` or
             ``'solid'``.
         error_mode: Geometry diagnostic mode: ``"none"`` disables diagnostics,
@@ -2047,8 +2408,8 @@ def plot(model: 'Model',
         overlay_vmin: Min value for overlay color scaling
         overlay_vmax: Max value for overlay color scaling
         overlay_label: Colorbar label for overlay
-        contour_by: Which ID to use for contour boundaries: 'cell',
-            'material', or None (auto)
+        contour_by: Which ID to use for contour boundaries: 'cell' (the
+            default) or 'material'.
         **kwargs: Additional low-level plotting options (e.g. cmap).
 
     Returns:
@@ -2175,13 +2536,15 @@ def plot(model: 'Model',
         colorbar_orientation=colorbar_orientation,
         show_legend=show_legend,
         legend_ncol=legend_ncol,
-        show_fill=show_fill,
+        show_colors=show_colors,
         show_contours=show_contours,
         contour_color=contour_color,
         contour_width=contour_width,
         contour_style=contour_style,
         overlap_color=overlap_color,
         undefined_color=undefined_color,
+        show_undefined_fill=show_undefined_fill,
+        undefined_fill_color=undefined_fill_color,
         error_contour_style=error_contour_style,
         show_errors=error_mode != "none",
         show_error_pixels=show_error_pixels,
@@ -2198,6 +2561,7 @@ def plot(model: 'Model',
         overlay_vmax=overlay_vmax,
         overlay_label=overlay_label,
         contour_by=contour_by,
+        _color_registry=_model_color_registry(model),
         **kwargs
     )
 
@@ -2256,11 +2620,13 @@ def plot(model: 'Model',
             _draw(model.slice.labels(grid, min_pixels=label_min_pixels,
                                      label_by='material'), 'M', 'black')
         if show_surface_labels:
-            _draw(model.slice.surface_labels(grid, margin=label_margin),
+            _draw(model.slice.surface_labels(
+                      grid, margin=label_margin,
+                      boundary_by='cell' if contour_by is None else contour_by),
                   'S', 'darkred')
 
     if save:
-        fig.savefig(save, dpi=150, bbox_inches='tight')
+        _save_slice_figure(fig, (ax,), save, resolution)
     elif own_fig and not _is_inline_backend():
         plt.show()
 
@@ -2309,7 +2675,16 @@ def plot_views(model: 'Model',
     plt.tight_layout()
 
     if save:
-        fig.savefig(save, dpi=150, bbox_inches='tight')
+        resolution = kwargs.get('resolution', 1000)
+        if isinstance(resolution, int):
+            resolution = (resolution, resolution)
+        else:
+            resolution = tuple(resolution)
+        if len(resolution) != 2:
+            raise ValueError(
+                f"resolution must be an int or (h, v) tuple, got {resolution!r}"
+            )
+        _save_slice_figure(fig, axes, save, resolution)
     elif not _is_inline_backend():
         plt.show()
 
@@ -2348,6 +2723,8 @@ def _eval_nuclide_reaction(nuclide, reaction, grid):
         raise TypeError("reaction must be a name or MT integer, not bool")
     if isinstance(reaction, int):
         label = _MT_LABELS.get(reaction, f"MT={reaction}")
+        if hasattr(nuclide, "xs_values"):
+            return label, nuclide.xs_values(reaction, grid)
         return label, [nuclide.xs_reaction(reaction, e) for e in grid]
 
     key = str(reaction).lower()
@@ -2358,7 +2735,11 @@ def _eval_nuclide_reaction(nuclide, reaction, grid):
         )
     method_name, mt = _NAMED_REACTIONS[key]
     if mt is not None:
+        if hasattr(nuclide, "xs_values"):
+            return key, nuclide.xs_values(mt, grid)
         return key, [nuclide.xs_reaction(mt, e) for e in grid]
+    if hasattr(nuclide, "xs_values"):
+        return key, nuclide.xs_values(key, grid)
     method = getattr(nuclide, method_name)
     return key, [method(e) for e in grid]
 

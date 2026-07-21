@@ -446,11 +446,11 @@ Sample cell/material IDs on a 2D pixel grid. Returns a dict with:
 
 | Key | Type | Description |
 |-----|------|-------------|
-| `cell_ids` | `list[int]` | Cell ID at each pixel (-1 = void) |
-| `material_ids` | `list[int]` | Material ID at each pixel (0 = void) |
-| `errors` | `list[int]` | Error flags (only if `error_mode != "none"`) |
-| `coverage` | `list[int]` | Coverage classes (0=none, 1=one, 2=multi; only if `error_mode != "none"`) |
-| `secondary_cell_ids` | `list[int]` | Secondary cell IDs for multi-coverage pixels |
+| `cell_ids` | `numpy.ndarray` (`intc`) | Cell ID at each pixel (-1 = void) |
+| `material_ids` | `numpy.ndarray` (`intc`) | Material ID at each pixel (0 = void) |
+| `errors` | `numpy.ndarray` (`uint8`) | Error flags (only if `error_mode != "none"`) |
+| `coverage` | `numpy.ndarray` (`uint8`) | Coverage classes (0=none, 1=one, 2=multi; only if `error_mode != "none"`) |
+| `secondary_cell_ids` | `numpy.ndarray` (`intc`) | Secondary cell IDs for multi-coverage pixels |
 | `error_components` | `list[dict]` | Connected error components |
 | `error_lines` | `list[dict]` | Analytical error segments (only if `error_mode="full"`) |
 | `nx`, `ny` (or `nu`, `nv`) | `int` | Grid dimensions |
@@ -459,6 +459,8 @@ Sample cell/material IDs on a 2D pixel grid. Returns a dict with:
 **`universe_depth`**: `-1` = innermost cell, `0` = root only, `N` = cells at depth N.
 
 **`error_mode`**: `"none"` disables diagnostics, `"fast"` adds fast coverage/error arrays, and `"full"` uses exact coverage, boundary ambiguity filtering, component classification, and analytical error lines. Error values: 0=ok, 1=overlap, 2=undefined.
+
+The arrays are flat, row-major buffers of length `nx * ny` (or `nu * nv`).
 
 ### Label Positioning
 
@@ -476,10 +478,14 @@ Find optimal label positions for regions in a grid. Use `label_by="cell"` or `la
 model.slice.surface_labels(
     grid_result: dict,
     margin: int = 20,
+    boundary_by: str | None = "cell",
 ) -> List[dict]
 ```
 
-Find label positions for surfaces on a slice plane. Returns list of `{'id', 'px', 'py'}`.
+Find label positions for surfaces on a slice plane. By default, candidates are
+filtered against visible cell boundaries, suppressing CSG-hidden surfaces. Use
+`boundary_by="material"` to match material contours or `None` for unfiltered
+analytical curves. Returns a list of `{'id', 'px', 'py'}`.
 
 ### Overlap Checking
 
@@ -505,7 +511,7 @@ model.plot(
     axis: str = None, value: float = None, # Axis-aligned slice
     origin=None, normal=None, up=None, # Arbitrary plane
     bounds=None,                       # (min1, max1, min2, max2)
-    show_fill: bool = True,
+    show_colors: bool = True,
     color_by: str = "cell",           # cell, material, density, universe, fill, importance
     show_colorbar: bool = False,
     colorbar_orientation: str = "horizontal",
@@ -520,7 +526,7 @@ model.plot(
     error_mode: str = "none",
     universe_depth: int = -1,
     title: str = None,                 # None uses automatic slice title
-    save: str = None,                  # Save to file
+    save: str = None,                  # Save to file at the grid resolution
     ax=None,                           # Existing matplotlib Axes
     overlay=None,                      # 2D array for tally overlay
     overlay_extent=None,
@@ -529,18 +535,21 @@ model.plot(
     overlay_alpha: float = 1.0,
     overlay_vmin=None, overlay_vmax=None,
     overlay_label: str = None,
-    contour_by: str = None,            # 'cell', 'material', or None (auto)
+    contour_by: str = 'cell',          # 'cell' (default) or 'material'
 ) -> Axes
 ```
 
 Plot geometry slice. If no plane is specified, defaults to `axis="z", value=0`. Returns the matplotlib `Axes`.
 Use `title="..."` to override the automatic slice title, or `title=""` to suppress it.
+For raster exports, `save` preserves the requested `resolution` in the plotted
+slice rather than limiting it to the on-screen Matplotlib DPI.
 
 Use `color_by` to choose the filled-region values: `"cell"` (default), `"material"`, `"density"`, `"universe"`, `"fill"`, or `"importance"`. Categorical fields (`"cell"`, `"material"`, `"universe"`, `"fill"`) are remapped to dense palette indices so sparse IDs do not collapse onto the same matplotlib color. Use `show_legend=True` for categorical fields. Use `show_colorbar=True` for continuous fields (`"density"`, `"importance"`) and overlays; colorbars are horizontal by default.
 
 These values come from the sampled cell selected by `universe_depth`: `-1` means the innermost/deepest cell, `0` means the root cell, and positive depths select that hierarchy level.
 
-When `color_by="material"` or `overlay` is set, contours automatically follow material boundaries. Override with `contour_by='cell'`.
+Contours follow cell boundaries by default. Use `contour_by='material'` to
+draw only material boundaries.
 
 Also available as a module-level function:
 
@@ -569,6 +578,7 @@ from aleathor.plotting import (
     plot_slice_filled,     # Grid-based filled plot with contours
     plot_curve,            # Plot a single curve
     plot_ray_path,         # 1D bar chart of ray trace segments
+    plot_ray_slice_segments, # 2D ray slice drawn as segment rectangles
     filter_boundary_curves,            # Filter to true cell boundaries
     filter_boundary_curves_arbitrary,  # Same for arbitrary planes
     count_surfaces,        # Count unique surfaces in curves result
@@ -605,7 +615,7 @@ plot_slice_filled(
     show_colorbar: bool = False,
     colorbar_orientation: str = "horizontal",
     show_legend: bool = False,
-    show_fill: bool = True,
+    show_colors: bool = True,
     show_contours: bool = True,
     contour_color: str = 'black',
     contour_width: float = 0.5,
@@ -621,11 +631,11 @@ plot_slice_filled(
     overlay_alpha: float = 1.0,
     overlay_vmin=None, overlay_vmax=None,
     overlay_label: str = None,
-    contour_by: str = None,
+    contour_by: str = 'cell',
 ) -> Axes
 ```
 
-Grid-based filled plot with contour lines. The recommended way to visualize geometry slices. Low-level grids natively support `color_by="cell"` and `color_by="material"`; derived fields such as density and universe are added automatically by `model.plot()`. Use `show_legend=True` for categorical colors and `show_colorbar=True` for continuous colors.
+Grid-based filled plot with contour lines. The recommended way to visualize geometry slices. Low-level grids natively support `color_by="cell"` and `color_by="material"`; derived fields such as density and universe are added automatically by `model.plot()`. `model.plot()` retains categorical cell/material/universe/fill colors for the lifetime of a model, including across slice positions and `plot_views()` calls. Use `show_legend=True` for categorical colors and `show_colorbar=True` for continuous colors.
 
 ### plot_ray_path
 
@@ -657,6 +667,39 @@ lattice boundaries are labeled as `synthetic`.
 Use `title=None` to suppress the title.
 
 Also available as `trace.plot()`.
+
+### plot_ray_slice_segments
+
+```python
+plot_ray_slice_segments(
+    model,
+    axis: str = "z",
+    value: float = 0,
+    bounds=(-10, 10, -10, 10),
+    n_rays: int = 200,
+    color_by: str = "cell",
+    show_contours: bool = True,
+    contour_color: str = "black",
+    contour_width: float = 0.2,
+    contour_by: str = "cell",
+    universe_depth: int = -1,
+    show_legend: bool = False,
+    ax=None,
+) -> Axes
+```
+
+Plot a ray-traced 2D slice without allocating a dense image grid. One ray is
+traced per displayed row, and each finite non-void ray interval is drawn as a
+Matplotlib rectangle. This keeps the ray direction continuous until rendering
+and only requires choosing `n_rays`, instead of `(pixels_along_ray, n_rays)`.
+Contours are drawn as owner-change lines derived from the traced intervals;
+they are not the edges of every rendered segment rectangle. Use
+`contour_by="cell"` for cell boundaries or `contour_by="material"` for
+material boundaries.
+
+Use `plot_ray_slice()` when you explicitly want an image-like raster array.
+Use `plot_ray_slice_segments()` when memory use matters or when the traced
+intervals are the natural object to inspect.
 
 ---
 
@@ -742,8 +785,8 @@ Sample the geometry on a structured mesh without writing to file. Returns a dict
 
 | Key | Type | Description |
 |-----|------|-------------|
-| `material_ids` | `list[int]` | Material at each element (nx*ny*nz, Z-major order) |
-| `cell_ids` | `list[int]` | Cell ID at each element |
+| `material_ids` | `numpy.ndarray` (`intc`) | Material at each element (nx*ny*nz, Z-major order) |
+| `cell_ids` | `numpy.ndarray` (`intc`) | Cell ID at each element |
 | `x_nodes` | `list[float]` | X node positions (nx+1 values) |
 | `y_nodes` | `list[float]` | Y node positions (ny+1 values) |
 | `z_nodes` | `list[float]` | Z node positions (nz+1 values) |

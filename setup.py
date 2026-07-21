@@ -9,6 +9,7 @@ import subprocess
 import os
 import shutil
 import sys
+import numpy
 
 
 IS_WINDOWS = sys.platform == "win32"
@@ -165,7 +166,10 @@ def get_extension():
     """Create extension with paths resolved at setup time."""
     root = Path(__file__).parent.resolve()
     lib_path = str(root / "csrc" / "libalea" / "bin" / LIB_NAME)
-    include_dirs = ["csrc/libalea/include", "csrc/libalea/src", "csrc/libalea/src/core"]
+    include_dirs = [
+        "csrc/libalea/include", "csrc/libalea/src", "csrc/libalea/src/core",
+        numpy.get_include(),
+    ]
     library_dirs = ["csrc/libalea/bin"]
 
     # The full archive must be pulled in WHOLE so the linker overrides weak

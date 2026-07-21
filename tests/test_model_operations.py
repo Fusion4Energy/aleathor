@@ -5,6 +5,7 @@
 """Tests for Model operations (filtering, extraction, spatial indexing)."""
 
 import pytest
+import numpy as np
 
 
 class TestCellFiltering:
@@ -72,6 +73,21 @@ class TestPointQueryApi:
     def test_cells_at_is_not_public_api(self, simple_model):
         """The old plural name was intentionally removed."""
         assert not hasattr(simple_model, "cells_at")
+
+
+class TestMeshApi:
+    def test_sample_returns_numpy_id_arrays(self, simple_model):
+        mesh = simple_model.mesh.sample(
+            nx=3, ny=4, nz=2,
+            bounds=(-10, 10, -10, 10, -10, 10),
+        )
+
+        assert isinstance(mesh["cell_ids"], np.ndarray)
+        assert isinstance(mesh["material_ids"], np.ndarray)
+        assert mesh["cell_ids"].dtype == np.dtype(np.intc)
+        assert mesh["cell_ids"].size == 3 * 4 * 2
+        assert type(mesh["cell_ids"].base).__name__ == "PyCapsule"
+        assert type(mesh["material_ids"].base).__name__ == "PyCapsule"
 
 
 class TestObjectRepr:

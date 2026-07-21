@@ -102,13 +102,18 @@ static PyObject* AleaTHORSystem_find_cell(AleaTHORSystemObject* self, PyObject* 
     }
     if (ensure_query_acceleration(self) < 0) return NULL;
 
-    int cell_idx = alea_find_cell(self->sys, x, y, z);
-    if (cell_idx < 0) {
+    /* Deepest hit along the first containing (DFS) chain: identical answer
+     * to alea_find_cell, but the hit carries resolution_flags (undefined
+     * fill regions resolve to their container, flagged). */
+    alea_cell_hit_t hits[32];
+    int n = alea_find_all_cells(self->sys, x, y, z, hits, 32);
+    if (n <= 0) {
         Py_RETURN_NONE;  /* Point in void or outside */
     }
-
-    int material_id = alea_material_at(self->sys, x, y, z);
-    return Py_BuildValue("(ii)", cell_idx, material_id);
+    int ti = 0;
+    while (ti + 1 < n && hits[ti + 1].depth == hits[ti].depth + 1) ti++;
+    return Py_BuildValue("(iii)", hits[ti].cell_index, hits[ti].material_id,
+                         (int)hits[ti].resolution_flags);
 }
 
 static PyObject* AleaTHORSystem_point_inside(AleaTHORSystemObject* self, PyObject* args) {

@@ -48,9 +48,9 @@ def _extract_slice_params(grid_result: Dict[str, Any]) -> Tuple:
         u_max = grid_result['x_max']
         v_min = grid_result['y_min']
         v_max = grid_result['y_max']
-        origin = (0, 0, 0)
-        normal = (0, 0, 1)
-        up = (0, 1, 0)
+        origin = grid_result.get('origin', (0, 0, 0))
+        normal = grid_result.get('normal', (0, 0, 1))
+        up = grid_result.get('up', (0, 1, 0))
     elif 'nx' in grid_result and 'nz' in grid_result:
         # Y-slice
         nu = grid_result['nx']
@@ -59,9 +59,9 @@ def _extract_slice_params(grid_result: Dict[str, Any]) -> Tuple:
         u_max = grid_result['x_max']
         v_min = grid_result['z_min']
         v_max = grid_result['z_max']
-        origin = (0, 0, 0)
-        normal = (0, 1, 0)
-        up = (0, 0, 1)
+        origin = grid_result.get('origin', (0, 0, 0))
+        normal = grid_result.get('normal', (0, -1, 0))
+        up = grid_result.get('up', (0, 0, 1))
     elif 'ny' in grid_result and 'nz' in grid_result:
         # X-slice
         nu = grid_result['ny']
@@ -70,9 +70,9 @@ def _extract_slice_params(grid_result: Dict[str, Any]) -> Tuple:
         u_max = grid_result['y_max']
         v_min = grid_result['z_min']
         v_max = grid_result['z_max']
-        origin = (0, 0, 0)
-        normal = (1, 0, 0)
-        up = (0, 0, 1)
+        origin = grid_result.get('origin', (0, 0, 0))
+        normal = grid_result.get('normal', (1, 0, 0))
+        up = grid_result.get('up', (0, 0, 1))
     elif 'nu' in grid_result and 'nv' in grid_result:
         # Arbitrary plane
         nu = grid_result['nu']
@@ -132,23 +132,27 @@ def find_label_positions(
         raise ValueError(f"label_by must be 'cell' or 'material', got {label_by!r}")
     ids = grid_result[key]
     model._ensure_sys()
-    return model._sys.find_label_positions(list(ids), nu, nv, min_pixels)
+    return model._sys.find_label_positions(ids, nu, nv, min_pixels)
 
 
 def find_surface_label_positions(
     model: 'Model',
     grid_result: Dict[str, Any],
     margin: int = 20,
+    boundary_by: Optional[str] = 'cell',
 ) -> List[Dict[str, Any]]:
     """Find label positions for surfaces visible in a grid slice.
 
-    Delegates to libalea's ``alea_find_surface_label_positions``, which walks
-    the analytical slice curves and returns one label per unique surface.
+    Labels are filtered against the rendered cell or material boundary grid,
+    so analytical curves hidden by CSG do not receive labels. Pass
+    ``boundary_by=None`` to inspect unfiltered analytical curves.
 
     Args:
         model: The Model (used to access the underlying system).
         grid_result: Dict returned by ``model.slice.grid()``.
         margin: Minimum distance (in pixels) from grid edge for labels.
+        boundary_by: ``'cell'`` (default), ``'material'``, or ``None`` for
+            unfiltered analytical-curve labels.
 
     Returns:
         List of dicts, each with:
@@ -158,10 +162,14 @@ def find_surface_label_positions(
     """
     nu, nv, origin, normal, up, u_min, u_max, v_min, v_max = \
         _extract_slice_params(grid_result)
+    if boundary_by not in ('cell', 'material', None):
+        raise ValueError("boundary_by must be 'cell', 'material', or None")
+    boundary_ids = None if boundary_by is None else \
+        grid_result[f'{boundary_by}_ids']
     model._ensure_sys()
     return model._sys.find_surface_label_positions(
         origin, normal, up, u_min, u_max, v_min, v_max,
-        nu, nv, margin,
+        nu, nv, margin, boundary_ids=boundary_ids,
     )
 
 

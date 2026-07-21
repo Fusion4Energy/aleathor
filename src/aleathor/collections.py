@@ -79,6 +79,15 @@ class Cell:
     _depth: int = field(default=0, repr=False)
     _info: Optional[Dict[str, Any]] = field(default=None, repr=False, compare=False)
     _cell_id: Optional[int] = field(default=None, repr=False, compare=False)
+    _undefined_fill: bool = field(default=False, repr=False, compare=False)
+
+    @property
+    def undefined_fill(self) -> bool:
+        """True when this Cell was returned by a point query in an undefined
+        fill region: the cell is a fill/lattice container whose filling
+        universe has no cell at the queried point (an MCNP undefined region).
+        Always False for cells not obtained from a point query."""
+        return self._undefined_fill
 
     @property
     def id(self) -> int:
@@ -318,7 +327,7 @@ class Cell:
         result = self._model._sys.find_cell(x, y, z)
         if result is None:
             return False
-        cell_idx, _ = result
+        cell_idx = result[0]
         return cell_idx == self._index
 
     def __repr__(self) -> str:
@@ -655,6 +664,20 @@ class CellCollection:
         return list(self)
 
 
+@dataclass(frozen=True)
+class TracePathEntry:
+    """One resolved cell occurrence on a hierarchical ray path."""
+    cell: Optional[Cell]
+    cell_id: int
+    material_id: int
+    universe_id: int
+    fill_universe: int
+    depth: int
+    is_lattice: bool
+    lattice_origin: Tuple[float, float, float]
+    occurrence_key: int
+
+
 @dataclass
 class TraceSegment:
     """A segment of a ray trace through geometry.
@@ -667,6 +690,10 @@ class TraceSegment:
         density: Material density
         enter_surface_id: Boundary crossed at t_enter (-1 none, 0 synthetic, >0 physical)
         exit_surface_id: Boundary crossed at t_exit (-1 none, 0 synthetic, >0 physical)
+        resolution_flags: Bit flags qualifying the resolution (0 = fully
+            resolved; bit 0x1 = undefined fill, see ``undefined_fill``)
+        path: Resolved root-to-leaf hierarchy path when tracing requested
+            ``include_paths=True``. Empty for ordinary or void traces.
     """
     cell: Optional[Cell]
     t_enter: float
@@ -675,6 +702,15 @@ class TraceSegment:
     density: float
     enter_surface_id: int = -1
     exit_surface_id: int = -1
+    resolution_flags: int = 0
+    path: Tuple[TracePathEntry, ...] = ()
+
+    @property
+    def undefined_fill(self) -> bool:
+        """True when this segment's cell is a fill/lattice container whose
+        filling universe has no cell here (an MCNP undefined region). The
+        container is the deepest cell that actually contains the segment."""
+        return bool(self.resolution_flags & 0x1)
 
     @property
     def length(self) -> float:
@@ -687,6 +723,35 @@ class TraceSegment:
     def is_void(self) -> bool:
         """True if segment is in void."""
         return self.cell is None
+
+    @property
+    def parent(self) -> Optional[TracePathEntry]:
+        """Immediate parent occurrence, or ``None`` for root/void segments."""
+        return self.path[-2] if len(self.path) >= 2 else None
+
+    @property
+    def container_cell(self) -> Optional[Cell]:
+        """Immediate containing cell, if this segment was resolved through a fill."""
+        parent = self.parent
+        return parent.cell if parent is not None else None
+
+    def cell_at_depth(self, universe_depth: int) -> Optional[Cell]:
+        """Return the resolved cell at a requested hierarchy depth.
+
+        ``-1`` selects the leaf. Positive depths fall back to the deepest
+        available path entry not deeper than the requested depth.
+        """
+        if not self.path:
+            return self.cell if universe_depth == -1 else None
+        if universe_depth == -1:
+            return self.path[-1].cell
+        selected = None
+        for entry in self.path:
+            if entry.depth <= universe_depth:
+                selected = entry
+            else:
+                break
+        return selected.cell if selected is not None else None
 
     def __repr__(self) -> str:
         cell_str = f"cell={self.cell.id}" if self.cell else "void"
@@ -711,7 +776,8 @@ class TraceResult:
 
     def __init__(self, model: 'Model', segments: List[Dict[str, Any]],
                  origin: Optional[Tuple[float, float, float]] = None,
-                 direction: Optional[Tuple[float, float, float]] = None):
+                 direction: Optional[Tuple[float, float, float]] = None,
+                 hits: Optional[List[Dict[str, Any]]] = None):
         self._model = model
         self._raw_segments = segments
         self._segments: Optional[List[TraceSegment]] = None
@@ -720,6 +786,19 @@ class TraceResult:
         # was constructed without them.
         self._origin = origin
         self._direction = direction
+        self._hits = hits
+
+    @property
+    def hits(self) -> Optional[List[Dict[str, Any]]]:
+        """Raw global surface-crossing list ``[{'t', 'surface_id'}, ...]``.
+
+        These are the elementary breakpoints underneath the segments: every
+        surface crossing along the ray, sorted, including crossings that did
+        not change cell ownership (which the segments merge over). Only
+        recorded by the global pipeline — ``None`` for the default fast
+        hierarchical tracer, which tests only the current cell's surfaces.
+        """
+        return self._hits
 
     @property
     def origin(self) -> Optional[Tuple[float, float, float]]:
@@ -749,6 +828,24 @@ class TraceResult:
                 if idx is not None:
                     cell = Cell(self._model, idx)
 
+            path = []
+            for entry in seg.get('path', ()):
+                path_cell = None
+                path_index = entry.get('cell_index')
+                if path_index is not None and path_index >= 0:
+                    path_cell = Cell(self._model, path_index)
+                path.append(TracePathEntry(
+                    cell=path_cell,
+                    cell_id=entry['cell_id'],
+                    material_id=entry['material_id'],
+                    universe_id=entry['universe_id'],
+                    fill_universe=entry['fill_universe'],
+                    depth=entry['depth'],
+                    is_lattice=bool(entry['is_lattice']),
+                    lattice_origin=tuple(entry['lattice_origin']),
+                    occurrence_key=entry['occurrence_key'],
+                ))
+
             self._segments.append(TraceSegment(
                 cell=cell,
                 t_enter=seg['t_enter'],
@@ -757,6 +854,8 @@ class TraceResult:
                 density=seg['density'],
                 enter_surface_id=seg.get('enter_surface_id', -1),
                 exit_surface_id=seg.get('exit_surface_id', -1),
+                resolution_flags=seg.get('resolution_flags', 0),
+                path=tuple(path),
             ))
 
         return self._segments

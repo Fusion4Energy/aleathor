@@ -271,6 +271,24 @@ class TestPlotXs:
         assert labels == ["total", "elastic", "absorption", "fission"]
         assert ax.get_xscale() == "log" and ax.get_yscale() == "log"
 
+    def test_bulk_xs_method_is_preferred(self):
+        from aleathor.plotting import _eval_nuclide_reaction
+
+        class BulkNuclide(_StubNuclide):
+            def __init__(self):
+                self.calls = []
+
+            def xs_values(self, reaction, energies):
+                self.calls.append((reaction, list(energies)))
+                return [3.0] * len(energies)
+
+        nuclide = BulkNuclide()
+        label, values = _eval_nuclide_reaction(nuclide, "total", [1.0, 2.0])
+
+        assert label == "total"
+        assert values == [3.0, 3.0]
+        assert nuclide.calls == [("total", [1.0, 2.0])]
+
     def test_named_and_mt_reactions(self):
         from aleathor.plotting import plot_nuclide_xs
         fig = plot_nuclide_xs(_StubNuclide(), ["total", 102])

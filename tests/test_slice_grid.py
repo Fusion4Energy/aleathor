@@ -6,6 +6,7 @@
 
 import pytest
 import math
+import numpy as np
 from aleathor import Model
 
 
@@ -30,14 +31,23 @@ class TestFindCellsGridZ:
 
         assert isinstance(result, dict)
         assert 'cell_ids' in result
-        assert isinstance(result['cell_ids'], (list, tuple))
+        assert isinstance(result['cell_ids'], np.ndarray)
 
     def test_returns_material_ids(self, simple_model, bounds_xy):
         """Grid result should contain material_ids."""
         result = simple_model.slice.grid(axis="z", value=0, bounds=bounds_xy, resolution=(10, 10))
 
         assert 'material_ids' in result
-        assert isinstance(result['material_ids'], (list, tuple))
+        assert isinstance(result['material_ids'], np.ndarray)
+
+    def test_id_arrays_keep_the_c_allocation(self, simple_model, bounds_xy):
+        """Grid IDs are direct NumPy views, not copies through Python bytes."""
+        result = simple_model.slice.grid(
+            axis="z", value=0, bounds=bounds_xy, resolution=(10, 10)
+        )
+
+        assert type(result["cell_ids"].base).__name__ == "PyCapsule"
+        assert type(result["material_ids"].base).__name__ == "PyCapsule"
 
     def test_grid_dimensions_correct(self, simple_model, bounds_xy):
         """Grid should have correct number of elements."""
@@ -205,6 +215,7 @@ class TestGridNewParameters:
                                                  error_mode="fast")
         assert 'errors' in result
         assert len(result['errors']) == 10 * 10
+        assert isinstance(result['errors'], np.ndarray)
 
     def test_error_mode_false_no_errors_array(self, simple_model, bounds_xy):
         """Should not return errors array when error_mode="none"."""

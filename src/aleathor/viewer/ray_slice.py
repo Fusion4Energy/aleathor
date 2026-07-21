@@ -1,0 +1,278 @@
+# SPDX-FileCopyrightText: 2026 F4E
+#
+# SPDX-License-Identifier: EUPL-1.2
+
+"""Renderer-independent compact ray-slice data."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from time import perf_counter
+from typing import Optional, Tuple
+
+import numpy as np
+
+from .plane import SlicePlane
+
+
+Bounds = Tuple[float, float, float, float]
+
+
+@dataclass(frozen=True)
+class RaySliceResult:
+    """Continuous slice-U intervals stored in a row-oriented CSR layout."""
+
+    plane: SlicePlane
+    bounds: Bounds
+    row_v_centers: np.ndarray
+    row_offsets: np.ndarray
+    u_enter: np.ndarray
+    u_exit: np.ndarray
+    cell_ids: np.ndarray
+    material_ids: np.ndarray
+    densities: np.ndarray
+    enter_surface_ids: np.ndarray
+    exit_surface_ids: np.ndarray
+    resolution_flags: np.ndarray
+    projected_cell_ids: np.ndarray
+    projected_material_ids: np.ndarray
+    projected_universe_ids: np.ndarray
+    projected_fill_universes: np.ndarray
+    projected_depths: np.ndarray
+    projected_is_lattice: np.ndarray
+    projected_occurrence_keys: np.ndarray
+    importances: np.ndarray
+    trace_seconds: float
+    segment_path_offsets: Optional[np.ndarray] = None
+    path_cell_ids: Optional[np.ndarray] = None
+    path_material_ids: Optional[np.ndarray] = None
+    path_universe_ids: Optional[np.ndarray] = None
+    path_fill_universes: Optional[np.ndarray] = None
+    path_depths: Optional[np.ndarray] = None
+    path_is_lattice: Optional[np.ndarray] = None
+    path_lattice_origins: Optional[np.ndarray] = None
+    path_occurrence_keys: Optional[np.ndarray] = None
+
+    @property
+    def row_count(self) -> int:
+        return int(self.row_v_centers.size)
+
+    @property
+    def segment_count(self) -> int:
+        return int(self.u_enter.size)
+
+    @property
+    def row_height(self) -> float:
+        return (self.bounds[3] - self.bounds[2]) / self.row_count
+
+    def row_slice(self, row: int) -> slice:
+        """Return the interval slice for one screen-V row."""
+        if row < 0 or row >= self.row_count:
+            raise IndexError("ray-slice row index out of range")
+        return slice(int(self.row_offsets[row]), int(self.row_offsets[row + 1]))
+
+    def display_values(self, category: str) -> np.ndarray:
+        """Return values resolved at the requested hierarchy depth."""
+        values = {
+            "cell": self.projected_cell_ids,
+            "material": self.projected_material_ids,
+            "density": self.densities,
+            "universe": self.projected_universe_ids,
+            "fill": self.projected_fill_universes,
+            "importance": self.importances,
+        }
+        try:
+            return values[str(category).lower()]
+        except KeyError as exc:
+            raise ValueError(
+                "ray slice category must be 'cell', 'material', 'density', "
+                "'universe', 'fill', or 'importance'"
+            ) from exc
+
+    def filter_mask(self, category: str, identifiers, *, action: str = "include") -> np.ndarray:
+        """Return a presentation-only mask for compact intervals.
+
+        The underlying native result is unchanged, so callers can update an
+        include/exclude filter without retracing the slice.
+        """
+        action = str(action).lower()
+        if action not in {"include", "exclude"}:
+            raise ValueError("ray-slice filter action must be 'include' or 'exclude'")
+        selected = np.asarray(tuple(identifiers), dtype=np.int64)
+        mask = np.isin(self.display_values(category), selected)
+        return ~mask if action == "exclude" else mask
+
+
+@dataclass(frozen=True)
+class RaySliceValidationResult:
+    """Fast forward/reverse diagnostic intervals for one compact ray slice.
+
+    ``render`` is the forward trace produced by the same native call, so
+    enabling validation does not trace the normal viewer slice twice.
+    """
+
+    render: RaySliceResult
+    row_offsets: np.ndarray
+    u_enter: np.ndarray
+    u_exit: np.ndarray
+    flags: np.ndarray
+    fast_forward_cell_ids: np.ndarray
+    fast_reverse_cell_ids: np.ndarray
+    fast_forward_occurrence_keys: np.ndarray
+    fast_reverse_occurrence_keys: np.ndarray
+    validation_seconds: float
+
+    @property
+    def row_count(self) -> int:
+        return self.render.row_count
+
+    @property
+    def interval_count(self) -> int:
+        return int(self.u_enter.size)
+
+    def row_slice(self, row: int) -> slice:
+        if row < 0 or row >= self.row_count:
+            raise IndexError("ray-slice validation row index out of range")
+        return slice(int(self.row_offsets[row]), int(self.row_offsets[row + 1]))
+
+
+def _native_plane(plane: SlicePlane) -> Tuple[Tuple[float, float, float],
+                                               Tuple[float, float, float],
+                                               Tuple[float, float, float]]:
+    """Return origin, normal, and V/up vectors preserving public U/V axes."""
+    if plane.axis == "z":
+        return (0.0, 0.0, float(plane.value)), (0.0, 0.0, 1.0), (0.0, 1.0, 0.0)
+    if plane.axis == "y":
+        # C constructs U as V x N. Negative Y preserves the public X/Z view.
+        return (0.0, float(plane.value), 0.0), (0.0, -1.0, 0.0), (0.0, 0.0, 1.0)
+    if plane.axis == "x":
+        return (float(plane.value), 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0)
+    if plane.origin is None or plane.normal is None:
+        raise ValueError("arbitrary ray slice requires plane origin and normal")
+    return tuple(plane.origin), tuple(plane.normal), tuple(plane.up or (0.0, 0.0, 1.0))
+
+
+def trace_ray_slice(model, plane: SlicePlane, bounds: Bounds, *, n_rays: int = 200,
+                    universe_depth: int = -1, include_paths: bool = False,
+                    max_segments: int = 0, max_path_entries: int = 0,
+                    max_output_bytes: int = 0) -> RaySliceResult:
+    """Trace an arbitrary-plane slice into compact continuous intervals."""
+    if not isinstance(plane, SlicePlane):
+        raise TypeError("plane must be a SlicePlane")
+    if int(n_rays) < 1:
+        raise ValueError("n_rays must be positive")
+    u_min, u_max, v_min, v_max = (float(value) for value in bounds)
+    if not np.isfinite((u_min, u_max, v_min, v_max)).all() or u_max <= u_min or v_max <= v_min:
+        raise ValueError("ray-slice bounds must be finite and increasing")
+    if int(max_segments) < 0 or int(max_path_entries) < 0 or int(max_output_bytes) < 0:
+        raise ValueError("ray-slice limits must be non-negative")
+    system = getattr(model, "_sys", None)
+    if system is None or not hasattr(system, "trace_ray_slice_compact"):
+        raise RuntimeError("the active AleaTHOR native extension lacks compact ray-slice support")
+
+    origin, normal, up = _native_plane(plane)
+    started = perf_counter()
+    raw = system.trace_ray_slice_compact(
+        origin, normal, up, u_min, u_max, v_min, v_max, int(n_rays),
+        projected_depth=int(universe_depth), include_paths=bool(include_paths),
+        max_segments=int(max_segments), max_path_entries=int(max_path_entries),
+        max_output_bytes=int(max_output_bytes),
+    )
+    return _ray_slice_result_from_raw(model, plane, (u_min, u_max, v_min, v_max), raw,
+                                      trace_seconds=perf_counter() - started)
+
+
+def validate_ray_slice(model, plane: SlicePlane, bounds: Bounds, *, n_rays: int = 200,
+                       universe_depth: int = -1, include_agreements: bool = False,
+                       max_trace_intervals: int = 0, max_path_entries: int = 0,
+                       max_output_intervals: int = 0,
+                       max_output_bytes: int = 0) -> RaySliceValidationResult:
+    """Run native fast bidirectional slice validation.
+
+    This currently exposes Phase 1 of the libalea API: forward/reverse
+    disagreements in the fast hierarchical tracer.  Global and oracle modes
+    will be added when libalea provides them.
+    """
+    if not isinstance(plane, SlicePlane):
+        raise TypeError("plane must be a SlicePlane")
+    if int(n_rays) < 1:
+        raise ValueError("n_rays must be positive")
+    u_min, u_max, v_min, v_max = (float(value) for value in bounds)
+    if not np.isfinite((u_min, u_max, v_min, v_max)).all() or u_max <= u_min or v_max <= v_min:
+        raise ValueError("ray-slice bounds must be finite and increasing")
+    limits = (max_trace_intervals, max_path_entries, max_output_intervals, max_output_bytes)
+    if any(int(limit) < 0 for limit in limits):
+        raise ValueError("ray-slice validation limits must be non-negative")
+    system = getattr(model, "_sys", None)
+    if system is None or not hasattr(system, "validate_ray_slice_compact"):
+        raise RuntimeError("the active AleaTHOR native extension lacks compact ray-slice validation support")
+    origin, normal, up = _native_plane(plane)
+    started = perf_counter()
+    raw = system.validate_ray_slice_compact(
+        origin, normal, up, u_min, u_max, v_min, v_max, int(n_rays),
+        projected_depth=int(universe_depth), include_agreements=bool(include_agreements),
+        max_trace_intervals=int(max_trace_intervals), max_path_entries=int(max_path_entries),
+        max_output_intervals=int(max_output_intervals), max_output_bytes=int(max_output_bytes),
+    )
+    elapsed = perf_counter() - started
+    render = _ray_slice_result_from_raw(model, plane, (u_min, u_max, v_min, v_max), raw["render"],
+                                        trace_seconds=elapsed)
+    return RaySliceValidationResult(
+        render=render, row_offsets=raw["row_offsets"], u_enter=raw["u_enter"],
+        u_exit=raw["u_exit"], flags=raw["flags"],
+        fast_forward_cell_ids=raw["fast_forward_cell_ids"],
+        fast_reverse_cell_ids=raw["fast_reverse_cell_ids"],
+        fast_forward_occurrence_keys=raw["fast_forward_occurrence_keys"],
+        fast_reverse_occurrence_keys=raw["fast_reverse_occurrence_keys"],
+        validation_seconds=elapsed,
+    )
+
+
+def _ray_slice_result_from_raw(model, plane: SlicePlane, bounds: Bounds, raw, *,
+                               trace_seconds: float) -> RaySliceResult:
+    u_min, u_max, v_min, v_max = bounds
+    row_count = int(raw["row_count"])
+    row_v_centers = np.linspace(v_min, v_max, row_count, endpoint=False)
+    row_v_centers += (v_max - v_min) / (2 * row_count)
+    path_lattice_origins = raw.get("path_lattice_origins_xyz")
+    if path_lattice_origins is not None:
+        path_lattice_origins = path_lattice_origins.reshape((-1, 3))
+    importances = _cell_importances(model, raw["projected_cell_ids"])
+    return RaySliceResult(
+        plane=plane, bounds=bounds, row_v_centers=row_v_centers,
+        row_offsets=raw["row_offsets"], u_enter=raw["u_enter"], u_exit=raw["u_exit"],
+        cell_ids=raw["cell_ids"], material_ids=raw["material_ids"], densities=raw["densities"],
+        enter_surface_ids=raw["enter_surface_ids"], exit_surface_ids=raw["exit_surface_ids"],
+        resolution_flags=raw["resolution_flags"],
+        projected_cell_ids=raw["projected_cell_ids"],
+        projected_material_ids=raw["projected_material_ids"],
+        projected_universe_ids=raw["projected_universe_ids"],
+        projected_fill_universes=raw["projected_fill_universes"],
+        projected_depths=raw["projected_depths"],
+        projected_is_lattice=raw["projected_is_lattice"],
+        projected_occurrence_keys=raw["projected_occurrence_keys"],
+        importances=importances,
+        trace_seconds=trace_seconds,
+        segment_path_offsets=raw.get("segment_path_offsets"),
+        path_cell_ids=raw.get("path_cell_ids"), path_material_ids=raw.get("path_material_ids"),
+        path_universe_ids=raw.get("path_universe_ids"),
+        path_fill_universes=raw.get("path_fill_universes"), path_depths=raw.get("path_depths"),
+        path_is_lattice=raw.get("path_is_lattice"),
+        path_lattice_origins=path_lattice_origins,
+        path_occurrence_keys=raw.get("path_occurrence_keys"),
+    )
+
+
+def _cell_importances(model, cell_ids: np.ndarray) -> np.ndarray:
+    """Resolve model-owned importance once per projected cell identifier."""
+    values = np.asarray(cell_ids)
+    unique, inverse = np.unique(values, return_inverse=True)
+    resolved = np.zeros(unique.size, dtype=float)
+    for index, cell_id in enumerate(unique):
+        if cell_id < 0:
+            continue
+        try:
+            resolved[index] = float(model.get_cell(int(cell_id)).importance)
+        except KeyError:
+            continue
+    return resolved[inverse]

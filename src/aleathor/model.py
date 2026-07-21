@@ -368,7 +368,8 @@ class SliceApi:
         cell/material IDs, ``"fast"`` adds fast coverage/error arrays, and
         ``"full"`` uses exact coverage, boundary ambiguity filtering,
         component classification, and analytical ``'error_lines'`` when
-        available.
+        available. Per-pixel fields are returned as one-dimensional NumPy
+        arrays (``intc`` IDs and ``uint8`` diagnostics).
         """
         model = self._model
         model._ensure_query_caches()
@@ -384,27 +385,42 @@ class SliceApi:
         if axis == "z":
             x_min, x_max, y_min, y_max = bounds
             nx, ny = resolution
-            return model._sys.find_cells_grid_z(
+            result = model._sys.find_cells_grid_z(
                 value, x_min, x_max, y_min, y_max, nx, ny,
                 universe_depth=universe_depth,
                 error_mode=error_mode,
+                _as_buffers=True,
             )
+            result.update(origin=(0.0, 0.0, float(value)),
+                          normal=(0.0, 0.0, 1.0),
+                          up=(0.0, 1.0, 0.0))
+            return result
         if axis == "y":
             x_min, x_max, z_min, z_max = bounds
             nx, nz = resolution
-            return model._sys.find_cells_grid_y(
+            result = model._sys.find_cells_grid_y(
                 value, x_min, x_max, z_min, z_max, nx, nz,
                 universe_depth=universe_depth,
                 error_mode=error_mode,
+                _as_buffers=True,
             )
+            result.update(origin=(0.0, float(value), 0.0),
+                          normal=(0.0, -1.0, 0.0),
+                          up=(0.0, 0.0, 1.0))
+            return result
         if axis == "x":
             y_min, y_max, z_min, z_max = bounds
             ny, nz = resolution
-            return model._sys.find_cells_grid_x(
+            result = model._sys.find_cells_grid_x(
                 value, y_min, y_max, z_min, z_max, ny, nz,
                 universe_depth=universe_depth,
                 error_mode=error_mode,
+                _as_buffers=True,
             )
+            result.update(origin=(float(value), 0.0, 0.0),
+                          normal=(1.0, 0.0, 0.0),
+                          up=(0.0, 0.0, 1.0))
+            return result
 
         if origin is None or normal is None:
             raise ValueError("origin and normal are required for an arbitrary slice")
@@ -412,21 +428,25 @@ class SliceApi:
             up = (0, 0, 1)
         u_min, u_max, v_min, v_max = bounds
         nu, nv = resolution
-        return model._sys.find_cells_grid(
+        result = model._sys.find_cells_grid(
             origin, normal, up, u_min, u_max, v_min, v_max, nu, nv,
             universe_depth=universe_depth,
             error_mode=error_mode,
+            _as_buffers=True,
         )
+        result.update(origin=tuple(origin), normal=tuple(normal), up=tuple(up))
+        return result
 
     def labels(self, grid_result, min_pixels=100, label_by='cell'):
         """Find optimal cell/material label positions for a slice grid."""
         from .slicing import find_label_positions
         return find_label_positions(self._model, grid_result, min_pixels, label_by)
 
-    def surface_labels(self, grid_result, margin=20):
+    def surface_labels(self, grid_result, margin=20, boundary_by='cell'):
         """Find optimal surface label positions for a slice grid."""
         from .slicing import find_surface_label_positions
-        return find_surface_label_positions(self._model, grid_result, margin)
+        return find_surface_label_positions(
+            self._model, grid_result, margin, boundary_by)
 
     def check_overlaps(self, grid_result, universe_depth=-1):
         """Run comprehensive overlap detection on a slice grid."""
@@ -471,7 +491,8 @@ class MeshApi:
             kwargs.update(x_min=bounds[0], x_max=bounds[1],
                           y_min=bounds[2], y_max=bounds[3],
                           z_min=bounds[4], z_max=bounds[5])
-        return model._sys.mesh_sample(**kwargs)
+        result = model._sys.mesh_sample(_as_buffers=True, **kwargs)
+        return result
 
 
 class IdApi:
@@ -1825,19 +1846,27 @@ class Model:
             x, y, z: Point coordinates
 
         Returns:
-            Cell for the cell containing the point, or None if in void
+            Cell for the deepest cell containing the point, or None if the
+            point is in true void (no cell contains it).
+
+            In an MCNP undefined region — a fill or lattice container whose
+            filling universe has no cell at the point — the container cell is
+            returned with ``cell.undefined_fill == True``. (Before 2026-07
+            these points returned None.)
 
         Example:
             cell = model.cell_at(0, 0, 0)
             if cell:
                 print(f"Point is in cell {cell.id}, material {cell.material}")
+                if cell.undefined_fill:
+                    print("  (undefined fill region)")
         """
         self._ensure_query_caches()
         result = self._sys.find_cell(x, y, z)
         if result is None:
             return None
-        cell_idx, _ = result
-        return Cell(self, cell_idx)
+        cell_idx, _, flags = result
+        return Cell(self, cell_idx, _undefined_fill=bool(flags & 0x1))
 
     def trace(self, origin: Optional[Tuple[float, float, float]] = None,
               direction: Optional[Tuple[float, float, float]] = None,
@@ -1845,7 +1874,8 @@ class Model:
               end: Optional[Tuple[float, float, float]] = None,
               max_distance: float = 0,
               cell_aware: bool = False,
-              global_pipeline: bool = False) -> TraceResult:
+              global_pipeline: bool = False,
+              include_paths: bool = False) -> TraceResult:
         """Trace a ray through the geometry.
 
         Can be called in two ways:
@@ -1865,6 +1895,9 @@ class Model:
             global_pipeline: If True, use the legacy global surface-BVH raycast
                 (``alea_raycast``). Much slower on large models; kept only for
                 comparison/compatibility.
+            include_paths: Attach the resolved hierarchy path to each segment.
+                This enables hierarchy-depth selection and detailed ownership
+                diagnostics. Not available with ``global_pipeline=True``.
 
         Returns:
             TraceResult containing segments along the ray
@@ -1916,11 +1949,83 @@ class Model:
         # cells along the ray and is the default; the global surface-BVH path is
         # available behind global_pipeline for comparison/compatibility.
         if global_pipeline:
-            segments = self._sys.raycast(ox, oy, oz, dx, dy, dz, max_distance)
-        else:
-            segments = self._sys.raycast_hier_fast(ox, oy, oz, dx, dy, dz, t_max=max_distance)
+            if include_paths:
+                raise ValueError("include_paths requires the hierarchical ray tracer")
+            result = self._sys.raycast(ox, oy, oz, dx, dy, dz, max_distance)
+            return TraceResult(self, result['segments'],
+                               origin=(ox, oy, oz), direction=(dx, dy, dz),
+                               hits=result['hits'])
+        segments = self._sys.raycast_hier_fast(
+            ox, oy, oz, dx, dy, dz, t_max=max_distance,
+            include_paths=include_paths)
         return TraceResult(self, segments,
                            origin=(ox, oy, oz), direction=(dx, dy, dz))
+
+    def classify_ray_intervals(self, origin: Tuple[float, float, float],
+                               direction: Tuple[float, float, float],
+                               max_distance: float) -> List[Dict[str, Any]]:
+        """Classify elementary ray intervals by complete cell ownership.
+
+        The geometry-error oracle for a single ray: collects every surface
+        crossing along the ray (global pipeline, including fill-transformed
+        and synthetic lattice boundaries), determines the complete
+        containing-cell set of each interval, and merges consecutive
+        intervals with identical owner sets. Unlike :meth:`trace` — which
+        resolves one owner per segment by precedence — this reports:
+
+        - ``'gap'``: no cell contains the interval,
+        - ``'overlap'``: two or more cells claim it (``cell_id`` and
+          ``overlap_cell_id`` are the claimant pair), including overlaps in
+          isolation (a cell fully inside another) that segments cannot see,
+        - ``'undefined_fill'``: a container whose filling universe has no
+          content there,
+        - ``'ok'`` otherwise.
+
+        Cost is one complete point resolution per elementary interval —
+        far cheaper than per-pixel checks, but slower than a plain trace.
+
+        Returns:
+            List of dicts with ``t_enter``, ``t_exit``, ``kind`` (string),
+            ``cell_id``, ``overlap_cell_id``, ``depth``.
+        """
+        ox, oy, oz = origin
+        dx, dy, dz = direction
+        norm = math.sqrt(dx * dx + dy * dy + dz * dz)
+        if norm < 1e-10:
+            raise ValueError("direction must be non-zero")
+        dx, dy, dz = dx / norm, dy / norm, dz / norm
+        self._ensure_query_caches()
+        raw = self._sys.classify_ray_intervals(ox, oy, oz, dx, dy, dz,
+                                               max_distance)
+        kind_names = {0: 'ok', 1: 'gap', 2: 'overlap', 3: 'undefined_fill'}
+        for f in raw:
+            f['kind'] = kind_names.get(f['kind'], f['kind'])
+        return raw
+
+    def trace_many(self, origins, directions, max_distance: float = 0,
+                   include_paths: bool = False):
+        """Trace independent rays in one native, parallel batch.
+
+        ``origins`` and ``directions`` are array-like objects of shape
+        ``(n_rays, 3)``.  Returns one :class:`TraceResult` per input ray.
+        Directions are normalized to match :meth:`trace`. Set
+        ``include_paths=True`` to retain the resolved hierarchy path for each
+        segment.
+        """
+        import numpy as np
+        origins = np.asarray(origins, dtype=float)
+        directions = np.asarray(directions, dtype=float)
+        if origins.ndim != 2 or directions.ndim != 2 or origins.shape != directions.shape or origins.shape[1:] != (3,):
+            raise ValueError("origins and directions must have matching shape (n_rays, 3)")
+        norms = np.linalg.norm(directions, axis=1)
+        if np.any(norms < 1e-10):
+            raise ValueError("directions must be non-zero")
+        directions = directions / norms[:, None]
+        self._ensure_query_caches()
+        segments = self._sys.raycast_hier_fast_batch(
+            origins, directions, t_max=max_distance, include_paths=include_paths)
+        return [TraceResult(self, ray, origin=tuple(origin), direction=tuple(direction))
+                for origin, direction, ray in zip(origins, directions, segments)]
 
     # =========================================================================
     # Design Document API - Export
@@ -1972,7 +2077,7 @@ class Model:
              normal: Optional[Tuple[float, float, float]] = None,
              up: Optional[Tuple[float, float, float]] = None,
              bounds: Optional[Tuple[float, float, float, float]] = None,
-             show_fill: bool = True,
+             show_colors: bool = True,
              color_by: Optional[str] = None,
              show_colorbar: bool = False,
              colorbar_orientation: str = 'horizontal',
@@ -1993,7 +2098,7 @@ class Model:
              overlay_vmin: Optional[float] = None,
              overlay_vmax: Optional[float] = None,
              overlay_label: Optional[str] = None,
-             contour_by: Optional[str] = None,
+             contour_by: Optional[str] = 'cell',
              show_cell_labels: bool = False,
              show_material_labels: bool = False,
              show_surface_labels: bool = False,
@@ -2015,7 +2120,7 @@ class Model:
             up: Up direction for arbitrary-plane plotting.
             bounds: Plot bounds ``(min1, max1, min2, max2)`` in slice
                 coordinates. Defaults to ``(-10, 10, -10, 10)``.
-            show_fill: If True, draw filled regions. If False, draw contours only.
+            show_colors: If True, draw colored regions. If False, draw contours only.
             color_by: Field used for filled-region coloring: ``"cell"``
                 (default), ``"material"``, ``"density"``, ``"universe"``,
                 ``"fill"``, or ``"importance"``. Values are taken from the
@@ -2050,8 +2155,8 @@ class Model:
             overlay_alpha: Overlay opacity.
             overlay_vmin, overlay_vmax: Overlay color scale limits.
             overlay_label: Colorbar label for overlay data.
-            contour_by: Boundary field: ``"cell"``, ``"material"``, or
-                ``None`` for automatic selection.
+            contour_by: Boundary field: ``"cell"`` (the default) or
+                ``"material"``.
             show_cell_labels: Label visible cell regions.
             show_material_labels: Label visible material regions.
             show_surface_labels: Label visible surfaces.
@@ -2081,7 +2186,7 @@ class Model:
             normal=normal,
             up=up,
             bounds=bounds,
-            show_fill=show_fill,
+            show_colors=show_colors,
             color_by=color_by,
             show_colorbar=show_colorbar,
             colorbar_orientation=colorbar_orientation,

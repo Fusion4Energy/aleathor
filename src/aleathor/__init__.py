@@ -87,6 +87,7 @@ from .collections import (
     CellCollection,
     TraceResult,
     TraceSegment,
+    TracePathEntry,
     VoidResult,
 )
 
@@ -97,6 +98,16 @@ from .nucdata import (
     Multigroup,
     parse_zaid,
     reaction_classify,
+)
+
+from .viewer import (
+    RaySliceResult,
+    RaySliceValidationResult,
+    SlicePlane,
+    SliceViewer,
+    trace_ray_slice,
+    validate_ray_slice,
+    viewer,
 )
 
 def load(filename: str) -> Model:
@@ -164,6 +175,8 @@ try:
         plot_slice_filled,
         plot_curve,
         plot_ray_path,
+        plot_ray_slice,
+        plot_ray_slice_segments,
         plot_validation_overlay,
         plot_validation_error_lines,
         validation_error_lines,
@@ -222,6 +235,7 @@ __all__ = [
     'Material',
     'Universe',
     'ValidationResult',
+    'RaySliceValidationResult',
     # I/O
     'load',
     'read_mcnp',
@@ -236,6 +250,7 @@ __all__ = [
     'CellCollection',
     'TraceResult',
     'TraceSegment',
+    'TracePathEntry',
     'VoidResult',
     # Logging
     'LOG_NONE',
@@ -253,6 +268,8 @@ __all__ = [
     'plot_slice_filled',
     'plot_curve',
     'plot_ray_path',
+    'plot_ray_slice',
+    'plot_ray_slice_segments',
     'plot_validation_overlay',
     'plot_validation_error_lines',
     'validation_error_lines',
@@ -278,4 +295,11 @@ __all__ = [
     'Multigroup',
     'parse_zaid',
     'reaction_classify',
+    # Viewer
+    'RaySliceResult',
+    'SlicePlane',
+    'SliceViewer',
+    'trace_ray_slice',
+    'validate_ray_slice',
+    'viewer',
 ]
