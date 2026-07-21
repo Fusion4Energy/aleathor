@@ -573,25 +573,25 @@ def plot_ray_slice(model: 'Model', axis: str = 'z', value: float = 0,
                    bounds=(-10, 10, -10, 10), resolution=(200, 200),
                    color_by: str = 'cell', show_contours: bool = True,
                    contour_color: str = 'black', contour_width: float = 0.5,
-                   error_mode: str = 'none', overlap_color: str = 'red',
-                   error_contour_style: str = 'dashed',
                    show_undefined_fill: bool = False,
                    undefined_fill_color: str = 'magenta',
                    universe_depth: int = -1,
+                   plane: Optional['SlicePlane'] = None,
                    ax=None) -> 'Axes':
-    """Experimental 2D slice reconstructed from in-plane ray segments.
+    """Plot a 2D slice reconstructed from native compact ray segments.
 
-    One horizontal ray is traced for every output row.  Its cell/material
-    intervals are rasterized into that row, exercising ``Model.trace_many``
-    without using point-grid queries.
+    One U-directed ray is traced for every output row. Its cell/material
+    intervals are rasterized into that row without point-grid queries.
 
     Args:
-        error_mode: ``'none'`` disables ray diagnostics. ``'bidirectional'``
-            traces each row in both directions and outlines intervals whose
-            resolved owner differs between directions. This detects partial
-            overlaps crossed by the ray without point-grid queries.
-        overlap_color: Color for bidirectional overlap contours.
-        error_contour_style: Line style for bidirectional overlap contours.
+        axis: Plane normal, one of ``'x'``, ``'y'``, or ``'z'``. Ignored
+            when ``plane`` is supplied.
+        value: Coordinate value of the axis-aligned slice plane.
+        bounds: Display bounds in the plane, ``(u_min, u_max, v_min, v_max)``.
+        resolution: Output raster resolution, ``(n_u, n_v)``.
+        color_by: ``'cell'`` or ``'material'``.
+        plane: Optional arbitrary :class:`SlicePlane`. Its coordinate labels
+            are ``U`` and ``V``.
         show_undefined_fill: Outline undefined-fill regions (segments whose
             cell is a fill/lattice container with no filling content there),
             mirroring ``plot(..., show_undefined_fill=True)``. Default off.
@@ -604,77 +604,38 @@ def plot_ray_slice(model: 'Model', axis: str = 'z', value: float = 0,
         raise ImportError("matplotlib and numpy are required for plotting")
     if color_by not in ('material', 'cell'):
         raise ValueError("color_by must be 'material' or 'cell'")
-    if axis not in ('x', 'y', 'z'):
+    if plane is None and axis not in ('x', 'y', 'z'):
         raise ValueError("axis must be 'x', 'y', or 'z'")
-    if error_mode not in ('none', 'bidirectional'):
-        raise ValueError("error_mode must be 'none' or 'bidirectional'")
     nu, nv = (resolution, resolution) if isinstance(resolution, int) else resolution
     u_min, u_max, v_min, v_max = bounds
     if nu < 1 or nv < 1 or u_max <= u_min or v_max <= v_min:
         raise ValueError("resolution must be positive and bounds must increase")
-    margin = max((u_max - u_min) * 1e-9, 1e-9)
-    starts = u_min - margin
-    v = np.linspace(v_min, v_max, nv, endpoint=False) + (v_max - v_min) / (2 * nv)
-    if axis == 'z':
-        origins = np.column_stack((np.full(nv, starts), v, np.full(nv, value)))
-        directions = np.tile((1.0, 0.0, 0.0), (nv, 1)); labels = ('X', 'Y')
-    elif axis == 'y':
-        origins = np.column_stack((np.full(nv, starts), np.full(nv, value), v))
-        directions = np.tile((1.0, 0.0, 0.0), (nv, 1)); labels = ('X', 'Z')
-    else:
-        origins = np.column_stack((np.full(nv, value), np.full(nv, starts), v))
-        directions = np.tile((0.0, 1.0, 0.0), (nv, 1)); labels = ('Y', 'Z')
-    max_distance = u_max - starts
-    include_paths = universe_depth != -1 or error_mode == 'bidirectional'
-    traces = model.trace_many(origins, directions, max_distance=max_distance,
-                              include_paths=include_paths)
-    reverse_traces = None
-    reverse_start = u_max + margin
-    if error_mode == 'bidirectional':
-        if axis == 'z':
-            reverse_origins = np.column_stack((np.full(nv, reverse_start), v,
-                                               np.full(nv, value)))
-            reverse_directions = np.tile((-1.0, 0.0, 0.0), (nv, 1))
-        elif axis == 'y':
-            reverse_origins = np.column_stack((np.full(nv, reverse_start),
-                                               np.full(nv, value), v))
-            reverse_directions = np.tile((-1.0, 0.0, 0.0), (nv, 1))
-        else:
-            reverse_origins = np.column_stack((np.full(nv, value),
-                                               np.full(nv, reverse_start), v))
-            reverse_directions = np.tile((0.0, -1.0, 0.0), (nv, 1))
-        reverse_traces = model.trace_many(
-            reverse_origins, reverse_directions, max_distance=max_distance,
-            include_paths=True)
+    from .viewer.ray_slice import trace_ray_slice
+    from .viewer.plane import SlicePlane
+
+    slice_plane = plane or SlicePlane.from_axis(axis, value)
+    ray_slice = trace_ray_slice(
+        model, slice_plane, bounds, n_rays=nv,
+        universe_depth=universe_depth)
+    labels = _ray_slice_axis_labels(slice_plane)
     values = np.zeros((nv, nu), dtype=int)
     cell_values = np.full((nv, nu), -1, dtype=int)
-    errors = (np.zeros((nv, nu), dtype=np.uint8)
-              if show_undefined_fill or error_mode == 'bidirectional' else None)
-    key = 'material_id' if color_by == 'material' else 'cell_id'
+    errors = np.zeros((nv, nu), dtype=np.uint8) if show_undefined_fill else None
+    display_values = ray_slice.display_values(color_by)
     du = (u_max - u_min) / nu
-    for row, trace in enumerate(traces):
-        for segment in trace._raw_segments:
-            display_segment = _ray_segment_at_depth(segment, universe_depth)
-            if display_segment['cell_id'] < 0:
+    for row in range(ray_slice.row_count):
+        for index in range(*ray_slice.row_slice(row).indices(ray_slice.segment_count)):
+            if ray_slice.projected_cell_ids[index] < 0:
                 continue
-            left = max(u_min, starts + segment['t_enter'])
-            right = min(u_max, starts + segment['t_exit'])
+            left, right = ray_slice.u_enter[index], ray_slice.u_exit[index]
             lo = max(0, int(np.ceil((left - u_min) / du - 0.5)))
             hi = min(nu, int(np.ceil((right - u_min) / du - 0.5)))
             if hi > lo:
-                cell_values[row, lo:hi] = display_segment['cell_id']
-                if color_by != 'material' or display_segment['material_id'] != 0:
-                    values[row, lo:hi] = display_segment[key]
-                if errors is not None and segment.get('resolution_flags', 0) & 0x1:
+                cell_values[row, lo:hi] = ray_slice.projected_cell_ids[index]
+                if color_by != 'material' or ray_slice.projected_material_ids[index] != 0:
+                    values[row, lo:hi] = display_values[index]
+                if errors is not None and ray_slice.resolution_flags[index] & 0x1:
                     errors[row, lo:hi] = GRID_ERROR_UNDEFINED_FILL
-        if reverse_traces is not None:
-            for left, right in _bidirectional_owner_disagreements(
-                    trace._raw_segments, reverse_traces[row]._raw_segments,
-                    starts, reverse_start, u_min, u_max):
-                lo = max(0, int(np.ceil((left - u_min) / du - 0.5)))
-                hi = min(nu, int(np.ceil((right - u_min) / du - 0.5)))
-                if hi > lo:
-                    errors[row, lo:hi] = GRID_ERROR_OVERLAP
     data = np.ma.masked_equal(values, 0)
     image, categories = _categorical_image_data(data)
     from matplotlib.colors import BoundaryNorm, ListedColormap
@@ -691,12 +652,12 @@ def plot_ray_slice(model: 'Model', axis: str = 'z', value: float = 0,
         _draw_grid_contours(
             ax, cell_values, errors, nu, nv, u_min, u_max, v_min, v_max,
             contour_color, contour_width, 'solid',
-            show_undefined_fill or error_mode == 'bidirectional',
-            overlap_color, 'orange', undefined_fill_color, error_contour_style,
+            show_undefined_fill,
+            'red', 'orange', undefined_fill_color, 'dashed',
         )
     ax.set_xlabel(labels[0])
     ax.set_ylabel(labels[1])
-    ax.set_title(f'Experimental ray slice: {axis.upper()} = {value}')
+    ax.set_title(_ray_slice_title('Experimental ray slice', slice_plane))
     return ax
 
 
@@ -708,6 +669,7 @@ def plot_ray_slice_segments(model: 'Model', axis: str = 'z', value: float = 0,
                             contour_by: Optional[str] = 'cell',
                             universe_depth: int = -1,
                             show_legend: bool = False,
+                            plane: Optional['SlicePlane'] = None,
                             ax=None) -> 'Axes':
     """Plot a 2D ray slice as traced segment rectangles.
 
@@ -732,6 +694,8 @@ def plot_ray_slice_segments(model: 'Model', axis: str = 'z', value: float = 0,
             ``0`` selects the root cell; positive values select that depth,
             falling back to the deepest available path entry.
         show_legend: Show categorical cell/material legend.
+        plane: Optional arbitrary :class:`SlicePlane`. When provided, it
+            supersedes ``axis`` and ``value`` and uses ``U``/``V`` labels.
         ax: Existing Matplotlib axes. Created when omitted.
     """
     if not HAS_MATPLOTLIB or not HAS_NUMPY:
@@ -742,7 +706,7 @@ def plot_ray_slice_segments(model: 'Model', axis: str = 'z', value: float = 0,
         contour_by = 'cell'
     if contour_by not in ('material', 'cell'):
         raise ValueError("contour_by must be 'material', 'cell', or None")
-    if axis not in ('x', 'y', 'z'):
+    if plane is None and axis not in ('x', 'y', 'z'):
         raise ValueError("axis must be 'x', 'y', or 'z'")
     if n_rays < 1:
         raise ValueError("n_rays must be positive")
@@ -750,23 +714,15 @@ def plot_ray_slice_segments(model: 'Model', axis: str = 'z', value: float = 0,
     if u_max <= u_min or v_max <= v_min:
         raise ValueError("bounds must increase")
 
-    margin = max((u_max - u_min) * 1e-9, 1e-9)
-    starts = u_min - margin
-    dv = (v_max - v_min) / n_rays
-    v = np.linspace(v_min, v_max, n_rays, endpoint=False) + dv / 2
-    if axis == 'z':
-        origins = np.column_stack((np.full(n_rays, starts), v, np.full(n_rays, value)))
-        directions = np.tile((1.0, 0.0, 0.0), (n_rays, 1)); labels = ('X', 'Y')
-    elif axis == 'y':
-        origins = np.column_stack((np.full(n_rays, starts), np.full(n_rays, value), v))
-        directions = np.tile((1.0, 0.0, 0.0), (n_rays, 1)); labels = ('X', 'Z')
-    else:
-        origins = np.column_stack((np.full(n_rays, value), np.full(n_rays, starts), v))
-        directions = np.tile((0.0, 1.0, 0.0), (n_rays, 1)); labels = ('Y', 'Z')
+    from .viewer.ray_slice import trace_ray_slice
+    from .viewer.plane import SlicePlane
 
-    traces = model.trace_many(
-        origins, directions, max_distance=u_max - starts,
-        include_paths=universe_depth != -1)
+    slice_plane = plane or SlicePlane.from_axis(axis, value)
+    ray_slice = trace_ray_slice(
+        model, slice_plane, bounds, n_rays=n_rays,
+        universe_depth=universe_depth)
+    dv = ray_slice.row_height
+    labels = _ray_slice_axis_labels(slice_plane)
 
     from matplotlib.collections import PolyCollection
     from matplotlib.patches import Patch
@@ -775,28 +731,26 @@ def plot_ray_slice_segments(model: 'Model', axis: str = 'z', value: float = 0,
     segment_rights = []
     segment_bottoms = []
     patch_values = []
-    key = 'material_id' if color_by == 'material' else 'cell_id'
-    contour_key = 'material_id' if contour_by == 'material' else 'cell_id'
+    patch_values_for = ray_slice.display_values(color_by)
+    contour_values = ray_slice.display_values(contour_by)
     contour_rows = []
     epsilon = max((u_max - u_min) * 1e-12, 1e-12)
-    for row, trace in enumerate(traces):
+    for row in range(ray_slice.row_count):
         bottom = v_min + row * dv
         contour_intervals = []
-        for segment in trace._raw_segments:
-            display_segment = _ray_segment_at_depth(segment, universe_depth)
-            left = max(u_min, starts + segment['t_enter'])
-            right = min(u_max, starts + segment['t_exit'])
+        for index in range(*ray_slice.row_slice(row).indices(ray_slice.segment_count)):
+            left, right = ray_slice.u_enter[index], ray_slice.u_exit[index]
             if right - left <= epsilon:
                 continue
-            contour_intervals.append((left, right, int(display_segment[contour_key])))
-            if display_segment['cell_id'] < 0:
+            contour_intervals.append((left, right, int(contour_values[index])))
+            if ray_slice.projected_cell_ids[index] < 0:
                 continue
-            if color_by == 'material' and display_segment['material_id'] == 0:
+            if color_by == 'material' and ray_slice.projected_material_ids[index] == 0:
                 continue
             segment_lefts.append(left)
             segment_rights.append(right)
             segment_bottoms.append(bottom)
-            patch_values.append(int(display_segment[key]))
+            patch_values.append(int(patch_values_for[index]))
         contour_rows.append(contour_intervals)
 
     if ax is None:
@@ -848,8 +802,19 @@ def plot_ray_slice_segments(model: 'Model', axis: str = 'z', value: float = 0,
     ax.set_aspect('equal')
     ax.set_xlabel(labels[0])
     ax.set_ylabel(labels[1])
-    ax.set_title(f'Ray segment slice: {axis.upper()} = {value}')
+    ax.set_title(_ray_slice_title('Ray segment slice', slice_plane))
     return ax
+
+
+def _ray_slice_axis_labels(plane: 'SlicePlane') -> Tuple[str, str]:
+    return {'z': ('X', 'Y'), 'y': ('X', 'Z'), 'x': ('Y', 'Z')}.get(
+        plane.axis, ('U', 'V'))
+
+
+def _ray_slice_title(prefix: str, plane: 'SlicePlane') -> str:
+    if plane.axis is None:
+        return prefix + ': arbitrary plane'
+    return '{}: {} = {}'.format(prefix, plane.axis.upper(), plane.value)
 
 
 def _draw_ray_segment_contours(ax, contour_rows, v_min: float, dv: float,
@@ -895,71 +860,6 @@ def _draw_ray_segment_contours(ax, contour_rows, v_min: float, dv: float,
     from matplotlib.collections import LineCollection
     ax.add_collection(LineCollection(
         lines, colors=contour_color, linewidths=contour_width))
-
-
-def _ray_segment_at_depth(segment, universe_depth: int):
-    """Return a segment's display owner without issuing a point query."""
-    if universe_depth == -1 or segment['cell_id'] < 0:
-        return segment
-    selected = None
-    for entry in segment.get('path', ()):
-        if entry['depth'] <= universe_depth:
-            selected = entry
-        else:
-            break
-    if selected is None:
-        return segment
-    remapped = dict(segment)
-    remapped['cell_id'] = selected['cell_id']
-    remapped['material_id'] = selected['material_id']
-    return remapped
-
-
-def _bidirectional_owner_disagreements(forward_segments, reverse_segments,
-                                       forward_start: float, reverse_start: float,
-                                       u_min: float, u_max: float):
-    """Yield world-coordinate intervals whose ray owners disagree.
-
-    Reverse-ray distances are mapped back into the forward coordinate system
-    before intersecting the two segment lists.  We intentionally compare the
-    continuous intervals, rather than their pixel coverage: rasterization can
-    otherwise turn harmless sub-pixel breakpoint differences into errors.
-    """
-    span = u_max - u_min
-    epsilon = max(1e-8, span * 1e-10)
-
-    def intervals(segments, start, reverse=False):
-        result = []
-        for segment in segments:
-            if reverse:
-                left = start - float(segment['t_exit'])
-                right = start - float(segment['t_enter'])
-            else:
-                left = start + float(segment['t_enter'])
-                right = start + float(segment['t_exit'])
-            left, right = max(u_min, left), min(u_max, right)
-            if right - left > epsilon:
-                path = segment.get('path')
-                owner = (('path', int(path[-1]['occurrence_key']))
-                         if path else ('cell', int(segment['cell_id'])))
-                result.append((left, right, owner))
-        # The reverse trace is emitted in decreasing world-coordinate order;
-        # both lists must be ordered left-to-right for the interval sweep.
-        return sorted(result)
-
-    forward = intervals(forward_segments, forward_start)
-    reverse = intervals(reverse_segments, reverse_start, reverse=True)
-    i = j = 0
-    while i < len(forward) and j < len(reverse):
-        f_left, f_right, f_owner = forward[i]
-        r_left, r_right, r_owner = reverse[j]
-        left, right = max(f_left, r_left), min(f_right, r_right)
-        if right - left > epsilon and f_owner != r_owner:
-            yield left, right
-        if f_right <= r_right + epsilon:
-            i += 1
-        if r_right <= f_right + epsilon:
-            j += 1
 
 
 def _collect_trace_surface_marker(markers: Dict[float, set], t: float,

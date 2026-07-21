@@ -647,3 +647,180 @@ static PyObject* AleaTHORSystem_raycast_hier_fast_batch(AleaTHORSystemObject* se
     for (Py_ssize_t i = 0; i < n; ++i) alea_raycast_result_free(results[i]);
     free(results); return batch;
 }
+
+/* Copy one compact native field into a NumPy array.  The compact batch result
+ * remains owned by libalea and is released immediately after conversion, so
+ * Python receives independently owned, contiguous buffers without creating a
+ * Python object for every ray segment. */
+static PyObject* compact_array_copy(const void* values, size_t count, int typenum) {
+    if (count > (size_t)NPY_MAX_INTP) {
+        PyErr_SetString(PyExc_OverflowError, "compact ray result is too large for NumPy");
+        return NULL;
+    }
+    npy_intp dims[1] = {(npy_intp)count};
+    PyArrayObject* array = (PyArrayObject*)PyArray_SimpleNew(1, dims, typenum);
+    if (!array) return NULL;
+    if (values && count > 0)
+        memcpy(PyArray_DATA(array), values, PyArray_NBYTES(array));
+    return (PyObject*)array;
+}
+
+static int compact_dict_add_array(PyObject* out, const char* key,
+                                  const void* values, size_t count, int typenum) {
+    PyObject* array = compact_array_copy(values, count, typenum);
+    if (!array) return -1;
+    int rc = PyDict_SetItemString(out, key, array);
+    Py_DECREF(array);
+    return rc;
+}
+
+static int compact_dict_add_size(PyObject* out, const char* key, size_t value) {
+    PyObject* number = PyLong_FromSize_t(value);
+    if (!number) return -1;
+    int rc = PyDict_SetItemString(out, key, number);
+    Py_DECREF(number);
+    return rc;
+}
+
+/* Compact arbitrary-plane ray slice.  This is deliberately separate from the
+ * legacy raycast_hier_fast_batch() method: it exposes CSR NumPy fields rather
+ * than list[ray][dict], and libalea performs row generation and U clipping. */
+static PyObject* AleaTHORSystem_trace_ray_slice_compact(AleaTHORSystemObject* self,
+                                                          PyObject* args,
+                                                          PyObject* kwds) {
+    PyObject *origin_obj, *normal_obj, *up_obj;
+    double u_min, u_max, v_min, v_max;
+    Py_ssize_t row_count;
+    int projected_depth = -1;
+    int include_paths = 0;
+    unsigned long long max_segments = 0, max_path_entries = 0, max_output_bytes = 0;
+    static char* kwlist[] = {
+        "origin", "normal", "up", "u_min", "u_max", "v_min", "v_max", "row_count",
+        "projected_depth", "include_paths", "max_segments", "max_path_entries",
+        "max_output_bytes", NULL
+    };
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOddddn|ipKKK", kwlist,
+                                     &origin_obj, &normal_obj, &up_obj,
+                                     &u_min, &u_max, &v_min, &v_max, &row_count,
+                                     &projected_depth, &include_paths,
+                                     &max_segments, &max_path_entries,
+                                     &max_output_bytes)) return NULL;
+    if (!self->sys) {
+        PyErr_SetString(PyExc_RuntimeError, "System not initialized");
+        return NULL;
+    }
+    if (row_count < 1) {
+        PyErr_SetString(PyExc_ValueError, "row_count must be positive");
+        return NULL;
+    }
+
+    double ox, oy, oz, nx, ny, nz, ux, uy, uz;
+    if (!PyArg_ParseTuple(origin_obj, "ddd", &ox, &oy, &oz) ||
+        !PyArg_ParseTuple(normal_obj, "ddd", &nx, &ny, &nz) ||
+        !PyArg_ParseTuple(up_obj, "ddd", &ux, &uy, &uz)) return NULL;
+
+    alea_slice_view_t view;
+    alea_slice_view_init(&view, ox, oy, oz, nx, ny, nz, ux, uy, uz,
+                         u_min, u_max, v_min, v_max);
+    alea_raycast_batch_options_t options = {
+        .struct_size = sizeof(options),
+        .fields = ALEA_RAY_BATCH_MATERIAL | ALEA_RAY_BATCH_DENSITY |
+                  ALEA_RAY_BATCH_SURFACES | ALEA_RAY_BATCH_RESOLUTION_FLAGS |
+                  ALEA_RAY_BATCH_PROJECTED_OWNER |
+                  (include_paths ? ALEA_RAY_BATCH_FULL_PATHS : 0),
+        .projected_depth = projected_depth,
+        .max_segments = (uint64_t)max_segments,
+        .max_path_entries = (uint64_t)max_path_entries,
+        .max_output_bytes = (uint64_t)max_output_bytes,
+    };
+    alea_raycast_batch_result_t* result = alea_raycast_batch_result_create();
+    if (!result) return PyErr_NoMemory();
+
+    int rc;
+    sighandler_func old_sigint = install_sigint();
+    Py_BEGIN_ALLOW_THREADS
+    rc = alea_trace_ray_slice_compact(self->sys, &view, (size_t)row_count,
+                                      &options, result);
+    Py_END_ALLOW_THREADS
+    if (restore_sigint(old_sigint)) {
+        alea_raycast_batch_result_destroy(result);
+        return NULL;
+    }
+    if (rc != 0) {
+        const char* detail = alea_error();
+        alea_raycast_batch_result_destroy(result);
+        PyErr_Format(PyExc_RuntimeError, "compact ray slice failed: %s",
+                     detail ? detail : "unknown libalea error");
+        return NULL;
+    }
+
+    size_t rays = alea_raycast_batch_ray_count(result);
+    size_t segments = alea_raycast_batch_segment_count(result);
+    size_t path_entries = alea_raycast_batch_path_entry_count(result);
+    PyObject* out = PyDict_New();
+    if (!out) goto failed;
+    if (compact_dict_add_array(out, "row_offsets",
+            alea_raycast_batch_ray_offsets(result), rays + 1, NPY_UINT64) != 0 ||
+        compact_dict_add_array(out, "u_enter",
+            alea_raycast_batch_t_enter(result), segments, NPY_DOUBLE) != 0 ||
+        compact_dict_add_array(out, "u_exit",
+            alea_raycast_batch_t_exit(result), segments, NPY_DOUBLE) != 0 ||
+        compact_dict_add_array(out, "cell_ids",
+            alea_raycast_batch_cell_ids(result), segments, NPY_INT32) != 0 ||
+        compact_dict_add_array(out, "material_ids",
+            alea_raycast_batch_material_ids(result), segments, NPY_INT32) != 0 ||
+        compact_dict_add_array(out, "densities",
+            alea_raycast_batch_densities(result), segments, NPY_DOUBLE) != 0 ||
+        compact_dict_add_array(out, "enter_surface_ids",
+            alea_raycast_batch_enter_surface_ids(result), segments, NPY_INT32) != 0 ||
+        compact_dict_add_array(out, "exit_surface_ids",
+            alea_raycast_batch_exit_surface_ids(result), segments, NPY_INT32) != 0 ||
+        compact_dict_add_array(out, "resolution_flags",
+            alea_raycast_batch_resolution_flags(result), segments, NPY_UBYTE) != 0 ||
+        compact_dict_add_array(out, "projected_cell_ids",
+            alea_raycast_batch_projected_cell_ids(result), segments, NPY_INT32) != 0 ||
+        compact_dict_add_array(out, "projected_material_ids",
+            alea_raycast_batch_projected_material_ids(result), segments, NPY_INT32) != 0 ||
+        compact_dict_add_array(out, "projected_universe_ids",
+            alea_raycast_batch_projected_universe_ids(result), segments, NPY_INT32) != 0 ||
+        compact_dict_add_array(out, "projected_fill_universes",
+            alea_raycast_batch_projected_fill_universes(result), segments, NPY_INT32) != 0 ||
+        compact_dict_add_array(out, "projected_depths",
+            alea_raycast_batch_projected_depths(result), segments, NPY_INT32) != 0 ||
+        compact_dict_add_array(out, "projected_is_lattice",
+            alea_raycast_batch_projected_is_lattice(result), segments, NPY_UBYTE) != 0 ||
+        compact_dict_add_array(out, "projected_occurrence_keys",
+            alea_raycast_batch_projected_occurrence_keys(result), segments, NPY_UINT64) != 0)
+        goto failed;
+    if (include_paths &&
+        (compact_dict_add_array(out, "segment_path_offsets",
+             alea_raycast_batch_segment_path_offsets(result), segments + 1, NPY_UINT64) != 0 ||
+         compact_dict_add_array(out, "path_cell_ids",
+             alea_raycast_batch_path_cell_ids(result), path_entries, NPY_INT32) != 0 ||
+         compact_dict_add_array(out, "path_material_ids",
+             alea_raycast_batch_path_material_ids(result), path_entries, NPY_INT32) != 0 ||
+         compact_dict_add_array(out, "path_universe_ids",
+             alea_raycast_batch_path_universe_ids(result), path_entries, NPY_INT32) != 0 ||
+         compact_dict_add_array(out, "path_fill_universes",
+             alea_raycast_batch_path_fill_universes(result), path_entries, NPY_INT32) != 0 ||
+         compact_dict_add_array(out, "path_depths",
+             alea_raycast_batch_path_depths(result), path_entries, NPY_INT32) != 0 ||
+         compact_dict_add_array(out, "path_is_lattice",
+             alea_raycast_batch_path_is_lattice(result), path_entries, NPY_UBYTE) != 0 ||
+         compact_dict_add_array(out, "path_lattice_origins_xyz",
+             alea_raycast_batch_path_lattice_origins_xyz(result), path_entries * 3, NPY_DOUBLE) != 0 ||
+         compact_dict_add_array(out, "path_occurrence_keys",
+             alea_raycast_batch_path_occurrence_keys(result), path_entries, NPY_UINT64) != 0))
+        goto failed;
+    if (compact_dict_add_size(out, "row_count", rays) != 0 ||
+        compact_dict_add_size(out, "segment_count", segments) != 0 ||
+        compact_dict_add_size(out, "path_entry_count", path_entries) != 0)
+        goto failed;
+    alea_raycast_batch_result_destroy(result);
+    return out;
+
+failed:
+    Py_XDECREF(out);
+    alea_raycast_batch_result_destroy(result);
+    return NULL;
+}

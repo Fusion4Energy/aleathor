@@ -25,6 +25,9 @@ class ViewerState:
     color_by: str = "material"
     line_by: Optional[str] = None
     universe_depth: int = -1
+    render_method: str = "grid"
+    ray_rows: int = 200
+    ray_max_segments: int = 0
     error_mode: str = "none"
     show_contours: bool = True
     label_by: str = "none"

@@ -18,6 +18,7 @@
 #include <Python.h>
 #include <structmember.h>
 #include <stdint.h>
+#include <string.h>
 #define NPY_NO_DEPRECATED_API NPY_1_7_API_VERSION
 #include <numpy/arrayobject.h>
 /* numpy/complex.h defines I as the imaginary-unit macro; libalea's public
@@ -782,6 +783,13 @@ static PyMethodDef AleaTHORSystem_methods[] = {
      METH_VARARGS | METH_KEYWORDS,
      "raycast_hier_fast_batch(origins, directions, t_max=0, include_paths=False) -> list[list[dict]]\n\n"
      "Trace independent rays in parallel using the hierarchical segment tracer."},
+    {"trace_ray_slice_compact", (PyCFunction)AleaTHORSystem_trace_ray_slice_compact,
+     METH_VARARGS | METH_KEYWORDS,
+     "trace_ray_slice_compact(origin, normal, up, u_min, u_max, v_min, v_max, row_count,\n"
+     "                        projected_depth=-1, include_paths=False, max_segments=0,\n"
+     "                        max_path_entries=0, max_output_bytes=0) -> dict[str, numpy.ndarray]\n\n"
+     "Trace an arbitrary-plane ray slice into compact CSR arrays. Distances are\n"
+     "clipped view-U coordinates; row_offsets indexes increasing-V rows."},
 
     /* Geometry validator */
     {"validate_geometry", (PyCFunction)AleaTHORSystem_validate_geometry,

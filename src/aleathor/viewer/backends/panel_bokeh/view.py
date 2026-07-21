@@ -180,7 +180,17 @@ if (root && document.fullscreenEnabled !== false) {
         update_plane_fields()
         plane = pn.Column(_select_widget(vm, "plane_mode", "Plane mode"), plane_fields)
 
+        ray_options = pn.Column()
+
+        def update_ray_options(_event=None):
+            ray_options.objects = ([_number_widget(vm, "ray_rows", "Ray rows"),
+                                    _number_widget(vm, "ray_max_segments", "Max intervals (0 = no limit)")]
+                                   if vm.render_method == "Ray trace" else [])
+
+        vm.param.watch(update_ray_options, "render_method")
+        update_ray_options()
         display = pn.Column(
+            _select_widget(vm, "render_method", "Render method"), ray_options,
             _select_widget(vm, "color_by", "Color by"), _select_widget(vm, "line_by", "Line by"),
             _number_widget(vm, "universe_depth", "Universe depth"),
             pn.pane.Markdown("#### Focus filter"),

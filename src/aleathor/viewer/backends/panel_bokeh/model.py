@@ -105,5 +105,8 @@ class ViewSnapshot:
     color_by: str
     line_by: Optional[str]
     universe_depth: int
+    render_method: str
+    ray_rows: int
+    ray_max_segments: int
     label_by: str
     label_min_pixels: int

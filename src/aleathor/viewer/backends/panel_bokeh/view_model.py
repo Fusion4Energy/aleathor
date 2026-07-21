@@ -44,6 +44,9 @@ class SliceViewModel(param.Parameterized):
     color_by = param.Selector(default="material", objects=["cell", "material", "density", "universe", "fill", "importance"])
     line_by = param.Selector(default="cell", objects=["cell", "material", "universe", "fill"])
     universe_depth = param.Integer(default=-1)
+    render_method = param.Selector(default="Grid", objects=["Grid", "Ray trace"])
+    ray_rows = param.Integer(default=200, bounds=(1, None))
+    ray_max_segments = param.Integer(default=0, bounds=(0, None))
     label_by = param.Selector(default="none", objects=["none", "cell", "material"])
     label_min_pixels = param.Integer(default=100, bounds=(0, None))
     inspect_u = param.Number(default=0.0)
@@ -90,7 +93,8 @@ class SliceViewModel(param.Parameterized):
     def _snapshot(self) -> ViewSnapshot:
         state = self.viewer.state
         return ViewSnapshot(self.viewer.plane, state.normalized_bounds(), state.color_by,
-                            state.line_by, state.universe_depth, state.label_by,
+                            state.line_by, state.universe_depth, state.render_method,
+                            state.ray_rows, state.ray_max_segments, state.label_by,
                             state.label_min_pixels)
 
     def _load_snapshot(self, snapshot: ViewSnapshot) -> None:
@@ -99,11 +103,16 @@ class SliceViewModel(param.Parameterized):
         self.viewer.state.color_by = snapshot.color_by
         self.viewer.state.line_by = snapshot.line_by
         self.viewer.state.universe_depth = snapshot.universe_depth
+        self.viewer.state.render_method = snapshot.render_method
+        self.viewer.state.ray_rows = snapshot.ray_rows
+        self.viewer.state.ray_max_segments = snapshot.ray_max_segments
         self.viewer.state.label_by = snapshot.label_by
         self.viewer.state.label_min_pixels = snapshot.label_min_pixels
         self._sync_bounds(snapshot.bounds)
         self.color_by, self.line_by = snapshot.color_by, snapshot.line_by or "cell"
         self.universe_depth = snapshot.universe_depth
+        self.render_method = "Ray trace" if snapshot.render_method == "ray" else "Grid"
+        self.ray_rows, self.ray_max_segments = snapshot.ray_rows, snapshot.ray_max_segments
         self.label_by, self.label_min_pixels = snapshot.label_by, snapshot.label_min_pixels
         plane = snapshot.plane
         if plane.axis is not None:
@@ -145,6 +154,9 @@ class SliceViewModel(param.Parameterized):
             self.viewer.state.color_by = self.color_by
             self.viewer.state.line_by = self.line_by
             self.viewer.state.universe_depth = self.universe_depth
+            self.viewer.state.render_method = "ray" if self.render_method == "Ray trace" else "grid"
+            self.viewer.state.ray_rows = self.ray_rows
+            self.viewer.state.ray_max_segments = self.ray_max_segments
             self.viewer.state.label_by = self.label_by
             self.viewer.state.label_min_pixels = self.label_min_pixels
             if plane:
@@ -417,6 +429,9 @@ class SliceViewModel(param.Parameterized):
             "color_by": snapshot.color_by,
             "line_by": snapshot.line_by,
             "universe_depth": snapshot.universe_depth,
+            "render_method": self.viewer.state.render_method,
+            "ray_rows": self.viewer.state.ray_rows,
+            "ray_max_segments": self.viewer.state.ray_max_segments,
             "label_by": snapshot.label_by,
             "label_min_pixels": snapshot.label_min_pixels,
             "filter": {

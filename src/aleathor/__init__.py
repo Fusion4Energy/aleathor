@@ -101,7 +101,10 @@ from .nucdata import (
 )
 
 from .viewer import (
+    RaySliceResult,
+    SlicePlane,
     SliceViewer,
+    trace_ray_slice,
     viewer,
 )
 
@@ -290,6 +293,9 @@ __all__ = [
     'parse_zaid',
     'reaction_classify',
     # Viewer
+    'RaySliceResult',
+    'SlicePlane',
     'SliceViewer',
+    'trace_ray_slice',
     'viewer',
 ]

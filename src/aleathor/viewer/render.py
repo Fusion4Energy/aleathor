@@ -15,6 +15,7 @@ import numpy as np
 from .cache import GridCache
 from .colors import ColorMapper, LegendEntry, ensure_cell_fields
 from .plane import SlicePlane
+from .ray_slice import RaySliceResult, trace_ray_slice
 
 
 @dataclass(frozen=True)
@@ -26,6 +27,9 @@ class RenderRequest:
     color_by: str = "material"
     line_by: Optional[str] = None
     universe_depth: int = -1
+    render_method: str = "grid"
+    ray_rows: int = 200
+    ray_max_segments: int = 0
     error_mode: str = "none"
     max_pixels: int = 1_000_000
     show_contours: bool = True
@@ -80,6 +84,7 @@ class SliceRenderService:
         phase_started = perf_counter()
         grid = self._sample_grid(request, resolution)
         sample_s = perf_counter() - phase_started
+        sampled_resolution = _grid_resolution(grid, resolution)
         phase_started = perf_counter()
         image, legend = self.color_mapper.map_grid(
             self.model, grid, color_by=request.color_by)
@@ -106,8 +111,8 @@ class SliceRenderService:
             legend=legend,
             stats=RenderStats(
                 elapsed_s=perf_counter() - started,
-                resolution=resolution,
-                cells_sampled=resolution[0] * resolution[1],
+                resolution=sampled_resolution,
+                cells_sampled=sampled_resolution[0] * sampled_resolution[1],
                 sample_s=sample_s,
                 color_s=color_s,
                 contours_s=contours_s,
@@ -126,6 +131,15 @@ class SliceRenderService:
         request: RenderRequest,
         resolution: Tuple[int, int],
     ) -> Dict[str, Any]:
+        if request.render_method == "ray":
+            ray_rows = max(1, int(request.ray_rows))
+            ray_result = trace_ray_slice(
+                self.model, request.plane, request.bounds, n_rays=ray_rows,
+                universe_depth=request.universe_depth,
+                max_segments=max(0, int(request.ray_max_segments)))
+            return ray_slice_grid(ray_result, resolution[0])
+        if request.render_method != "grid":
+            raise ValueError("render_method must be 'grid' or 'ray'")
         plane = request.plane
         if plane.axis is not None:
             return self.model.slice.grid(
@@ -147,6 +161,62 @@ class SliceRenderService:
             universe_depth=request.universe_depth,
             error_mode=request.error_mode,
         )
+
+
+def ray_slice_grid(result: RaySliceResult, n_u: int) -> Dict[str, Any]:
+    """Rasterize compact U intervals for the shared viewer presentation path."""
+    n_u = int(n_u)
+    if n_u < 1:
+        raise ValueError("ray-slice raster width must be positive")
+    n_v = result.row_count
+    u_min, u_max, v_min, v_max = result.bounds
+    shape = (n_v, n_u)
+    fields = {
+        "cell_ids": np.full(shape, -1, dtype=np.intc),
+        "material_ids": np.zeros(shape, dtype=np.intc),
+        "densities": np.zeros(shape, dtype=float),
+        "universe_ids": np.full(shape, -1, dtype=np.intc),
+        "fill_universe_ids": np.zeros(shape, dtype=np.intc),
+        "importances": np.zeros(shape, dtype=float),
+        "errors": np.zeros(shape, dtype=np.uint8),
+    }
+    interval_fields = {
+        "cell_ids": result.projected_cell_ids,
+        "material_ids": result.projected_material_ids,
+        "densities": result.densities,
+        "universe_ids": result.projected_universe_ids,
+        "fill_universe_ids": result.projected_fill_universes,
+        "importances": result.importances,
+    }
+    du = (u_max - u_min) / n_u
+    for row in range(n_v):
+        for index in range(*result.row_slice(row).indices(result.segment_count)):
+            left, right = result.u_enter[index], result.u_exit[index]
+            lo = max(0, int(np.ceil((left - u_min) / du - 0.5)))
+            hi = min(n_u, int(np.ceil((right - u_min) / du - 0.5)))
+            if hi <= lo:
+                continue
+            for name, values in interval_fields.items():
+                fields[name][row, lo:hi] = values[index]
+            if result.resolution_flags[index] & 0x1:
+                fields["errors"][row, lo:hi] = 3
+    return {
+        "nu": n_u, "nv": n_v,
+        "u_min": u_min, "u_max": u_max, "v_min": v_min, "v_max": v_max,
+        **{name: values.reshape(-1) for name, values in fields.items()},
+    }
+
+
+def _grid_resolution(grid: Dict[str, Any], fallback: Tuple[int, int]) -> Tuple[int, int]:
+    if "nu" in grid and "nv" in grid:
+        return int(grid["nu"]), int(grid["nv"])
+    if "nx" in grid and "ny" in grid:
+        return int(grid["nx"]), int(grid["ny"])
+    if "nx" in grid and "nz" in grid:
+        return int(grid["nx"]), int(grid["nz"])
+    if "ny" in grid and "nz" in grid:
+        return int(grid["ny"]), int(grid["nz"])
+    return fallback
 
 
 def grid_array(grid: Dict[str, Any], key: str) -> np.ndarray:
