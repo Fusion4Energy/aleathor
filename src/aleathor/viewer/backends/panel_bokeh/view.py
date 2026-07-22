@@ -31,7 +31,7 @@ class PanelBokehView:
         self.status = None
         self.selection_text = None
         self.collection_text = None
-        self.legend = None
+        self.catalog_detail = None
         self.plot_pane = None
         self.rail = None
         self._ranges_updating = False
@@ -99,12 +99,16 @@ class PanelBokehView:
         self.collection_text = pn.pane.Markdown(
             self.vm.collection_text, sizing_mode="stretch_width", min_width=0,
             styles={"overflow-wrap": "anywhere"})
-        self.legend = pn.pane.Markdown(_legend_text(result.legend))
+        # Temporarily disabled with the catalogue sections.
+        # self.catalog_detail = pn.pane.Markdown(
+        #     self.vm.catalog_detail_text, sizing_mode="stretch_width", min_width=0,
+        #     styles={"overflow-wrap": "anywhere"})
         self.plot_pane = pn.pane.Bokeh(self.figure, sizing_mode="fixed")
         self.vm.param.watch(self._result_changed, "render_result")
         self.vm.param.watch(lambda event: self._set_status(event.new), "status_text")
         self.vm.param.watch(lambda event: self._set_selection_text(event.new), "selection_text")
         self.vm.param.watch(lambda event: self._set_collection_text(event.new), "collection_text")
+        # self.vm.param.watch(lambda event: self._set_catalog_detail(event.new), "catalog_detail_text")
         self.vm.param.watch(lambda _event: self._sync_selection_markers(), "selection_revision")
 
         controls = self._controls()
@@ -113,6 +117,9 @@ class PanelBokehView:
             pn.pane.Markdown("**Selection**", width=80),
             pn.Column(self.selection_text, self.collection_text, sizing_mode="stretch_width", min_width=0),
             css_classes=["aleathor-panel-selection"], sizing_mode="stretch_width")
+        # catalog_detail = pn.Row(
+        #     pn.pane.Markdown("**Details**", width=80), self.catalog_detail,
+        #     css_classes=["aleathor-panel-selection"], sizing_mode="stretch_width")
         status_row = pn.Row(self.status, sizing_mode="stretch_width", min_height=28)
         stage = pn.Column(self.plot_pane, status_row, selection_bar,
                           css_classes=["aleathor-panel-stage"], sizing_mode="stretch_width", min_width=0)
@@ -121,8 +128,7 @@ class PanelBokehView:
         topbar = self._topbar(toggle)
         main = pn.FlexBox(self.rail, stage, flex_wrap="nowrap", align_items="flex-start", gap="12px",
                           css_classes=["aleathor-panel-main"], sizing_mode="stretch_width")
-        details = pn.Accordion(("Legend", self.legend), active=[], css_classes=["aleathor-panel-details"])
-        return pn.Column(topbar, main, details, css_classes=["aleathor-panel-root"], sizing_mode="stretch_width")
+        return pn.Column(topbar, main, css_classes=["aleathor-panel-root"], sizing_mode="stretch_width")
 
     def _topbar(self, toggle):
         pn = self.pn
@@ -168,7 +174,39 @@ if (root && document.fullscreenEnabled !== false) {
             *sections, active=[0], toggle=True, width=275, css_classes=["aleathor-panel-controls"])
         apply_changes = pn.widgets.Button(name="Apply changes", button_type="primary", width=230)
         apply_changes.on_click(lambda _event: self.vm.apply(plane=True))
+        # Temporarily disabled catalogue sections.  Keep the implementation
+        # below while the Cells/Surfaces/Materials presentation is refined.
+        # catalogue = pn.Accordion(
+        #     ("Cells", self._catalog_controls("cell")),
+        #     ("Surfaces", self._catalog_controls("surface")),
+        #     ("Materials", self._catalog_controls("material")),
+        #     active=[], css_classes=["aleathor-panel-details"])
         return pn.Column(accordion, apply_changes)
+
+    def _catalog_controls(self, kind):
+        """Build an exact-ID lookup that keeps catalogue data server-side."""
+        pn, vm = self.pn, self.vm
+        title = kind.title()
+        query = pn.widgets.TextInput(name="{} ID".format(title), placeholder="Enter an exact ID", width=230)
+        matches = pn.Column(pn.pane.Markdown("Enter an ID to look it up."), sizing_mode="stretch_width")
+
+        def update_matches(event=None):
+            identifier = vm.catalog_match(kind, query.value)
+            if identifier is None:
+                message = "Enter an exact ID to look it up." if not query.value.strip() else "No matching {}.".format(kind)
+                matches.objects = [pn.pane.Markdown(message)]
+                return
+            button = pn.widgets.Button(name="{} {}".format(title, identifier), width=230)
+
+            def select_item(_event, item_id=identifier):
+                vm.select_catalog_item(kind, item_id)
+                self._set_catalog_detail(vm.catalog_detail_text)
+
+            button.on_click(select_item)
+            matches.objects = [button]
+
+        query.param.watch(update_matches, "value")
+        return pn.Column(query, matches)
 
     def _plane_controls(self):
         pn, vm = self.pn, self.vm
@@ -410,7 +448,6 @@ if (root && document.fullscreenEnabled !== false) {
             self.figure.y_range.start, self.figure.y_range.end = result.extent[2:]
         finally:
             self._ranges_updating = False
-        self.legend.object = _legend_text(result.legend)
         self.figure.xaxis.axis_label, self.figure.yaxis.axis_label = _axis_labels(self.vm.viewer.plane)
 
     def _set_status(self, value):
@@ -424,6 +461,10 @@ if (root && document.fullscreenEnabled !== false) {
     def _set_collection_text(self, value):
         if self.collection_text is not None:
             self.collection_text.object = value
+
+    def _set_catalog_detail(self, value):
+        if self.catalog_detail is not None:
+            self.catalog_detail.object = value
 
     def update_image(self, result):
         self._result_changed(type("Event", (), {"new": result})())

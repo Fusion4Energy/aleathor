@@ -30,9 +30,7 @@ class PanelBokehBackend:
             self.view_model.set_external_result(result)
 
     def update_legend(self, legend):
-        if self.view is not None and self.view.legend is not None:
-            from .view import _legend_text
-            self.view.legend.object = _legend_text(legend)
+        """Compatibility hook; the Panel/Bokeh backend no longer shows a legend."""
 
     def set_busy(self, busy: bool) -> None:
         if busy and self.view_model is not None:

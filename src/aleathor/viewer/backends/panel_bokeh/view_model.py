@@ -72,6 +72,7 @@ class SliceViewModel(param.Parameterized):
     status_text = param.String(default="")
     selection_text = param.String(default="No point selected.")
     collection_text = param.String(default="Collected: 0 points · Groups: none")
+    catalog_detail_text = param.String(default="No catalogue item selected.")
     saved_views_text = param.String(default="Saved views: none")
     selection_revision = param.Integer(default=0, precedence=-1)
     render_result = param.Parameter(default=None, precedence=-1)
@@ -273,6 +274,46 @@ class SliceViewModel(param.Parameterized):
             self._refresh_collection_text()
         except (RuntimeError, ValueError) as exc:
             self.selection_text = "Inspection failed: {}".format(exc)
+
+    def catalog_match(self, kind: str, text: str):
+        """Return at most one exact ID match without exposing a catalogue."""
+        value = text.strip()
+        if not value:
+            return None
+        try:
+            identifier = int(value)
+            self._catalog_item(kind, identifier)
+        except (KeyError, TypeError, ValueError):
+            return None
+        return identifier
+
+    def select_catalog_item(self, kind: str, identifier: int) -> None:
+        """Load and format exactly one requested model definition."""
+        try:
+            item = self._catalog_item(kind, int(identifier))
+            self.catalog_detail_text = _catalog_detail(
+                kind, item, self.viewer.render_service.color_mapper)
+        except (KeyError, RuntimeError, TypeError, ValueError) as exc:
+            self.catalog_detail_text = "Lookup failed: {}".format(exc)
+
+    def _catalog_item(self, kind: str, identifier: int):
+        model = self.viewer.model
+        if kind == "cell":
+            return model.get_cell(identifier)
+        if kind == "material":
+            return model.get_material(identifier)
+        if kind == "surface":
+            surface = model._surfaces.get(identifier)
+            if surface is not None:
+                return surface
+            model._ensure_sys()
+            from ...io import _build_surface_from_node
+            surface = _build_surface_from_node(model._sys, identifier)
+            if surface is None:
+                raise KeyError("Surface {} not found".format(identifier))
+            model._surfaces[identifier] = surface
+            return surface
+        raise ValueError("unknown catalogue kind: {}".format(kind))
 
     def export_png(self) -> None:
         self.is_rendering = True
@@ -623,6 +664,102 @@ def _selection_text(info) -> str:
     if path:
         rows.append("**Path:** {}".format(path))
     return "  \n".join(rows)
+
+
+def _catalog_detail(kind: str, item, color_mapper) -> str:
+    """Format one on-demand catalogue item using portable MCNP-style text."""
+    if kind == "cell":
+        color = _color_swatch(color_mapper._color_for("cell", int(item.id)))
+        density_unit = item.density_unit.replace("g/cm3", "g/cm³")
+        card = _mcnp_cell_card(item)
+        rows = [
+            "### Cell {}".format(item.id),
+            "**Color:** {}".format(color),
+            "**Material:** `{}`".format(item.material),
+            "**Density:** `{} {}`".format(item.density, density_unit),
+            "**Universe:** `{}`".format(item.universe),
+            "**Fill:** `{}`".format(item.fill if item.fill is not None else "none"),
+            "**Bounding box:** `{}`".format(_format_bounds(item.bounds)),
+        ]
+        if item.name:
+            rows.append("**Name:** `{}`".format(item.name))
+        rows.append("**Definition (MCNP):**  \n```text\n{}\n```".format(card))
+        return "  \n".join(rows)
+    if kind == "material":
+        color = _color_swatch(color_mapper._color_for("material", int(item.id)))
+        rows = [
+            "### Material {}".format(item.id),
+            "**Color:** {}".format(color),
+        ]
+        if item.name:
+            rows.append("**Name:** `{}`".format(item.name))
+        if item.density is not None:
+            rows.append("**Density:** `{}`".format(item.density))
+        fraction_kind = "Weight" if item.weight_fractions else "Atom"
+        rows.extend((
+            "**Composition ({} %):**".format(fraction_kind),
+            _material_composition_table(item),
+        ))
+        return "  \n".join(rows)
+    if kind == "surface":
+        return "  \n".join((
+            "### Surface {}".format(item.id),
+            "**Definition (MCNP):**  \n```text\n{}\n```".format(_mcnp_surface_card(item)),
+        ))
+    raise ValueError("unknown catalogue kind: {}".format(kind))
+
+
+def _color_swatch(rgba) -> str:
+    red, green, blue, alpha = (int(value) for value in rgba)
+    return (
+        '<span style="display:inline-block;width:1em;height:1em;vertical-align:-0.15em;'
+        'border:1px solid #64748b;background:rgba({},{},{},{});"></span> `{}`'
+    ).format(red, green, blue, alpha / 255.0, "#{:02X}{:02X}{:02X}".format(red, green, blue))
+
+
+def _mcnp_cell_card(cell) -> str:
+    """Return the selected cell as a compact, standard MCNP cell card."""
+    density = -abs(float(cell.density)) if cell.density_unit == "g/cm3" else abs(float(cell.density))
+    fields = [str(cell.id), str(cell.material)]
+    if cell.material:
+        fields.append("{:.8g}".format(density))
+    fields.append(cell.expr(style="mcnp"))
+    if cell.universe:
+        fields.append("u={}".format(cell.universe))
+    if cell.fill is not None:
+        fields.append("fill={}".format(cell.fill))
+    if float(cell.importance) != 1.0:
+        fields.append("imp:n={:.8g}".format(cell.importance))
+    return " ".join(fields)
+
+
+def _format_bounds(bounds) -> str:
+    """Format an axis-aligned 3D bounding box compactly for the details pane."""
+    xmin, xmax, ymin, ymax, zmin, zmax = (float(value) for value in bounds)
+    return "x=[{:.6g}, {:.6g}], y=[{:.6g}, {:.6g}], z=[{:.6g}, {:.6g}]".format(
+        xmin, xmax, ymin, ymax, zmin, zmax)
+
+
+def _mcnp_surface_card(surface) -> str:
+    surface_type = surface._get_type()
+    parameters = " ".join("{:.8g}".format(float(value)) for value in surface._get_params())
+    return "{} {}{}".format(surface.id, surface_type, " " + parameters if parameters else "")
+
+
+def _material_composition_table(material) -> str:
+    """Return a compact Markdown composition table for one selected material."""
+    entries = []
+    for nuclide in material.nuclides:
+        label = str(nuclide["zaid"]) + "." + (nuclide.get("library") or "")
+        entries.append((label, float(nuclide["fraction"]) * 100.0))
+    for element in material.elements:
+        label = "Element Z={}{}".format(int(element["Z"]), element.get("library") or "")
+        entries.append((label, float(element["fraction"]) * 100.0))
+    if not entries:
+        return "No nuclides defined."
+    rows = ["| Nuclide | Percentage |", "| --- | ---: |"]
+    rows.extend("| `{}` | `{:.5e}%` |".format(label, fraction) for label, fraction in entries)
+    return "\n".join(rows)
 
 
 def _parse_ids(value: str) -> Tuple[int, ...]:
