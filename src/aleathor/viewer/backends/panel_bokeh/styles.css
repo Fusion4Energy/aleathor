@@ -20,14 +20,16 @@
   background: #fff; border: 1px dotted #d9dde3; border-radius: 1px;
 }
 .aleathor-panel-controls { min-width: 0; }
-.aleathor-panel-stage { flex: 1 1 480px; min-width: 0; overflow: auto; align-items: center; }
+.aleathor-panel-stage {
+  flex: 1 1 480px; min-width: 0; overflow-y: auto; overflow-x: hidden; align-items: center;
+}
 
 /* Persistent feedback below the plot; details such as legend remain optional. */
 .aleathor-panel-selection {
   margin-top: 4px; padding: 4px 8px; min-height: 32px;
   overflow-x: hidden; background: #fff; border: 1px solid #d9dde3; border-radius: 4px;
 }
-.aleathor-panel-status { margin-top: 4px; color: #334155; }
+.aleathor-panel-status { margin-top: 4px; min-height: 24px; color: #334155; }
 .aleathor-panel-details { margin-top: 8px; }
 @media screen and (max-width: 900px) {
   .aleathor-panel-main { flex-direction: column !important; flex-wrap: wrap !important; }

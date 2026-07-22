@@ -296,9 +296,6 @@ def _capped_resolution(
     return max(1, int(width * factor)), max(1, int(height * factor))
 
 
-_VECTOR_CONTOUR_SEGMENT_LIMIT = 10_000
-
-
 def _grid_boundary_masks(
     grid: Dict[str, Any], color_by: str, model=None,
 ) -> Tuple[np.ndarray, np.ndarray]:
@@ -316,31 +313,51 @@ def _boundary_masks_to_segments(
     vertical: np.ndarray,
     h_min: float, h_max: float, v_min: float, v_max: float,
 ) -> List[Tuple[Tuple[float, float], Tuple[float, float]]]:
-    """Convert boundary masks to Bokeh's small-vector contour format."""
+    """Convert boundary masks to compact, geometry-equivalent line runs.
+
+    A sampled contour commonly contains hundreds of adjacent pixel edges on
+    the same straight boundary.  Keeping every edge as a separate glyph is
+    needlessly expensive in browser renderers.  Joining consecutive true
+    mask entries preserves the exact sampled contour while greatly reducing
+    the number of vector segments sent to Bokeh.
+    """
     n_vert = horizontal.shape[0] + 1
     n_horiz = horizontal.shape[1] if horizontal.ndim == 2 else vertical.shape[1] + 1
     dx = (h_max - h_min) / n_horiz
     dy = (v_max - v_min) / n_vert
     segments: List[Tuple[Tuple[float, float], Tuple[float, float]]] = []
 
-    # Horizontal boundary segments between vertically adjacent cells. np.nonzero
-    # returns indices in row-major (y, x) order, matching the original loops.
-    if horizontal.size:
-        yb, xb = np.nonzero(horizontal)
-        x0 = (h_min + xb * dx).tolist()
-        x1 = (h_min + (xb + 1) * dx).tolist()
-        yv = (v_min + (yb + 1) * dy).tolist()
-        segments.extend(zip(zip(x0, yv), zip(x1, yv)))
+    # Horizontal runs between vertically adjacent cells.
+    for row, mask in enumerate(horizontal):
+        y = v_min + (row + 1) * dy
+        for start, stop in _true_runs(mask):
+            segments.append((
+                (h_min + start * dx, y),
+                (h_min + stop * dx, y),
+            ))
 
-    # Vertical boundary segments between horizontally adjacent cells.
-    if vertical.size:
-        yb, xb = np.nonzero(vertical)
-        xh = (h_min + (xb + 1) * dx).tolist()
-        y0 = (v_min + yb * dy).tolist()
-        y1 = (v_min + (yb + 1) * dy).tolist()
-        segments.extend(zip(zip(xh, y0), zip(xh, y1)))
+    # Vertical runs between horizontally adjacent cells.  Iterating columns
+    # allows consecutive edges in Y to become one segment.
+    for column, mask in enumerate(vertical.T):
+        x = h_min + (column + 1) * dx
+        for start, stop in _true_runs(mask):
+            segments.append((
+                (x, v_min + start * dy),
+                (x, v_min + stop * dy),
+            ))
 
     return segments
+
+
+def _true_runs(mask: np.ndarray) -> List[Tuple[int, int]]:
+    """Return half-open ranges covering consecutive true values in a row."""
+    values = np.asarray(mask, dtype=bool).reshape(-1)
+    if not values.size:
+        return []
+    padded = np.concatenate(([False], values, [False]))
+    transitions = np.flatnonzero(padded[1:] != padded[:-1])
+    return [(int(start), int(stop))
+            for start, stop in transitions.reshape(-1, 2)]
 
 
 def _grid_contour_segments(
@@ -371,14 +388,19 @@ def _render_contours(
     image: np.ndarray, grid: Dict[str, Any], color_by: str, model,
     mode: str,
 ) -> Tuple[List[Tuple[Tuple[float, float], Tuple[float, float]]], str]:
-    """Render contours as Bokeh vectors or raster pixels according to policy."""
+    """Render contours as vectors unless raster output is explicitly requested.
+
+    The former automatic 10,000-edge cutoff embedded one-pixel contour marks
+    in the RGBA image.  Browser resampling could then erase parts of those
+    marks.  Compact collinear runs keep the vector path practical without a
+    representation change that depends on model complexity.
+    """
     mode = str(mode).lower()
     if mode not in {"auto", "vector", "raster"}:
         raise ValueError("contour_mode must be 'auto', 'vector', or 'raster'")
     horizontal, vertical = _grid_boundary_masks(grid, color_by, model)
-    count = int(horizontal.sum() + vertical.sum())
     if mode == "auto":
-        mode = "raster" if count > _VECTOR_CONTOUR_SEGMENT_LIMIT else "vector"
+        mode = "vector"
     if mode == "raster":
         _composite_raster_contours(image, horizontal, vertical)
         return [], "raster"

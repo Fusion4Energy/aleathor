@@ -10,7 +10,7 @@ from importlib import resources
 
 import numpy as np
 
-from .model import frame_size
+from .model import frame_size, vertical_angle_plane
 
 
 class PanelBokehView:
@@ -18,13 +18,16 @@ class PanelBokehView:
         self.vm = view_model
         self.pn = None
         self.figure = None
+        self._column_data_source = None
         self.source = None
         self.contours = None
         self.validation = None
         self.labels = None
         self.surface_labels = None
         self.selection = None
+        self.image_renderer = None
         self.contour_renderer = None
+        self.validation_renderer = None
         self.status = None
         self.selection_text = None
         self.collection_text = None
@@ -40,6 +43,7 @@ class PanelBokehView:
         from bokeh.plotting import figure
 
         self.pn = pn
+        self._column_data_source = ColumnDataSource
         pn.extension(raw_css=[resources.files(__package__).joinpath("styles.css").read_text()])
         result = self.vm.render_result
         self.source = ColumnDataSource(_image_data(result))
@@ -63,13 +67,16 @@ class PanelBokehView:
         self.figure.xaxis.axis_label, self.figure.yaxis.axis_label = _axis_labels(self.vm.viewer.plane)
         self.figure.grid.grid_line_alpha = 0.25
         self.figure.grid.grid_line_dash = "dotted"
-        image = self.figure.image_rgba(image="image", x="x", y="y", dw="dw", dh="dh", source=self.source)
-        image.level = "image"
-        self.contour_renderer = self.figure.multi_line(xs="xs", ys="ys", source=self.contours,
-                                                        line_color="black", line_width=1.25)
-        self.figure.quad(left="left", right="right", bottom="bottom", top="top", source=self.validation,
-                         fill_color="#ff3d3d", fill_alpha=0.42, line_color="#ff3d3d", line_alpha=0.9,
-                         line_width=1.0)
+        self.image_renderer = self.figure.image_rgba(
+            image="image", x="x", y="y", dw="dw", dh="dh", source=self.source)
+        self.image_renderer.level = "image"
+        self.contour_renderer = self.figure.segment(
+            x0="x0", y0="y0", x1="x1", y1="y1", source=self.contours,
+            line_color="black", line_width=1.25, line_cap="square")
+        self.validation_renderer = self.figure.quad(
+            left="left", right="right", bottom="bottom", top="top", source=self.validation,
+            fill_color="#ff3d3d", fill_alpha=0.42, line_color="#ff3d3d", line_alpha=0.9,
+            line_width=1.0)
         self.label_renderer = self.figure.text(x="x", y="y", text="text", source=self.labels, text_color="white",
                                                text_align="center", text_baseline="middle", background_fill_color="black",
                                                background_fill_alpha=0.45, text_font_size="{}pt".format(result.label_font_size))
@@ -83,7 +90,9 @@ class PanelBokehView:
         self.figure.on_event(RangesUpdate, self._ranges_changed)
         self.figure.on_event(Tap, self._tap)
 
-        self.status = pn.pane.Markdown(self.vm.status_text, css_classes=["aleathor-panel-status"])
+        self.status = pn.pane.Markdown(
+            self.vm.status_text, css_classes=["aleathor-panel-status"],
+            sizing_mode="stretch_width", min_height=28)
         self.selection_text = pn.pane.Markdown(
             self.vm.selection_text, sizing_mode="stretch_width", min_width=0,
             styles={"overflow-wrap": "anywhere"})
@@ -104,7 +113,8 @@ class PanelBokehView:
             pn.pane.Markdown("**Selection**", width=80),
             pn.Column(self.selection_text, self.collection_text, sizing_mode="stretch_width", min_width=0),
             css_classes=["aleathor-panel-selection"], sizing_mode="stretch_width")
-        stage = pn.Column(self.plot_pane, self.status, selection_bar,
+        status_row = pn.Row(self.status, sizing_mode="stretch_width", min_height=28)
+        stage = pn.Column(self.plot_pane, status_row, selection_bar,
                           css_classes=["aleathor-panel-stage"], sizing_mode="stretch_width", min_width=0)
         toggle = pn.widgets.Toggle(name="Controls", value=True)
         toggle.param.watch(lambda event: setattr(self.rail, "visible", event.new), "value")
@@ -141,24 +151,51 @@ if (root && document.fullscreenEnabled !== false) {
                           flex_wrap="wrap", gap="6px", css_classes=["aleathor-panel-topbar"])
 
     def _controls(self):
+        """Compose controls; each section owns its widgets and local watchers."""
+        pn = self.pn
+        sections = (
+            ("Plane", self._plane_controls()),
+            ("Viewport", self._viewport_controls()),
+            ("Display", self._display_controls()),
+            ("Labels", self._label_controls()),
+            ("Filters", self._filter_controls()),
+            ("Errors & Diagnostics", self._diagnostic_controls()),
+            ("Inspect & Collection", self._inspection_controls()),
+            ("Views", self._view_controls()),
+            ("Export", self._export_controls()),
+        )
+        accordion = pn.Accordion(
+            *sections, active=[0], toggle=True, width=275, css_classes=["aleathor-panel-controls"])
+        apply_changes = pn.widgets.Button(name="Apply changes", button_type="primary", width=230)
+        apply_changes.on_click(lambda _event: self.vm.apply(plane=True))
+        return pn.Column(accordion, apply_changes)
+
+    def _plane_controls(self):
         pn, vm = self.pn, self.vm
         plane_fields = pn.Column()
-        vertical_summary = pn.pane.Markdown()
+        basis_summary = pn.pane.Markdown()
 
-        def update_vertical_summary(_event=None):
-            if vm.plane_mode != "Vertical angle":
+        def update_basis_summary(_event=None):
+            if vm.plane_mode == "Axis":
+                basis_summary.object = ""
                 return
             try:
                 plane = vm.draft_plane()
-                origin = plane.origin
-                right = tuple(plane.to_world(1.0, 0.0)[index] - origin[index] for index in range(3))
-                up = tuple(plane.to_world(0.0, 1.0)[index] - origin[index] for index in range(3))
-                vertical_summary.object = (
-                    "Angle defines positive screen-U.  \n"
-                    "U = `{}`  \nV = `{}`  \nN = `{}`".format(
-                        _format_vector(right), _format_vector(up), _format_vector(plane.normal)))
+                basis_summary.object = _basis_text(plane)
             except (TypeError, ValueError) as exc:
-                vertical_summary.object = "Invalid vertical plane: `{}`".format(exc)
+                basis_summary.object = "Invalid plane: `{}`".format(exc)
+
+        def sync_manual_basis(event):
+            """Carry the current plane basis into Manual mode's N and V inputs."""
+            if event.new != "Manual" or event.old == "Manual":
+                return
+            if event.old == "Vertical angle":
+                plane = vertical_angle_plane(vm.origin, vm.vertical_axis, vm.vertical_angle)
+                normal, up = plane.normal, plane.up
+            else:
+                normal, up = _axis_basis_for_manual(vm.axis)
+            vm.normal_x, vm.normal_y, vm.normal_z = normal
+            vm.up_x, vm.up_y, vm.up_z = up
 
         # Construct each mode only once. Recreating parameter widgets on every
         # mode change created accumulating bindings and visible notebook lag.
@@ -168,10 +205,11 @@ if (root && document.fullscreenEnabled !== false) {
         )
         vertical_fields = pn.Column(
             _vector_widgets(vm, "origin"), _select_widget(vm, "vertical_axis", "Vertical axis"),
-            _number_widget(vm, "vertical_angle", "Angle (°)"), vertical_summary,
+            _number_widget(vm, "vertical_angle", "Angle (°)"),
         )
         manual_fields = pn.Column(
-            _vector_widgets(vm, "origin"), _vector_widgets(vm, "normal"), _vector_widgets(vm, "up"),
+            _vector_widgets(vm, "origin"), _vector_widgets(vm, "normal", "N"),
+            _vector_widgets(vm, "up", "V"),
         )
         fields_by_mode = {
             "Axis": axis_fields,
@@ -181,14 +219,20 @@ if (root && document.fullscreenEnabled !== false) {
 
         def update_plane_fields(_event=None):
             plane_fields.objects = [fields_by_mode[vm.plane_mode]]
+            if vm.plane_mode != "Axis":
+                plane_fields.append(basis_summary)
 
+        vm.param.watch(sync_manual_basis, "plane_mode")
         vm.param.watch(update_plane_fields, "plane_mode")
-        vm.param.watch(update_vertical_summary, [
-            "plane_mode", "origin_x", "origin_y", "origin_z", "vertical_axis", "vertical_angle"])
-        update_vertical_summary()
+        vm.param.watch(update_basis_summary, [
+            "plane_mode", "origin_x", "origin_y", "origin_z", "vertical_axis", "vertical_angle",
+            "normal_x", "normal_y", "normal_z", "up_x", "up_y", "up_z"])
+        update_basis_summary()
         update_plane_fields()
-        plane = pn.Column(_select_widget(vm, "plane_mode", "Plane mode"), plane_fields)
+        return pn.Column(_select_widget(vm, "plane_mode", "Plane mode"), plane_fields)
 
+    def _display_controls(self):
+        pn, vm = self.pn, self.vm
         ray_options = pn.Column()
 
         def update_ray_options(_event=None):
@@ -198,31 +242,33 @@ if (root && document.fullscreenEnabled !== false) {
 
         vm.param.watch(update_ray_options, "render_method")
         update_ray_options()
-        diagnostics = pn.Column(
-            pn.pane.Markdown("#### Errors & diagnostics"),
+        return pn.Column(
+            _select_widget(vm, "render_method", "Render method"), ray_options,
+            _select_widget(vm, "color_by", "Color by"), _select_widget(vm, "line_by", "Line by"),
+            _number_widget(vm, "universe_depth", "Universe depth"),
+            pn.pane.Markdown("`-1` = innermost resolved cell; `0` = root universe."),
+        )
+
+    def _filter_controls(self):
+        vm = self.vm
+        return self.pn.Column(
+            self.pn.pane.Markdown("Filter changes take effect when you apply changes."),
+            _select_widget(vm, "filter_mode", "Category"),
+            _select_widget(vm, "filter_action", "Action"),
+            _string_widget(vm, "filter_ids", "Material/universe IDs"),
+        )
+
+    def _diagnostic_controls(self):
+        pn, vm = self.pn, self.vm
+        return pn.Column(
             _select_widget(vm, "ray_validation", "Ray validation"),
             pn.pane.Markdown(
                 "Fast bidirectional applies to Ray trace rendering and is experimental; "
                 "tangent contacts can produce false positives."),
         )
-        display = pn.Column(
-            _select_widget(vm, "render_method", "Render method"), ray_options,
-            _select_widget(vm, "color_by", "Color by"), _select_widget(vm, "line_by", "Line by"),
-            _number_widget(vm, "universe_depth", "Universe depth"),
-            pn.pane.Markdown("`-1` = innermost resolved cell; `0` = root universe."),
-            pn.pane.Markdown("#### Focus filter"),
-            _select_widget(vm, "filter_mode", "Category"),
-            _select_widget(vm, "filter_action", "Action"),
-            _string_widget(vm, "filter_ids", "Material/universe IDs"),
-        )
-        export = pn.widgets.Button(name="Save high-quality PNG", button_type="primary")
-        export.on_click(lambda _event: vm.export_png())
-        export_section = pn.Column(
-            pn.pane.Markdown("Apply changes before exporting a new draft view."),
-            _string_widget(vm, "export_filename", "PNG file"),
-            _select_widget(vm, "export_background", "Background"),
-            _bool_widget(vm, "export_metadata", "Write JSON metadata"), export,
-        )
+
+    def _view_controls(self):
+        pn, vm = self.pn, self.vm
         saved_views = pn.pane.Markdown(vm.saved_views_text, sizing_mode="stretch_width", min_width=0)
         vm.param.watch(lambda event: setattr(saved_views, "object", event.new), "saved_views_text")
         save_view = pn.widgets.Button(name="Save named view")
@@ -235,13 +281,16 @@ if (root && document.fullscreenEnabled !== false) {
         delete_view.on_click(lambda _event: vm.delete_named_view())
         save_config.on_click(lambda _event: vm.export_view_config())
         load_config.on_click(lambda _event: vm.load_view_config())
-        views = pn.Column(
+        return pn.Column(
             _string_widget(vm, "view_name", "View name"),
             pn.Row(save_view, restore_view), delete_view, saved_views,
             pn.pane.Markdown("#### Configuration"),
             _string_widget(vm, "view_config_filename", "JSON file"),
-            pn.Row(save_config, load_config),
+            load_config, save_config,
         )
+
+    def _viewport_controls(self):
+        pn, vm = self.pn, self.vm
         viewport_fields = pn.Column()
 
         def update_viewport_fields(_event=None):
@@ -263,10 +312,19 @@ if (root && document.fullscreenEnabled !== false) {
         zoom_in.on_click(lambda _event: vm.zoom(0.5))
         zoom_out.on_click(lambda _event: vm.zoom(2.0))
         viewport.append(pn.Row(zoom_in, zoom_out))
-        labels = pn.Column(_select_widget(vm, "label_by", "Labels"),
-                           _number_widget(vm, "label_min_pixels", "Label min px"),
-                           _bool_widget(vm, "show_surface_labels", "Surface labels"),
-                           _number_widget(vm, "label_font_size", "Font size (pt)"))
+        return viewport
+
+    def _label_controls(self):
+        vm = self.vm
+        return self.pn.Column(
+            _select_widget(vm, "label_by", "Labels"),
+            _number_widget(vm, "label_min_pixels", "Label min px"),
+            _bool_widget(vm, "show_surface_labels", "Surface labels"),
+            _number_widget(vm, "label_font_size", "Font size (pt)"),
+        )
+
+    def _inspection_controls(self):
+        pn, vm = self.pn, self.vm
         inspect = pn.Column(
             pn.pane.Markdown("Click the slice to inspect a point."),
             _bool_widget(vm, "collect_points", "Collect points"),
@@ -282,15 +340,17 @@ if (root && document.fullscreenEnabled !== false) {
         export_csv = pn.widgets.Button(name="Export CSV")
         export_csv.on_click(lambda _event: vm.export_selection_csv())
         inspect.extend([pn.Row(save_group, delete_group), pn.Row(clear_selection, export_csv)])
-        accordion = pn.Accordion(
-            ("Plane", plane), ("Display", display), ("Viewport", viewport),
-            ("Errors & diagnostics", diagnostics),
-            ("Labels", labels), ("Inspect & collect", inspect), ("Views", views),
-            ("Export", export_section),
-            active=[0], toggle=True, width=275, css_classes=["aleathor-panel-controls"])
-        apply_changes = pn.widgets.Button(name="Apply changes", button_type="primary", width=230)
-        apply_changes.on_click(lambda _event: vm.apply(plane=True))
-        return pn.Column(accordion, apply_changes)
+        return inspect
+
+    def _export_controls(self):
+        pn, vm = self.pn, self.vm
+        export = pn.widgets.Button(name="Save high-quality PNG", button_type="primary")
+        export.on_click(lambda _event: vm.export_png())
+        return pn.Column(
+            pn.pane.Markdown("Apply changes before exporting a new draft view."),
+            _string_widget(vm, "export_filename", "PNG file"),
+            _bool_widget(vm, "export_metadata", "Write JSON metadata"), export,
+        )
 
     def _tap(self, event):
         self.vm.inspect(event.x, event.y)
@@ -326,9 +386,19 @@ if (root && document.fullscreenEnabled !== false) {
         result = event.new
         if result is None or self.source is None:
             return
-        self.source.data, self.contours.data, self.labels.data = _image_data(result), _contour_data(result), _label_data(result, kind=None)
-        self.surface_labels.data = _label_data(result, kind="surface")
-        self.validation.data = _validation_data(result)
+        # Replacing the data-source models makes the update unambiguous to
+        # Bokeh's document patcher.  In-place updates could leave the canvas
+        # showing an older image or text glyph after successive Apply actions.
+        self.source = self._column_data_source(_image_data(result))
+        self.contours = self._column_data_source(_contour_data(result))
+        self.validation = self._column_data_source(_validation_data(result))
+        self.labels = self._column_data_source(_label_data(result, kind=None))
+        self.surface_labels = self._column_data_source(_label_data(result, kind="surface"))
+        self.image_renderer.data_source = self.source
+        self.contour_renderer.data_source = self.contours
+        self.validation_renderer.data_source = self.validation
+        self.label_renderer.data_source = self.labels
+        self.surface_label_renderer.data_source = self.surface_labels
         self.label_renderer.glyph.text_font_size = "{}pt".format(result.label_font_size)
         self.surface_label_renderer.glyph.text_font_size = "{}pt".format(result.label_font_size)
         self.contour_renderer.visible = result.contour_mode == "vector"
@@ -396,9 +466,9 @@ def _bool_widget(vm, name, title):
     return pn.widgets.Toggle.from_param(vm.param[name], name=title)
 
 
-def _vector_widgets(vm, prefix):
+def _vector_widgets(vm, prefix, title=None):
     pn = __import__("panel")
-    return pn.Column(pn.pane.Markdown("#### {}".format(prefix.title())), pn.Row(
+    return pn.Column(pn.pane.Markdown("#### {}".format(title or prefix.title())), pn.Row(
         _number_widget(vm, "{}_x".format(prefix), "X", 74),
         _number_widget(vm, "{}_y".format(prefix), "Y", 74),
         _number_widget(vm, "{}_z".format(prefix), "Z", 74),
@@ -414,7 +484,12 @@ def _image_data(result):
 
 def _contour_data(result):
     segments = result.contour_segments or []
-    return {"xs": [[a[0], b[0]] for a, b in segments], "ys": [[a[1], b[1]] for a, b in segments]}
+    return {
+        "x0": [start[0] for start, _end in segments],
+        "y0": [start[1] for start, _end in segments],
+        "x1": [end[0] for _start, end in segments],
+        "y1": [end[1] for _start, end in segments],
+    }
 
 
 def _validation_data(result):
@@ -455,4 +530,36 @@ def _axis_labels(plane):
 
 
 def _format_vector(vector):
-    return "(" + ", ".join("{:.6g}".format(float(value)) for value in vector) + ")"
+    return "(" + ", ".join("{:.3g}".format(float(value)) for value in vector) + ")"
+
+
+def _basis_text(plane):
+    """Format the origin and unit U/V/N vector endpoints for the plane controls."""
+    if plane.origin is None or plane.normal is None:
+        raise ValueError("basis display requires an arbitrary plane")
+    origin = tuple(float(value) for value in plane.origin)
+    normal = np.asarray(plane.normal, dtype=float)
+    normal_length = np.linalg.norm(normal)
+    if normal_length <= 1e-15:
+        raise ValueError("normal vector cannot have zero length")
+    u_end = plane.to_world(1.0, 0.0)
+    v_end = plane.to_world(0.0, 1.0)
+    n_end = tuple(origin[index] + normal[index] / normal_length for index in range(3))
+    return (
+        "Origin = `{}`  \n"
+        "U: `{}` → `{}`  \n"
+        "V: `{}` → `{}`  \n"
+        "N: `{}` → `{}`".format(
+            _format_vector(origin), _format_vector(origin), _format_vector(u_end),
+            _format_vector(origin), _format_vector(v_end),
+            _format_vector(origin), _format_vector(n_end)))
+
+
+def _axis_basis_for_manual(axis):
+    """Return the public axis-plane N/V orientation for Manual mode."""
+    axis = str(axis).lower()
+    normals = {"x": (1.0, 0.0, 0.0), "y": (0.0, -1.0, 0.0), "z": (0.0, 0.0, 1.0)}
+    ups = {"x": (0.0, 0.0, 1.0), "y": (0.0, 0.0, 1.0), "z": (0.0, 1.0, 0.0)}
+    if axis not in normals:
+        raise ValueError("axis must be 'x', 'y', or 'z'")
+    return normals[axis], ups[axis]

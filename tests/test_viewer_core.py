@@ -79,8 +79,29 @@ def test_grid_contour_segments_detect_boundaries():
     }
 
     assert _grid_contour_segments(grid, "cell") == [
-        ((1.0, 0.0), (1.0, 1.0)), ((1.0, 1.0), (1.0, 2.0))]
+        ((1.0, 0.0), (1.0, 2.0))]
     assert _grid_contour_segments(grid, "material") == []
+
+
+def test_auto_contours_remain_vector_above_the_old_edge_limit():
+    import numpy as np
+
+    from aleathor.viewer.render import _render_contours
+
+    size = 101
+    checkerboard = np.indices((size, size)).sum(axis=0) % 2
+    grid = {
+        "nx": size, "ny": size,
+        "x_min": 0.0, "x_max": float(size),
+        "y_min": 0.0, "y_max": float(size),
+        "cell_ids": checkerboard.reshape(-1),
+    }
+    image = np.zeros((size, size, 4), dtype=np.uint8)
+
+    segments, mode = _render_contours(image, grid, "cell", None, "auto")
+
+    assert mode == "vector"
+    assert len(segments) == 2 * (size - 1)
 
 
 def test_render_line_by_overrides_color_by():
@@ -143,12 +164,48 @@ def test_viewer_inspect_uses_existing_cell_path(simple_model):
     assert viewer.selected_cell == info["cell"]["id"]
 
 
+def test_inspection_marks_multiple_cells_at_one_depth_as_an_overlap():
+    from types import SimpleNamespace
+
+    from aleathor.viewer import SlicePlane
+    from aleathor.viewer.inspection import InspectionService
+    from aleathor.viewer.backends.panel_bokeh.view_model import _selection_text
+
+    cells = [
+        SimpleNamespace(id=1, material=1, density=1.0, universe=0, fill=0, name="outer", depth=0),
+        SimpleNamespace(id=2, material=2, density=1.0, universe=1, fill=0, name="first", depth=1),
+        SimpleNamespace(id=3, material=3, density=1.0, universe=1, fill=0, name="second", depth=1),
+    ]
+    info = InspectionService(SimpleNamespace(cell_path_at=lambda *_point: cells)).inspect(
+        SlicePlane.from_axis("z", 0.0), 1.0, 2.0)
+
+    assert info["overlaps"] == [{"depth": 1, "cells": [info["path"][1], info["path"][2]]}]
+    assert "**Overlap:** depth 1: cells 2, 3" in _selection_text(info)
+
+
+def test_selection_text_shows_cell_properties_on_separate_rows():
+    from aleathor.viewer.backends.panel_bokeh.view_model import _selection_text
+
+    text = _selection_text({
+        "point": (1.0, 2.0, 3.0),
+        "cell": {"id": 4, "material": 5, "density": 0.75, "universe": 6, "name": "fuel"},
+        "path": [{"depth": 0, "id": 4}],
+    })
+
+    assert "**Density:** `0.75 g/cm³`" in text
+    assert "**Universe:** `6`" in text
+    assert "  \n**Material:**" in text
+    assert "**Path:** C4" in text
+
+
 def test_viewer_factory_exported(simple_model):
     import aleathor as ath
 
     result = ath.viewer(simple_model, pixel_size=(8, 8)).render()
 
     assert result.image_rgba.shape == (8, 8, 4)
+
+
 
 
 def test_viewer_refresh_updates_all_displayed_backends(simple_model):
@@ -222,6 +279,96 @@ def test_panel_view_helpers_prepare_bokeh_data():
     assert data["image"][0].dtype == np.uint32
     assert data["dw"] == [3.0]
     assert data["dh"] == [2.0]
+
+
+def test_panel_view_replaces_all_bokeh_sources_for_a_new_render():
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from aleathor.viewer import SlicePlane
+    from aleathor.viewer.backends.panel_bokeh.view import PanelBokehView
+
+    def renderer():
+        return SimpleNamespace(data_source=None, glyph=SimpleNamespace(text_font_size=None), visible=None)
+
+    result = SimpleNamespace(
+        image_rgba=np.zeros((2, 2, 4), dtype=np.uint8), extent=(0.0, 2.0, 0.0, 2.0),
+        contour_segments=[], validation_intervals=[], contour_mode="vector",
+        labels=[{"x": 1.0, "y": 1.0, "text": "C1", "kind": "cell"}],
+        label_font_size=10, legend=[])
+    view = PanelBokehView(SimpleNamespace(
+        frame_box=(2, 2), viewer=SimpleNamespace(plane=SlicePlane.from_axis("z", 0.0))))
+    view.source = object()
+    view._column_data_source = lambda data: SimpleNamespace(data=data)
+    view.image_renderer = renderer()
+    view.contour_renderer = renderer()
+    view.validation_renderer = renderer()
+    view.label_renderer = renderer()
+    view.surface_label_renderer = renderer()
+    view.figure = SimpleNamespace(
+        frame_width=None, frame_height=None,
+        x_range=SimpleNamespace(start=None, end=None), y_range=SimpleNamespace(start=None, end=None),
+        xaxis=SimpleNamespace(axis_label=None), yaxis=SimpleNamespace(axis_label=None))
+    view.legend = SimpleNamespace(object=None)
+
+    view._result_changed(SimpleNamespace(new=result))
+
+    assert view.image_renderer.data_source is view.source
+    assert view.label_renderer.data_source is view.labels
+    assert view.labels.data["text"] == ["C1"]
+    assert view.contour_renderer.visible is True
+
+
+def test_panel_grid_resolution_uses_explicit_sample_dimensions(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.backends.panel_bokeh.view_model import SliceViewModel
+
+    view_model = SliceViewModel(SliceViewer(simple_model, pixel_size=(8, 8)))
+    view_model.grid_width, view_model.grid_height = 7, 9
+    view_model.apply()
+
+    assert view_model.render_result.stats.resolution == (7, 9)
+
+
+def test_export_axis_labels_match_the_slice_plane():
+    from aleathor.viewer import SlicePlane
+    from aleathor.viewer.backends.panel_bokeh.view_model import _export_axis_labels
+
+    assert _export_axis_labels(SlicePlane.from_axis("z", 0.0)) == ("X", "Y")
+    assert _export_axis_labels(SlicePlane.from_arbitrary(
+        (0.0, 0.0, 0.0), (0.0, 0.0, 1.0))) == ("U", "V")
+
+
+def test_panel_basis_text_uses_origin_and_unit_vector_endpoints():
+    from aleathor.viewer.backends.panel_bokeh.model import vertical_angle_plane
+    from aleathor.viewer.backends.panel_bokeh.view import _basis_text
+
+    text = _basis_text(vertical_angle_plane((2.0, 3.0, 4.0), "z", 0.0))
+
+    assert "Origin = `(2, 3, 4)`" in text
+    assert "U: `(2, 3, 4)` → `(3, 3, 4)`" in text
+    assert "V: `(2, 3, 4)` → `(2, 3, 5)`" in text
+    assert "N: `(2, 3, 4)` → `(2, 2, 4)`" in text
+
+
+def test_panel_filter_draft_is_applied_only_with_apply_changes(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.backends.panel_bokeh.view_model import SliceViewModel
+
+    view_model = SliceViewModel(SliceViewer(simple_model, pixel_size=(8, 8)))
+    view_model.apply()
+    before = view_model.render_result
+
+    view_model.filter_mode = "Material"
+    view_model.filter_ids = "1"
+
+    assert view_model.render_result is before
+    assert view_model._applied_filter == {"category": "Cell", "action": "Include", "ids": ""}
+
+    view_model.apply()
+
+    assert view_model._applied_filter == {"category": "Material", "action": "Include", "ids": "1"}
 
 
 def test_selection_set_add_save_and_clear():

@@ -15,6 +15,7 @@ def serialize_cell(cell) -> Dict[str, Any]:
         "id": cell.id,
         "material": cell.material,
         "density": cell.density,
+        "density_unit": getattr(cell, "density_unit", "g/cm3"),
         "universe": cell.universe,
         "fill": cell.fill,
         "name": cell.name,
@@ -30,10 +31,19 @@ class InspectionService:
 
     def inspect(self, plane, u: float, v: float) -> Dict[str, Any]:
         point = plane.to_world(u, v)
-        path = self.model.cell_path_at(*point)
+        cells = self.model.cell_path_at(*point)
+        path = [serialize_cell(cell) for cell in cells]
+        by_depth = {}
+        for cell in path:
+            by_depth.setdefault(cell["depth"], []).append(cell)
+        overlaps = [
+            {"depth": depth, "cells": claims}
+            for depth, claims in by_depth.items() if len(claims) > 1
+        ]
         return {
             "type": "point",
             "point": point,
-            "cell": serialize_cell(path[-1]) if path else None,
-            "path": [serialize_cell(cell) for cell in path],
+            "cell": path[-1] if path else None,
+            "path": path,
+            "overlaps": overlaps,
         }

@@ -167,9 +167,12 @@ def find_surface_label_positions(
     boundary_ids = None if boundary_by is None else \
         grid_result[f'{boundary_by}_ids']
     model._ensure_sys()
+    # boundary_by selects the classifier used to attribute surfaces to grid
+    # transitions; for the unfiltered (None) path it is ignored by the binding.
     return model._sys.find_surface_label_positions(
         origin, normal, up, u_min, u_max, v_min, v_max,
         nu, nv, margin, boundary_ids=boundary_ids,
+        boundary_by=(boundary_by or 'cell'),
     )
 
 

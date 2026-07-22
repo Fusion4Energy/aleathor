@@ -45,6 +45,8 @@ class SliceViewModel(param.Parameterized):
     line_by = param.Selector(default="cell", objects=["cell", "material", "universe", "fill"])
     universe_depth = param.Integer(default=-1)
     render_method = param.Selector(default="Grid", objects=["Grid", "Ray trace"])
+    grid_width = param.Integer(default=1000, bounds=(1, None))
+    grid_height = param.Integer(default=1000, bounds=(1, None))
     ray_rows = param.Integer(default=200, bounds=(1, None))
     ray_max_segments = param.Integer(default=0, bounds=(0, None))
     ray_validation = param.Selector(default="None", objects=["None", "Fast bidirectional (experimental)"])
@@ -59,7 +61,6 @@ class SliceViewModel(param.Parameterized):
     export_max_dimension = param.Integer(default=3000, bounds=(1, None))
     export_width = param.Integer(default=3000, bounds=(1, None))
     export_height = param.Integer(default=3000, bounds=(1, None))
-    export_background = param.Selector(default="Transparent", objects=["Transparent", "White", "Black"])
     export_metadata = param.Boolean(default=True)
     filter_mode = param.Selector(default="Cell", objects=["Cell", "Material", "Universe"])
     filter_action = param.Selector(default="Include", objects=["Include", "Exclude"])
@@ -82,16 +83,15 @@ class SliceViewModel(param.Parameterized):
         super().__init__(**params)
         self.viewer = viewer
         self.frame_box = viewer.state.normalized_pixel_size()
-        self.render_box = viewer.state.normalized_pixel_size()
+        self.grid_width, self.grid_height = viewer.state.normalized_pixel_size()
         self.initial = self._snapshot()
         self.history: List[ViewSnapshot] = [self.initial]
         self.history_index = 0
         self.saved_views = {}
         self._raw_result = None
+        self._applied_filter = self._filter_configuration()
         self._load_snapshot(self.initial)
-        self.param.watch(lambda _event: self._apply_filter(), ["filter_mode", "filter_action", "filter_ids"])
         self.param.watch(self._refresh_surface_labels, "show_surface_labels")
-        self.param.watch(self._refresh_universe_depth, "universe_depth")
         self._refresh_collection_text()
 
     def _snapshot(self) -> ViewSnapshot:
@@ -162,6 +162,8 @@ class SliceViewModel(param.Parameterized):
     def apply(self, *, plane: bool = True, record_history: bool = True) -> None:
         self.is_rendering = True
         try:
+            applied_filter = self._filter_configuration()
+            _parse_ids(applied_filter["ids"])
             frame_size(self.bounds, self.frame_box)
             self.viewer.state.bounds = self.bounds
             self.viewer.state.color_by = self.color_by
@@ -179,9 +181,9 @@ class SliceViewModel(param.Parameterized):
             self.viewer.state.label_font_size = self.label_font_size
             if plane:
                 self.viewer._plane = self.draft_plane()
-            self.viewer.state.pixel_size = render_size(
-                self.bounds, self.render_box, self.viewer.state.normalized_max_pixels())
+            self.viewer.state.pixel_size = int(self.grid_width), int(self.grid_height)
             self._raw_result = self.viewer.render()
+            self._applied_filter = applied_filter
             self._apply_filter()
             self.status_text = _status(self._raw_result)
             if record_history:
@@ -207,11 +209,6 @@ class SliceViewModel(param.Parameterized):
     def _refresh_surface_labels(self, event) -> None:
         """Surface-label visibility is a presentation toggle, not a draft edit."""
         self.viewer.state.show_surface_labels = bool(event.new)
-        self.refresh()
-
-    def _refresh_universe_depth(self, event) -> None:
-        """Depth affects resolved ownership and should take effect immediately."""
-        self.viewer.state.universe_depth = int(event.new)
         self.refresh()
 
     def reset(self) -> None:
@@ -280,7 +277,9 @@ class SliceViewModel(param.Parameterized):
     def export_png(self) -> None:
         self.is_rendering = True
         try:
-            from matplotlib.image import imsave
+            from matplotlib import pyplot as plt
+            from matplotlib.collections import LineCollection
+
             filename = self.export_filename.strip() or "slice.png"
             if not filename.lower().endswith(".png"):
                 filename += ".png"
@@ -294,16 +293,35 @@ class SliceViewModel(param.Parameterized):
                 raise ValueError("export dimensions must be positive")
             request = self.viewer.build_render_request(pixel_size=resolution)
             result = self.viewer.render_service.render(replace(request, max_pixels=resolution[0] * resolution[1]))
-            result = self._presentation_result(result)
-            image = _export_background(_validation_overlay_image(result.image_rgba, result),
-                                       self.export_background)
-            imsave(filename, image)
+            result = self._presentation_result(result, self._applied_filter)
+            image = _export_background(_validation_overlay_image(result.image_rgba, result), "White")
+            background, foreground = "white", "black"
+            figure, axes = plt.subplots(
+                figsize=(resolution[0] / 100.0, resolution[1] / 100.0), dpi=100)
+            try:
+                figure.patch.set_facecolor(background)
+                axes.set_facecolor(background)
+                axes.imshow(image, origin="lower", extent=bounds, interpolation="nearest", aspect="equal")
+                if result.contour_mode == "vector" and result.contour_segments:
+                    axes.add_collection(LineCollection(
+                        result.contour_segments, colors=foreground, linewidths=0.6, zorder=2))
+                axes.set_xlim(bounds[:2])
+                axes.set_ylim(bounds[2:])
+                axes.set_xlabel(_export_axis_labels(self.viewer.plane)[0], color=foreground)
+                axes.set_ylabel(_export_axis_labels(self.viewer.plane)[1], color=foreground)
+                axes.tick_params(axis="both", colors=foreground)
+                axes.grid(True, color=foreground, linestyle=":", linewidth=0.5, alpha=0.3, zorder=3)
+                figure.subplots_adjust(left=0.12, right=0.98, bottom=0.11, top=0.98)
+                figure.savefig(filename, dpi=100, facecolor=background,
+                               transparent=False)
+            finally:
+                plt.close(figure)
             if self.export_metadata:
                 metadata_filename = str(Path(filename).with_suffix(".json"))
                 metadata = self._configuration()
                 metadata["export"] = {
                     "filename": filename, "resolution": resolution,
-                    "background": self.export_background,
+                    "background": "White",
                 }
                 with open(metadata_filename, "w", encoding="utf-8") as output:
                     json.dump(metadata, output, indent=2, sort_keys=True)
@@ -471,33 +489,41 @@ class SliceViewModel(param.Parameterized):
         if self._raw_result is None:
             return
         try:
-            self.render_result = self._presentation_result(self._raw_result)
-            allowed = _parse_ids(self.filter_ids)
+            self.render_result = self._presentation_result(self._raw_result, self._applied_filter)
+            allowed = _parse_ids(self._applied_filter["ids"])
             if allowed:
                 self.status_text = "Focus filter: {} {} {}.".format(
-                    self.filter_action.lower(), self.filter_mode.lower(),
+                    self._applied_filter["action"].lower(), self._applied_filter["category"].lower(),
                     ", ".join(str(value) for value in allowed))
         except (KeyError, TypeError, ValueError) as exc:
             self.status_text = "Filter failed: {}".format(exc)
 
-    def _presentation_result(self, result):
+    def _presentation_result(self, result, filter_configuration):
         """Apply presentation-only filtering to a fresh or cached render."""
-        allowed = _parse_ids(self.filter_ids)
+        allowed = _parse_ids(filter_configuration["ids"])
         if not allowed:
             return result
         key = {
             "Cell": "cell_ids",
             "Material": "material_ids",
             "Universe": "universe_ids",
-        }[self.filter_mode]
+        }[filter_configuration["category"]]
         grid = self.viewer.render_service.cache.get(result.grid_ref)
         identifiers = np.asarray(grid[key]).reshape(result.image_rgba.shape[:2])
         keep = np.isin(identifiers, allowed)
-        if self.filter_action == "Exclude":
+        if filter_configuration["action"] == "Exclude":
             keep = ~keep
         image = result.image_rgba.copy()
         image[..., 3] = np.where(keep, image[..., 3], 0)
         return replace(result, image_rgba=image)
+
+    def _filter_configuration(self):
+        """Return the current filter controls as a configuration dictionary."""
+        return {
+            "category": self.filter_mode,
+            "action": self.filter_action,
+            "ids": self.filter_ids,
+        }
 
     def _record_history(self) -> None:
         snapshot = self._snapshot()
@@ -561,6 +587,11 @@ def _axis_origin(plane: SlicePlane, bounds: Bounds) -> Tuple[float, float, float
     return plane.to_world(u, v)
 
 
+def _export_axis_labels(plane: SlicePlane) -> Tuple[str, str]:
+    labels = {"z": ("X", "Y"), "y": ("X", "Z"), "x": ("Y", "Z")}
+    return labels.get(plane.axis, ("U", "V"))
+
+
 def _status(result) -> str:
     width, height = result.stats.resolution
     u0, u1, v0, v1 = result.extent
@@ -571,11 +602,27 @@ def _status(result) -> str:
 def _selection_text(info) -> str:
     cell = info.get("cell")
     if cell is None:
-        return "Point {}: void".format(info["point"])
-    path = " → ".join(str(entry["id"]) for entry in info.get("path", ()))
-    text = "Point {} · cell {} · material {} · universe {}".format(
-        info["point"], cell["id"], cell["material"], cell["universe"])
-    return text + ("  \nPath: {}".format(path) if path else "")
+        return "**Point:** `{}`  \n**Result:** void".format(info["point"])
+    path = " → ".join("C{}".format(entry["id"]) for entry in info.get("path", ()))
+    density_unit = cell.get("density_unit", "g/cm3").replace("g/cm3", "g/cm³")
+    rows = [
+        "**Point:** `{}`".format(info["point"]),
+        "**Cell:** `{}`".format(cell["id"]),
+        "**Material:** `{}`".format(cell["material"]),
+        "**Density:** `{} {}`".format(cell["density"], density_unit),
+        "**Universe:** `{}`".format(cell["universe"]),
+    ]
+    if cell.get("name"):
+        rows.append("**Name:** `{}`".format(cell["name"]))
+    overlaps = info.get("overlaps", ())
+    if overlaps:
+        rows.append("**Overlap:** " + "; ".join(
+            "depth {}: cells {}".format(
+                overlap["depth"], ", ".join(str(item["id"]) for item in overlap["cells"]))
+            for overlap in overlaps))
+    if path:
+        rows.append("**Path:** {}".format(path))
+    return "  \n".join(rows)
 
 
 def _parse_ids(value: str) -> Tuple[int, ...]:
