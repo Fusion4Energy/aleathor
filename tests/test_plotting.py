@@ -565,6 +565,36 @@ class TestPlotRaySliceSegments:
                 simple_model, axis="z", value=0, bounds=bounds_xy,
                 contour_by="density")
 
+    def test_bidirectional_error_mode(self, simple_model, bounds_xy):
+        import matplotlib.pyplot as plt
+        from aleathor.plotting import plot_ray_slice_segments
+
+        ax = plot_ray_slice_segments(
+            simple_model, axis="z", value=0, bounds=bounds_xy, n_rays=16,
+            error_mode="bidirectional")
+
+        assert ax is not None
+        plt.close('all')
+
+    def test_raster_bidirectional_error_mode(self, simple_model, bounds_xy):
+        import matplotlib.pyplot as plt
+        from aleathor.plotting import plot_ray_slice
+
+        ax = plot_ray_slice(
+            simple_model, axis="z", value=0, bounds=bounds_xy,
+            resolution=(16, 16), error_mode="bidirectional")
+
+        assert ax is not None
+        plt.close('all')
+
+    def test_invalid_error_mode_raises(self, simple_model, bounds_xy):
+        from aleathor.plotting import plot_ray_slice_segments
+
+        with pytest.raises(ValueError, match="error_mode"):
+            plot_ray_slice_segments(
+                simple_model, axis="z", value=0, bounds=bounds_xy,
+                error_mode="full")
+
     def test_exported_from_package(self):
         import aleathor as ath
 

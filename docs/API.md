@@ -682,6 +682,9 @@ plot_ray_slice_segments(
     contour_color: str = "black",
     contour_width: float = 0.2,
     contour_by: str = "cell",
+    error_mode: str = "none",
+    overlap_color: str = "red",
+    error_contour_style: str = "dashed",
     universe_depth: int = -1,
     show_legend: bool = False,
     ax=None,
@@ -696,6 +699,12 @@ Contours are drawn as owner-change lines derived from the traced intervals;
 they are not the edges of every rendered segment rectangle. Use
 `contour_by="cell"` for cell boundaries or `contour_by="material"` for
 material boundaries.
+
+Both ray-slice plotting functions support `error_mode="bidirectional"`.
+It compares the native forward and reverse traces and outlines intervals whose
+resolved owners differ. `overlap_color` and `error_contour_style` control that
+diagnostic overlay. This is a ray-consistency diagnostic, not a conclusive
+geometry-error classification.
 
 Use `plot_ray_slice()` when you explicitly want an image-like raster array.
 Use `plot_ray_slice_segments()` when memory use matters or when the traced

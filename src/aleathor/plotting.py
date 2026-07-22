@@ -573,6 +573,8 @@ def plot_ray_slice(model: 'Model', axis: str = 'z', value: float = 0,
                    bounds=(-10, 10, -10, 10), resolution=(200, 200),
                    color_by: str = 'cell', show_contours: bool = True,
                    contour_color: str = 'black', contour_width: float = 0.5,
+                   error_mode: str = 'none', overlap_color: str = 'red',
+                   error_contour_style: str = 'dashed',
                    show_undefined_fill: bool = False,
                    undefined_fill_color: str = 'magenta',
                    universe_depth: int = -1,
@@ -590,6 +592,12 @@ def plot_ray_slice(model: 'Model', axis: str = 'z', value: float = 0,
         bounds: Display bounds in the plane, ``(u_min, u_max, v_min, v_max)``.
         resolution: Output raster resolution, ``(n_u, n_v)``.
         color_by: ``'cell'`` or ``'material'``.
+        error_mode: ``'none'`` disables ray diagnostics. ``'bidirectional'``
+            compares the native forward and reverse traces and outlines
+            intervals with different resolved owners.
+        overlap_color: Color for bidirectional disagreement contours.
+        error_contour_style: Line style for bidirectional disagreement
+            contours.
         plane: Optional arbitrary :class:`SlicePlane`. Its coordinate labels
             are ``U`` and ``V``.
         show_undefined_fill: Outline undefined-fill regions (segments whose
@@ -604,23 +612,33 @@ def plot_ray_slice(model: 'Model', axis: str = 'z', value: float = 0,
         raise ImportError("matplotlib and numpy are required for plotting")
     if color_by not in ('material', 'cell'):
         raise ValueError("color_by must be 'material' or 'cell'")
+    if error_mode not in ('none', 'bidirectional'):
+        raise ValueError("error_mode must be 'none' or 'bidirectional'")
     if plane is None and axis not in ('x', 'y', 'z'):
         raise ValueError("axis must be 'x', 'y', or 'z'")
     nu, nv = (resolution, resolution) if isinstance(resolution, int) else resolution
     u_min, u_max, v_min, v_max = bounds
     if nu < 1 or nv < 1 or u_max <= u_min or v_max <= v_min:
         raise ValueError("resolution must be positive and bounds must increase")
-    from .viewer.ray_slice import trace_ray_slice
+    from .viewer.ray_slice import trace_ray_slice, validate_ray_slice
     from .viewer.plane import SlicePlane
 
     slice_plane = plane or SlicePlane.from_axis(axis, value)
-    ray_slice = trace_ray_slice(
-        model, slice_plane, bounds, n_rays=nv,
-        universe_depth=universe_depth)
+    validation = None
+    if error_mode == 'bidirectional':
+        validation = validate_ray_slice(
+            model, slice_plane, bounds, n_rays=nv,
+            universe_depth=universe_depth)
+        ray_slice = validation.render
+    else:
+        ray_slice = trace_ray_slice(
+            model, slice_plane, bounds, n_rays=nv,
+            universe_depth=universe_depth)
     labels = _ray_slice_axis_labels(slice_plane)
     values = np.zeros((nv, nu), dtype=int)
     cell_values = np.full((nv, nu), -1, dtype=int)
-    errors = np.zeros((nv, nu), dtype=np.uint8) if show_undefined_fill else None
+    errors = (np.zeros((nv, nu), dtype=np.uint8)
+              if show_undefined_fill or validation is not None else None)
     display_values = ray_slice.display_values(color_by)
     du = (u_max - u_min) / nu
     for row in range(ray_slice.row_count):
@@ -636,6 +654,15 @@ def plot_ray_slice(model: 'Model', axis: str = 'z', value: float = 0,
                     values[row, lo:hi] = display_values[index]
                 if errors is not None and ray_slice.resolution_flags[index] & 0x1:
                     errors[row, lo:hi] = GRID_ERROR_UNDEFINED_FILL
+        if validation is not None:
+            for index in _ray_slice_validation_row(validation, row):
+                if not validation.flags[index] & RAY_SLICE_DIAG_FAST_DIRECTION_MISMATCH:
+                    continue
+                left, right = validation.u_enter[index], validation.u_exit[index]
+                lo = max(0, int(np.ceil((left - u_min) / du - 0.5)))
+                hi = min(nu, int(np.ceil((right - u_min) / du - 0.5)))
+                if hi > lo:
+                    errors[row, lo:hi] = GRID_ERROR_OVERLAP
     data = np.ma.masked_equal(values, 0)
     image, categories = _categorical_image_data(data)
     from matplotlib.colors import BoundaryNorm, ListedColormap
@@ -652,8 +679,8 @@ def plot_ray_slice(model: 'Model', axis: str = 'z', value: float = 0,
         _draw_grid_contours(
             ax, cell_values, errors, nu, nv, u_min, u_max, v_min, v_max,
             contour_color, contour_width, 'solid',
-            show_undefined_fill,
-            'red', 'orange', undefined_fill_color, 'dashed',
+            show_undefined_fill or validation is not None,
+            overlap_color, 'orange', undefined_fill_color, error_contour_style,
         )
     ax.set_xlabel(labels[0])
     ax.set_ylabel(labels[1])
@@ -667,6 +694,8 @@ def plot_ray_slice_segments(model: 'Model', axis: str = 'z', value: float = 0,
                             contour_color: str = 'black',
                             contour_width: float = 0.2,
                             contour_by: Optional[str] = 'cell',
+                            error_mode: str = 'none', overlap_color: str = 'red',
+                            error_contour_style: str = 'dashed',
                             universe_depth: int = -1,
                             show_legend: bool = False,
                             plane: Optional['SlicePlane'] = None,
@@ -690,6 +719,12 @@ def plot_ray_slice_segments(model: 'Model', axis: str = 'z', value: float = 0,
         contour_width: Geometry contour width when ``show_contours`` is true.
         contour_by: Which owner to use for contour boundaries: ``'cell'`` or
             ``'material'``. ``None`` preserves the default ``'cell'``.
+        error_mode: ``'none'`` disables ray diagnostics. ``'bidirectional'``
+            outlines intervals where native forward and reverse traces select
+            different owners.
+        overlap_color: Color for bidirectional disagreement outlines.
+        error_contour_style: Line style for bidirectional disagreement
+            outlines.
         universe_depth: Hierarchy depth to display. ``-1`` selects the leaf;
             ``0`` selects the root cell; positive values select that depth,
             falling back to the deepest available path entry.
@@ -706,6 +741,8 @@ def plot_ray_slice_segments(model: 'Model', axis: str = 'z', value: float = 0,
         contour_by = 'cell'
     if contour_by not in ('material', 'cell'):
         raise ValueError("contour_by must be 'material', 'cell', or None")
+    if error_mode not in ('none', 'bidirectional'):
+        raise ValueError("error_mode must be 'none' or 'bidirectional'")
     if plane is None and axis not in ('x', 'y', 'z'):
         raise ValueError("axis must be 'x', 'y', or 'z'")
     if n_rays < 1:
@@ -714,13 +751,20 @@ def plot_ray_slice_segments(model: 'Model', axis: str = 'z', value: float = 0,
     if u_max <= u_min or v_max <= v_min:
         raise ValueError("bounds must increase")
 
-    from .viewer.ray_slice import trace_ray_slice
+    from .viewer.ray_slice import trace_ray_slice, validate_ray_slice
     from .viewer.plane import SlicePlane
 
     slice_plane = plane or SlicePlane.from_axis(axis, value)
-    ray_slice = trace_ray_slice(
-        model, slice_plane, bounds, n_rays=n_rays,
-        universe_depth=universe_depth)
+    validation = None
+    if error_mode == 'bidirectional':
+        validation = validate_ray_slice(
+            model, slice_plane, bounds, n_rays=n_rays,
+            universe_depth=universe_depth)
+        ray_slice = validation.render
+    else:
+        ray_slice = trace_ray_slice(
+            model, slice_plane, bounds, n_rays=n_rays,
+            universe_depth=universe_depth)
     dv = ray_slice.row_height
     labels = _ray_slice_axis_labels(slice_plane)
 
@@ -796,6 +840,10 @@ def plot_ray_slice_segments(model: 'Model', axis: str = 'z', value: float = 0,
     if show_contours:
         _draw_ray_segment_contours(
             ax, contour_rows, v_min, dv, contour_color, contour_width, epsilon)
+        if validation is not None:
+            _draw_ray_slice_validation_outlines(
+                ax, validation, v_min, dv, overlap_color, contour_width,
+                error_contour_style)
 
     ax.set_xlim(u_min, u_max)
     ax.set_ylim(v_min, v_max)
@@ -804,6 +852,33 @@ def plot_ray_slice_segments(model: 'Model', axis: str = 'z', value: float = 0,
     ax.set_ylabel(labels[1])
     ax.set_title(_ray_slice_title('Ray segment slice', slice_plane))
     return ax
+
+
+def _ray_slice_validation_row(validation, row: int) -> range:
+    """Return indices for one native bidirectional-validation row."""
+    return range(int(validation.row_offsets[row]), int(validation.row_offsets[row + 1]))
+
+
+def _draw_ray_slice_validation_outlines(ax, validation, v_min: float, dv: float,
+                                        color: str, width: float,
+                                        linestyle: str) -> None:
+    """Outline native forward/reverse ownership-disagreement intervals."""
+    lines = []
+    for row in range(validation.row_count):
+        bottom = v_min + row * dv
+        top = bottom + dv
+        for index in _ray_slice_validation_row(validation, row):
+            if not validation.flags[index] & RAY_SLICE_DIAG_FAST_DIRECTION_MISMATCH:
+                continue
+            left, right = validation.u_enter[index], validation.u_exit[index]
+            lines.extend((((left, bottom), (right, bottom)),
+                          ((right, bottom), (right, top)),
+                          ((right, top), (left, top)),
+                          ((left, top), (left, bottom))))
+    if lines:
+        from matplotlib.collections import LineCollection
+        ax.add_collection(LineCollection(
+            lines, colors=color, linewidths=width, linestyles=linestyle))
 
 
 def _ray_slice_axis_labels(plane: 'SlicePlane') -> Tuple[str, str]:
@@ -1954,6 +2029,9 @@ GRID_ERROR_UNDEFINED = 2       # No cell claims this point
 GRID_ERROR_UNDEFINED_FILL = 3  # Deepest cell is a container with no fill
                                # content here (MCNP undefined region); the
                                # pixel shows the container cell
+
+# Compact ray-slice validation flag returned by the native Python binding.
+RAY_SLICE_DIAG_FAST_DIRECTION_MISMATCH = 1
 
 # =============================================================================
 # Curve filtering - only show true cell boundaries

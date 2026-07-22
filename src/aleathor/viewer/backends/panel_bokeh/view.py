@@ -138,12 +138,14 @@ class PanelBokehView:
         refresh = pn.widgets.Button(name="Refresh", button_type="primary")
         reset = pn.widgets.Button(name="Reset view")
         fullscreen = pn.widgets.Button(name="Fullscreen")
-        rendering = pn.indicators.LoadingSpinner(value=False, size=18, width=22, height=22)
+        rendering = pn.indicators.LoadingSpinner(value=False, size=22, width=22, height=22)
         back.on_click(lambda _event: self.vm.go_history(-1))
         forward.on_click(lambda _event: self.vm.go_history(1))
         self.vm.param.watch(lambda event: setattr(back, "disabled", not event.new), "can_go_back")
         self.vm.param.watch(lambda event: setattr(forward, "disabled", not event.new), "can_go_forward")
-        self.vm.param.watch(lambda event: setattr(rendering, "value", event.new), "is_rendering")
+        rendering_label = {True: "Rendering...", False: ""}
+        self.vm.param.watch(lambda event: setattr(rendering, "value", event.new), "is_rendering") #, label="Rendering..."
+        self.vm.param.watch(lambda event: setattr(rendering, "label", rendering_label[event.new]), "is_rendering")
         refresh.on_click(lambda _event: self.vm.refresh())
         reset.on_click(lambda _event: self.vm.reset())
         fullscreen.js_on_click(code="""
