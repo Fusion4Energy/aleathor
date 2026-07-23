@@ -122,6 +122,6 @@ jobs:
           conda run -n aleathor-build python -c "import sys, shutil; print(sys.executable); print(shutil.which('clang-cl')); print(shutil.which('llvm-lib')); print(shutil.which('lld-link')); print(shutil.which('jom'))"
           # All dependencies are provided by conda-forge.  Avoid pip build
           # isolation and dependency resolution, which would contact PyPI.
-          conda run -n aleathor-build python -m pip install --no-build-isolation --no-deps -e .
-          conda run -n aleathor-build python -c "import _alea; print(_alea.__file__)"
+          conda run -n aleathor-build python -m pip install --no-build-isolation --no-deps --force-reinstall .
+          conda run -n aleathor-build python -c "import aleathor, _alea; print(aleathor.__file__); print(_alea.__file__)"
           conda run -n aleathor-build python -m pytest tests -v
