@@ -18,7 +18,6 @@ class PanelBokehView:
         self.vm = view_model
         self.pn = None
         self.figure = None
-        self._column_data_source = None
         self.source = None
         self.contours = None
         self.validation = None
@@ -43,7 +42,6 @@ class PanelBokehView:
         from bokeh.plotting import figure
 
         self.pn = pn
-        self._column_data_source = ColumnDataSource
         pn.extension(raw_css=[resources.files(__package__).joinpath("styles.css").read_text()])
         result = self.vm.render_result
         self.source = ColumnDataSource(_image_data(result))
@@ -426,20 +424,15 @@ if (root && document.fullscreenEnabled !== false) {
         result = event.new
         if result is None or self.source is None:
             return
-        # Keep the image source model stable.  Bokeh's image glyph caches the
-        # source it was created with, so replacing that model can update the
-        # overlays while leaving the previous RGBA buffer on the canvas.
-        # Assigning ``data`` emits a ColumnDataChanged event and invalidates
-        # the image cache for every new plane render.
+        # Keep every source model stable. Replacing a source detaches the old
+        # model from the document; a delayed notebook comm patch can then
+        # refer to that detached model and raise UnknownReferenceError.
+        # Assigning ``data`` also invalidates Bokeh's image-glyph cache.
         self.source.data = _image_data(result)
-        self.contours = self._column_data_source(_contour_data(result))
-        self.validation = self._column_data_source(_validation_data(result))
-        self.labels = self._column_data_source(_label_data(result, kind=None))
-        self.surface_labels = self._column_data_source(_label_data(result, kind="surface"))
-        self.contour_renderer.data_source = self.contours
-        self.validation_renderer.data_source = self.validation
-        self.label_renderer.data_source = self.labels
-        self.surface_label_renderer.data_source = self.surface_labels
+        self.contours.data = _contour_data(result)
+        self.validation.data = _validation_data(result)
+        self.labels.data = _label_data(result, kind=None)
+        self.surface_labels.data = _label_data(result, kind="surface")
         self.label_renderer.glyph.text_font_size = "{}pt".format(result.label_font_size)
         self.surface_label_renderer.glyph.text_font_size = "{}pt".format(result.label_font_size)
         self.contour_renderer.visible = result.contour_mode == "vector"

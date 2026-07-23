@@ -75,6 +75,14 @@ The default editable install is:
 python -m pip install -e .
 ```
 
+### VS Code notebooks and the Panel viewer
+
+The default installation includes `jupyter_bokeh`, which enables the
+Panel/Bokeh viewer's interactive output in VS Code, and `ipykernel`, which
+makes the environment available as a notebook kernel. Select that environment
+as the VS Code Jupyter kernel. The VS Code Python and Jupyter extensions
+(including Jupyter Notebook Renderers) must also be enabled.
+
 For a source build from PyPI:
 
 ```bash

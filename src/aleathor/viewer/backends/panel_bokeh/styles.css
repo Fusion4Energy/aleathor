@@ -1,15 +1,29 @@
-/* Viewer shell: intentionally light so it remains readable in dark notebooks. */
+/*
+ * Prefer host-editor colors when the viewer is rendered in a VS Code webview.
+ * The literal values are fallbacks for notebook frontends that do not expose
+ * VS Code theme variables.
+ */
 .aleathor-panel-root {
+  --aleathor-shell-background:
+    var(--vscode-notebook-editorBackground, var(--vscode-editor-background, #f7f8fa));
+  --aleathor-surface-background:
+    var(--vscode-editorWidget-background, var(--vscode-editor-background, #ffffff));
+  --aleathor-foreground: var(--vscode-editor-foreground, #1f2933);
+  --aleathor-muted-foreground: var(--vscode-descriptionForeground, #334155);
+  --aleathor-border:
+    var(--vscode-notebook-cellBorderColor, var(--vscode-panel-border, #d9dde3));
   max-width: 100%; padding: 10px; box-sizing: border-box;
-  background: #f7f8fa; color: #1f2933;
+  background: var(--aleathor-shell-background);
+  color: var(--aleathor-foreground);
 }
 .aleathor-panel-root:fullscreen, .aleathor-panel-root:-webkit-full-screen {
   width: 100%; height: 100%; overflow: auto;
+  background: var(--aleathor-shell-background);
 }
 
 /* Command menu: wraps on constrained notebook outputs without changing view state. */
 .aleathor-panel-topbar {
-  padding: 0 0 10px; border-bottom: 1px solid #d9dde3;
+  padding: 0 0 10px; border-bottom: 1px solid var(--aleathor-border);
   align-items: center; justify-content: flex-start;
 }
 
@@ -17,7 +31,8 @@
 .aleathor-panel-main { align-items: flex-start; justify-content: flex-start; flex-wrap: nowrap; }
 .aleathor-panel-rail {
   overflow-x: hidden;
-  background: #fff; border: 1px dotted #d9dde3; border-radius: 1px;
+  background: var(--aleathor-surface-background);
+  border: 1px dotted var(--aleathor-border); border-radius: 1px;
 }
 .aleathor-panel-controls { min-width: 0; }
 .aleathor-panel-stage {
@@ -27,10 +42,28 @@
 /* Persistent feedback below the plot; details such as legend remain optional. */
 .aleathor-panel-selection {
   margin-top: 4px; padding: 4px 8px; min-height: 32px;
-  overflow-x: hidden; background: #fff; border: 1px solid #d9dde3; border-radius: 4px;
+  overflow-x: hidden; background: var(--aleathor-surface-background);
+  border: 1px solid var(--aleathor-border); border-radius: 4px;
 }
-.aleathor-panel-status { margin-top: 4px; min-height: 24px; color: #334155; }
+.aleathor-panel-status {
+  margin-top: 4px; min-height: 24px; color: var(--aleathor-muted-foreground);
+}
 .aleathor-panel-details { margin-top: 8px; }
+
+/* Dark fallbacks for Jupyter frontends without VS Code's theme variables. */
+@media (prefers-color-scheme: dark) {
+  .aleathor-panel-root {
+    --aleathor-shell-background:
+      var(--vscode-notebook-editorBackground, var(--vscode-editor-background, #181818));
+    --aleathor-surface-background:
+      var(--vscode-editorWidget-background, var(--vscode-editor-background, #242424));
+    --aleathor-foreground: var(--vscode-editor-foreground, #d4d4d4);
+    --aleathor-muted-foreground: var(--vscode-descriptionForeground, #a6a6a6);
+    --aleathor-border:
+      var(--vscode-notebook-cellBorderColor, var(--vscode-panel-border, #454545));
+  }
+}
+
 @media screen and (max-width: 900px) {
   .aleathor-panel-main { flex-direction: column !important; flex-wrap: wrap !important; }
   .aleathor-panel-rail { width: 100% !important; max-height: none; }

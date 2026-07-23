@@ -32,6 +32,18 @@ def test_panel_geometry_helpers_and_selector():
         SliceViewer(None, backend="canvas")._make_backend()
 
 
+def test_panel_styles_follow_vscode_and_system_color_themes():
+    from importlib import resources
+
+    css = resources.files(
+        "aleathor.viewer.backends.panel_bokeh").joinpath("styles.css").read_text()
+
+    assert "--vscode-notebook-editorBackground" in css
+    assert "--vscode-editor-foreground" in css
+    assert "--vscode-panel-border" in css
+    assert "@media (prefers-color-scheme: dark)" in css
+
+
 def test_render_service_returns_rgba_image(simple_model, bounds_xy):
     from aleathor.viewer import RenderRequest, SlicePlane, SliceRenderService
 
@@ -281,7 +293,7 @@ def test_panel_view_helpers_prepare_bokeh_data():
     assert data["dh"] == [2.0]
 
 
-def test_panel_view_updates_the_stable_bokeh_image_source_for_a_new_render():
+def test_panel_view_updates_stable_bokeh_sources_for_a_new_render():
     from types import SimpleNamespace
 
     import numpy as np
@@ -300,13 +312,24 @@ def test_panel_view_updates_the_stable_bokeh_image_source_for_a_new_render():
     view = PanelBokehView(SimpleNamespace(
         frame_box=(2, 2), viewer=SimpleNamespace(plane=SlicePlane.from_axis("z", 0.0))))
     image_source = SimpleNamespace(data=None)
+    contour_source = SimpleNamespace(data=None)
+    validation_source = SimpleNamespace(data=None)
+    label_source = SimpleNamespace(data=None)
+    surface_label_source = SimpleNamespace(data=None)
     view.source = image_source
-    view._column_data_source = lambda data: SimpleNamespace(data=data)
+    view.contours = contour_source
+    view.validation = validation_source
+    view.labels = label_source
+    view.surface_labels = surface_label_source
     view.image_renderer = renderer()
     view.contour_renderer = renderer()
     view.validation_renderer = renderer()
     view.label_renderer = renderer()
     view.surface_label_renderer = renderer()
+    view.contour_renderer.data_source = contour_source
+    view.validation_renderer.data_source = validation_source
+    view.label_renderer.data_source = label_source
+    view.surface_label_renderer.data_source = surface_label_source
     view.figure = SimpleNamespace(
         frame_width=None, frame_height=None,
         x_range=SimpleNamespace(start=None, end=None), y_range=SimpleNamespace(start=None, end=None),
@@ -316,6 +339,10 @@ def test_panel_view_updates_the_stable_bokeh_image_source_for_a_new_render():
     view._result_changed(SimpleNamespace(new=result))
 
     assert view.source is image_source
+    assert view.contours is contour_source
+    assert view.validation is validation_source
+    assert view.labels is label_source
+    assert view.surface_labels is surface_label_source
     assert view.source.data["image"][0].shape == (2, 2)
     assert view.label_renderer.data_source is view.labels
     assert view.labels.data["text"] == ["C1"]
