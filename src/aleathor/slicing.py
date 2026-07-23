@@ -164,16 +164,37 @@ def find_surface_label_positions(
         _extract_slice_params(grid_result)
     if boundary_by not in ('cell', 'material', None):
         raise ValueError("boundary_by must be 'cell', 'material', or None")
-    boundary_ids = None if boundary_by is None else \
-        grid_result[f'{boundary_by}_ids']
     model._ensure_sys()
-    # boundary_by selects the classifier used to attribute surfaces to grid
-    # transitions; for the unfiltered (None) path it is ignored by the binding.
-    return model._sys.find_surface_label_positions(
+    labels = model._sys.find_surface_label_positions(
         origin, normal, up, u_min, u_max, v_min, v_max,
-        nu, nv, margin, boundary_ids=boundary_ids,
+        nu, nv, margin, boundary_ids=None,
         boundary_by=(boundary_by or 'cell'),
     )
+    if boundary_by is None:
+        return labels
+
+    boundary_ids = grid_result[f'{boundary_by}_ids']
+    return [label for label in labels
+            if _label_touches_grid_boundary(
+                boundary_ids, nu, nv, label['px'], label['py'])]
+
+
+def _label_touches_grid_boundary(ids, width: int, height: int,
+                                 px: int, py: int, radius: int = 2) -> bool:
+    """Return whether a label candidate lies beside a rendered boundary.
+
+    Surface-label candidates are analytical positions, while the slice grid is
+    sampled at pixel centres.  Inspecting a small neighbourhood accounts for
+    that half-pixel offset and excludes analytical curves that CSG hides.
+    """
+    values = set()
+    for y in range(max(0, py - radius), min(height, py + radius + 1)):
+        row = y * width
+        for x in range(max(0, px - radius), min(width, px + radius + 1)):
+            values.add(int(ids[row + x]))
+            if len(values) > 1:
+                return True
+    return False
 
 
 # =========================================================================

@@ -1497,49 +1497,35 @@ static PyObject* AleaTHORSystem_find_surface_label_positions(AleaTHORSystemObjec
     alea_slice_view_init(&view, ox, oy, oz, nx, ny, nz, ux, uy, uz,
                               u_min, u_max, v_min, v_max);
 
-    alea_label_position_t* labels = NULL;
-    int count = 0;
-    int rc;
+    alea_slice_curves_t* curves = alea_get_slice_curves(self->sys, &view);
+    if (!curves) {
+        PyErr_SetString(PyExc_RuntimeError, alea_error());
+        return NULL;
+    }
 
-    if (boundary_ids_obj == Py_None) {
-        /* Unfiltered analytical-curve labels: no boundary grid to build a
-         * provenance map from, so fall back to the curve-based API. */
-        alea_slice_curves_t* curves = alea_get_slice_curves(self->sys, &view);
-        if (!curves) {
-            PyErr_SetString(PyExc_RuntimeError, alea_error());
-            return NULL;
-        }
-        rc = alea_find_surface_label_positions_on_boundaries(
-            curves, NULL, u_min, u_max, v_min, v_max,
-            width, height, margin, &labels, &count);
-        alea_slice_curves_free(curves);
-    } else {
-        /* Filtered labels: build a surface-boundary provenance map from the
-         * caller's grid, using the classifier matching how that grid was
-         * created, then place one label per attributed physical surface.
-         * This is the fixed positioning path (mirrors mc_plotter.c). */
+    int* boundary_ids = NULL;
+    if (boundary_ids_obj != Py_None) {
         Py_ssize_t size = (Py_ssize_t)width * height;
-        int* boundary_ids = malloc((size_t)size * sizeof(int));
-        if (!boundary_ids) return PyErr_NoMemory();
+        boundary_ids = malloc((size_t)size * sizeof(int));
+        if (!boundary_ids) {
+            alea_slice_curves_free(curves);
+            return PyErr_NoMemory();
+        }
         if (copy_int_values(boundary_ids_obj, boundary_ids, size,
                             "boundary_ids") < 0) {
             free(boundary_ids);
+            alea_slice_curves_free(curves);
             return NULL;
         }
-
-        alea_slice_surface_boundary_map_t* boundary_map = NULL;
-        rc = alea_slice_surface_boundary_map_create(
-            self->sys, &view, width, height, boundary_ids,
-            classify, NULL, &boundary_map);
-        free(boundary_ids);
-        if (rc == 0 && boundary_map) {
-            rc = alea_find_surface_labels_on_boundary_map(
-                boundary_map, margin, &labels, &count);
-        } else if (rc == 0) {
-            rc = -1;
-        }
-        alea_slice_surface_boundary_map_free(boundary_map);
     }
+
+    alea_label_position_t* labels = NULL;
+    int count = 0;
+    int rc = alea_find_surface_label_positions_on_boundaries(
+        curves, boundary_ids, u_min, u_max, v_min, v_max,
+        width, height, margin, &labels, &count);
+    free(boundary_ids);
+    alea_slice_curves_free(curves);
 
     if (rc < 0) {
         PyErr_SetString(PyExc_RuntimeError, "Surface label position computation failed");

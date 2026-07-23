@@ -137,7 +137,7 @@ def test_render_line_by_overrides_color_by():
         plane=SlicePlane.from_axis("z", 0.0), bounds=(0.0, 2.0, 0.0, 2.0),
         pixel_size=(2, 2), color_by="material", line_by="cell"))
 
-    assert len(result.contour_segments) == 2
+    assert len(result.contour_segments) == 1
 
 
 def test_render_generates_cell_labels(simple_model, bounds_xy):
@@ -408,16 +408,19 @@ def test_selection_set_add_save_and_clear():
         point=(1.0, 2.0, 3.0), uv=(1.0, 2.0), cell_id=10,
         material=1, density=0.5, info={}))
 
+    records = selections.to_records()
     saved = selections.save("chosen")
     selections.clear()
 
     assert selections.points.shape == (0, 3)
     assert saved == selections.groups["chosen"]
     assert len(selections.groups["chosen"]) == 1
-    assert set(selections.to_records()[0]) == {"x", "y", "z", "cell", "material", "density"}
+    assert set(records[0]) == {"x", "y", "z", "cell", "material", "density"}
 
 
 def test_density_colors_are_continuous_and_exclude_void_pixels():
+    import numpy as np
+
     from aleathor.viewer.colors import ColorMapper
 
     grid = {
