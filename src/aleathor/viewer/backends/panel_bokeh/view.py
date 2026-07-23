@@ -426,15 +426,16 @@ if (root && document.fullscreenEnabled !== false) {
         result = event.new
         if result is None or self.source is None:
             return
-        # Replacing the data-source models makes the update unambiguous to
-        # Bokeh's document patcher.  In-place updates could leave the canvas
-        # showing an older image or text glyph after successive Apply actions.
-        self.source = self._column_data_source(_image_data(result))
+        # Keep the image source model stable.  Bokeh's image glyph caches the
+        # source it was created with, so replacing that model can update the
+        # overlays while leaving the previous RGBA buffer on the canvas.
+        # Assigning ``data`` emits a ColumnDataChanged event and invalidates
+        # the image cache for every new plane render.
+        self.source.data = _image_data(result)
         self.contours = self._column_data_source(_contour_data(result))
         self.validation = self._column_data_source(_validation_data(result))
         self.labels = self._column_data_source(_label_data(result, kind=None))
         self.surface_labels = self._column_data_source(_label_data(result, kind="surface"))
-        self.image_renderer.data_source = self.source
         self.contour_renderer.data_source = self.contours
         self.validation_renderer.data_source = self.validation
         self.label_renderer.data_source = self.labels
@@ -520,7 +521,10 @@ def _vector_widgets(vm, prefix, title=None):
 
 def _image_data(result):
     x0, x1, y0, y1 = result.extent
-    array = np.ascontiguousarray(result.image_rgba, dtype=np.uint8)
+    # A separate buffer is required even when the render result happens to be
+    # contiguous: Bokeh can otherwise retain the previous binary image buffer
+    # across document patches.
+    array = np.array(result.image_rgba, dtype=np.uint8, copy=True, order="C")
     image = array.view(dtype=np.uint32).reshape(array.shape[:2])
     return {"image": [image], "x": [x0], "y": [y0], "dw": [x1 - x0], "dh": [y1 - y0]}
 

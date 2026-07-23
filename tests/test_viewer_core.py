@@ -281,7 +281,7 @@ def test_panel_view_helpers_prepare_bokeh_data():
     assert data["dh"] == [2.0]
 
 
-def test_panel_view_replaces_all_bokeh_sources_for_a_new_render():
+def test_panel_view_updates_the_stable_bokeh_image_source_for_a_new_render():
     from types import SimpleNamespace
 
     import numpy as np
@@ -299,7 +299,8 @@ def test_panel_view_replaces_all_bokeh_sources_for_a_new_render():
         label_font_size=10, legend=[])
     view = PanelBokehView(SimpleNamespace(
         frame_box=(2, 2), viewer=SimpleNamespace(plane=SlicePlane.from_axis("z", 0.0))))
-    view.source = object()
+    image_source = SimpleNamespace(data=None)
+    view.source = image_source
     view._column_data_source = lambda data: SimpleNamespace(data=data)
     view.image_renderer = renderer()
     view.contour_renderer = renderer()
@@ -314,7 +315,8 @@ def test_panel_view_replaces_all_bokeh_sources_for_a_new_render():
 
     view._result_changed(SimpleNamespace(new=result))
 
-    assert view.image_renderer.data_source is view.source
+    assert view.source is image_source
+    assert view.source.data["image"][0].shape == (2, 2)
     assert view.label_renderer.data_source is view.labels
     assert view.labels.data["text"] == ["C1"]
     assert view.contour_renderer.visible is True

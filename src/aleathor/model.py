@@ -921,24 +921,42 @@ class BackendApi:
 
 @dataclass
 class Universe:
-    """Universe definition.
+    """Live view of a universe defined by a model's cells.
 
-    A universe is a collection of cells that can be placed inside
-    other cells via the FILL mechanism.
+    A universe is the set of cells whose :attr:`~Cell.universe` is this
+    universe's ID.  The view is model-bound, so it also works for imported
+    models and reflects cells added after the view was obtained.
 
-    Attributes:
-        id: Universe number.
-        name: Optional universe name.
-        cells: Cells in this universe.
+    A universe definition can be placed more than once through fills or
+    lattices. :meth:`plot` therefore uses the universe's local coordinates;
+    it does not select one particular world-space placement.
     """
     id: int
     name: Optional[str] = None
-    cells: List[_CellData] = field(default_factory=list)
+    _model: Optional['Model'] = field(default=None, repr=False, compare=False)
 
-    def add_cell(self, cell: _CellData) -> None:
-        """Add a cell to this universe."""
-        cell.universe = self.id
-        self.cells.append(cell)
+    @property
+    def cells(self) -> CellCollection:
+        """Live collection of cells belonging to this universe."""
+        if self._model is None:
+            raise RuntimeError("Universe is not attached to a Model")
+        return self._model.cells.filter(universe=self.id)
+
+    @property
+    def cell_count(self) -> int:
+        """Number of cells currently belonging to this universe."""
+        return len(self.cells)
+
+    def plot(self, **kwargs):
+        """Plot this universe in its local coordinate system.
+
+        Keyword arguments are the same as :meth:`Model.plot`.  The universe
+        is extracted as a standalone model before plotting, so a reusable
+        universe is never assigned an arbitrary fill or lattice placement.
+        """
+        if self._model is None:
+            raise RuntimeError("Universe is not attached to a Model")
+        return self._model.extract_universe(self.id).plot(**kwargs)
 
 
 class Model:
@@ -973,6 +991,8 @@ class Model:
         """
         self.title = title
         self._materials: Dict[int, Material] = {}
+        # Cache live universe views and their optional Python-side names.
+        # Membership is always derived from cells, never from this mapping.
         self._universes: Dict[int, Universe] = {}
         self._surfaces: Dict[int, 'Surface'] = {}
 
@@ -1187,7 +1207,8 @@ class Model:
     def add_cell(self, region: 'Region', cell_id: Optional[int] = None,
                  material: Union[int, Material] = 0, density: float = 0.0,
                  density_unit: str = "g/cm3",
-                 name: Optional[str] = None, universe: int = 0,
+                 name: Optional[str] = None,
+                 universe: Union[int, 'Universe'] = 0,
                  fill: Optional[Union[int, Universe]] = None,
                  importance: float = 1.0) -> Cell:
         """Add a cell to the model.
@@ -1202,7 +1223,7 @@ class Model:
             density_unit: Density unit — ``"g/cm3"`` (default) or
                 ``"atoms/b-cm"``.
             name: Optional cell name.
-            universe: Universe this cell belongs to.
+            universe: Universe this cell belongs to (an ID or Universe view).
             fill: Universe object or universe ID to fill this cell with
                 (or None for no fill).
             importance: Particle importance.
@@ -1214,8 +1235,14 @@ class Model:
             raise ValueError(
                 f"density_unit must be 'g/cm3' or 'atoms/b-cm', got {density_unit!r}"
             )
-        # Accept a Universe object or universe ID (like material below)
+        # Accept a Universe object or universe ID (like material below).
         fill = _coerce_universe_id(fill)
+        if not isinstance(universe, int) and hasattr(universe, 'id'):
+            universe = universe.id
+        if isinstance(universe, bool) or not isinstance(universe, int):
+            raise TypeError("universe must be a non-negative integer or Universe object")
+        if universe < 0:
+            raise ValueError("universe must be a non-negative integer")
 
         # Accept Material object or int
         if isinstance(material, Material):
@@ -1562,7 +1589,12 @@ class Model:
     # =========================================================================
 
     def add_universe(self, universe_id: int, name: Optional[str] = None) -> Universe:
-        """Add a universe to the model.
+        """Register optional metadata for a universe view.
+
+        A universe is defined by cells added with ``universe=universe_id``;
+        this method does not create geometry or make a cell-less universe
+        appear in :attr:`universes`.  It remains available to attach a name
+        before the cells are added.
 
         Args:
             universe_id: Universe number.
@@ -1571,23 +1603,44 @@ class Model:
         Returns:
             The created Universe object.
         """
-        if universe_id in self._universes:
-            raise ValueError(f"Universe {universe_id} already exists")
+        if isinstance(universe_id, bool) or not isinstance(universe_id, int):
+            raise TypeError("universe_id must be a non-negative integer")
+        if universe_id < 0:
+            raise ValueError("universe_id must be a non-negative integer")
+        existing = self._universes.get(universe_id)
+        if existing is not None:
+            if existing.name is not None:
+                raise ValueError(f"Universe {universe_id} already exists")
+            existing.name = name
+            return existing
 
-        univ = Universe(id=universe_id, name=name)
+        univ = Universe(id=universe_id, name=name, _model=self)
         self._universes[universe_id] = univ
         return univ
 
     def get_universe(self, universe_id: int) -> Universe:
-        """Get universe by ID."""
-        if universe_id not in self._universes:
+        """Get a live view of a defined universe by ID."""
+        if universe_id not in self._universe_ids():
             raise KeyError(f"Universe {universe_id} not found")
-        return self._universes[universe_id]
+        return self._universe_view(universe_id)
 
     @property
     def universes(self) -> List[Universe]:
-        """Get all universes."""
-        return list(self._universes.values())
+        """Live views of all universes defined by cells, ordered by ID."""
+        return [self._universe_view(universe_id)
+                for universe_id in self._universe_ids()]
+
+    def _universe_ids(self) -> List[int]:
+        """Return IDs defined by cell membership, in deterministic order."""
+        return sorted(self.cells.unique_universes())
+
+    def _universe_view(self, universe_id: int) -> Universe:
+        """Return the cached live view for a known universe ID."""
+        univ = self._universes.get(universe_id)
+        if univ is None:
+            univ = Universe(id=universe_id, _model=self)
+            self._universes[universe_id] = univ
+        return univ
 
     # =========================================================================
     # Queries
@@ -1733,7 +1786,7 @@ class Model:
         """Human-readable string representation."""
         n_cells = self._sys.cell_count if self._sys else 0
         n_surfaces = self._sys.surface_count if self._sys else len(self._surfaces)
-        universe_ids = set(self._universes) | {c.universe for c in self.cells}
+        universe_ids = self._universe_ids()
         n_universes = len(universe_ids) if universe_ids else 1
         return f"Model: {n_cells} cells, {n_surfaces} surfaces, {n_universes} universes"
 

@@ -453,6 +453,88 @@ class TestLoadedModelMetadata:
         assert model.surfaces[1].id == 1
 
 
+class TestUniverseViews:
+    """Universe views are derived from cell membership, not a side registry."""
+
+    def test_programmatic_universes_are_live_and_sorted(self):
+        import aleathor as ath
+
+        model = ath.Model()
+        sphere = ath.Sphere(0, 0, 0, radius=1.0)
+        model.add_cell(region=-sphere, material=1, universe=5)
+        model.add_cell(region=+sphere, material=0, universe=0)
+
+        assert [u.id for u in model.universes] == [0, 5]
+        u5 = model.get_universe(5)
+        assert u5.cells.ids() == [1]
+        assert u5.cell_count == 1
+
+        model.add_cell(region=-ath.Sphere(3, 0, 0, radius=1.0),
+                       material=2, universe=u5)
+        assert u5.cells.ids() == [1, 3]
+        assert u5.cell_count == 2
+
+    def test_imported_universes_are_exposed(self):
+        from pathlib import Path
+        import aleathor as ath
+
+        path = Path(__file__).parent / "data" / "nested_universes.inp"
+        model = ath.load(path)
+
+        assert [u.id for u in model.universes] == [0, 1, 2]
+        assert model.get_universe(1).cells.ids() == [10, 11]
+        assert model.get_universe(2).cells.ids() == [20, 21, 22]
+
+    def test_named_registration_does_not_create_phantom_universe(self):
+        import aleathor as ath
+
+        model = ath.Model()
+        registered = model.add_universe(7, name="pin")
+        assert model.universes == []
+        with pytest.raises(KeyError):
+            model.get_universe(7)
+
+        model.add_cell(region=-ath.Sphere(0, 0, 0, radius=1),
+                       material=1, universe=7)
+        assert model.get_universe(7) is registered
+        assert registered.name == "pin"
+
+    def test_dangling_fill_is_not_a_defined_universe(self):
+        import aleathor as ath
+
+        model = ath.Model()
+        model.add_cell(region=-ath.Sphere(0, 0, 0, radius=1),
+                       material=0, fill=99)
+
+        assert [u.id for u in model.universes] == [0]
+        with pytest.raises(KeyError):
+            model.get_universe(99)
+
+    def test_plot_delegates_to_extracted_local_model(self, monkeypatch):
+        import aleathor as ath
+
+        model = ath.Model()
+        model.add_cell(region=-ath.Sphere(0, 0, 0, radius=1),
+                       material=1, universe=4)
+        calls = {}
+
+        class Extracted:
+            def plot(self, **kwargs):
+                calls["kwargs"] = kwargs
+                return "axes"
+
+        def extract_universe(universe_id):
+            calls["universe_id"] = universe_id
+            return Extracted()
+
+        monkeypatch.setattr(model, "extract_universe", extract_universe)
+        assert model.get_universe(4).plot(axis="z", value=0.0) == "axes"
+        assert calls == {
+            "universe_id": 4,
+            "kwargs": {"axis": "z", "value": 0.0},
+        }
+
+
 class TestCellCollectionFilter:
     """Tests for the unified .filter / .exclude / .where API."""
 

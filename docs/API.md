@@ -76,7 +76,7 @@ model.title         # str: Model title
 model.cells         # CellCollection: all cells, with filtering support
 model.surfaces      # Dict[int, Surface]: all surfaces by ID
 model.materials     # List[Material]: all materials
-model.universes     # List[Universe]: all universes
+model.universes     # List[Universe]: live views of cell-defined universes
 model.backend.config        # Dict[str, Any]: system configuration (getter/setter)
 model.backend.volume_path_count  # int: concrete hierarchical volume paths
 ```
@@ -180,6 +180,11 @@ Add a weighted mixture of existing materials. Fractions are normalized automatic
 ```python
 model.add_universe(universe_id: int, name: str = None) -> Universe
 ```
+
+Register optional metadata for a universe. A universe becomes defined when at
+least one cell belongs to it (for example,
+`model.add_cell(..., universe=universe_id)`). Registering a name alone does
+not create geometry or add a cell-less universe to `model.universes`.
 
 ### model.get_universe
 
@@ -1355,10 +1360,15 @@ mat.elements: List[dict]
 class Universe:
     id: int
     name: Optional[str] = None
-    cells: list = []  # Internal cell records for programmatic universes
+    cells: CellCollection  # Live cells whose ``cell.universe == id``
+    cell_count: int
 
-    def add_cell(cell) -> None
+    def plot(**kwargs) -> Axes
 ```
+
+`Universe` is a live model-bound view, including for imported models. Its
+`plot()` method uses local universe coordinates; a universe reused in multiple
+fills or lattice elements has no single implicit world-space placement.
 
 ---
 
