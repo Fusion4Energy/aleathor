@@ -52,6 +52,12 @@ dev = [
 requires = ["setuptools>=68", "wheel", "numpy>=1.20"]
 build-backend = "setuptools.build_meta"
 
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
 [tool.setuptools.package-data]
 "aleathor.viewer.backends.panel_bokeh" = ["styles.css"]
 

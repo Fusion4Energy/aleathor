@@ -274,7 +274,7 @@ Build with the conda toolchain:
 
 ```bat
 set CONDA_CLANG=1
-python -m pip install -e .
+python -m pip install --no-build-isolation --no-deps -e .
 ```
 
 Build with OpenMP:
@@ -282,7 +282,7 @@ Build with OpenMP:
 ```bat
 set CONDA_CLANG=1
 set USE_OPENMP=1
-python -m pip install -e .
+python -m pip install --no-build-isolation --no-deps -e .
 ```
 
 `CONDA_CLANG=1` makes aleathor skip Visual Studio discovery and use the already
