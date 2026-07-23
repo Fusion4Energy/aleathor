@@ -43,9 +43,9 @@ jobs:
         shell: pwsh
         run: |
           conda create -y -n aleathor-build -c conda-forge `
-            python=${{ matrix.python-version }} pip setuptools wheel `
-            numpy matplotlib pytest clang_win-64 llvm-openmp jom
-          conda run -n aleathor-build python -m pip install build
+            python=${{ matrix.python-version }} pip setuptools wheel python-build `
+            numpy matplotlib panel bokeh jupyter_bokeh ipykernel pytest `
+            clang_win-64 llvm-openmp jom
 
       - name: Build and test conda OpenMP wheel
         shell: pwsh
@@ -83,7 +83,7 @@ jobs:
           Write-Host "OpenMP import library: $ompLib"
           Write-Host "OpenMP runtime DLL: $ompDll"
 
-          conda run -n aleathor-build python -m build --wheel
+          conda run -n aleathor-build python -m build --wheel --no-isolation
           Get-ChildItem dist/*.whl | ForEach-Object {
             $parts = $_.Name.Split("-", 3)
             Rename-Item $_.FullName -NewName "$($parts[0])-$($parts[1])-1condaopenmp-$($parts[2])"
@@ -94,7 +94,7 @@ jobs:
             throw "No wheel was produced in dist/"
           }
           Write-Host "Built wheel: $($wheel.FullName)"
-          conda run -n aleathor-build python -m pip install --force-reinstall $wheel.FullName
+          conda run -n aleathor-build python -m pip install --no-deps --force-reinstall $wheel.FullName
           $extPath = Get-CondaMarkedValue "ALEATHOR_EXT_PATH" @("python", "-c", "import _alea; print('ALEATHOR_EXT_PATH=' + _alea.__file__)")
           $openmpEnabled = Get-CondaMarkedValue "ALEATHOR_OPENMP_ENABLED" @("python", "-c", "import _alea; print('ALEATHOR_OPENMP_ENABLED=' + str(_alea.OPENMP_ENABLED))")
           $openmpMaxThreads = Get-CondaMarkedValue "ALEATHOR_OPENMP_MAX_THREADS" @("python", "-c", "import _alea; print('ALEATHOR_OPENMP_MAX_THREADS=' + str(_alea.OPENMP_MAX_THREADS))")

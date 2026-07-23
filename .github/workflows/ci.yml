@@ -116,16 +116,18 @@ jobs:
         env:
           CONDA_CLANG: ${{ matrix.conda-clang }}
         run: |
+          (& conda "shell.powershell" "hook") | Out-String | Invoke-Expression
+          conda activate aleathor-build
+
           if ("${{ matrix.openmp }}" -eq "1") {
             $env:USE_OPENMP = "1"
+          } else {
+            Remove-Item Env:USE_OPENMP -ErrorAction SilentlyContinue
           }
-          conda run -n aleathor-build python -c "import sys, shutil; print(sys.executable); print(shutil.which('clang-cl')); print(shutil.which('llvm-lib')); print(shutil.which('lld-link')); print(shutil.which('jom'))"
+
+          python -c "import os, sys, shutil; print(sys.executable); print(os.environ.get('CONDA_PREFIX')); print(shutil.which('clang-cl')); print(shutil.which('llvm-lib')); print(shutil.which('lld-link')); print(shutil.which('jom'))"
           # All dependencies are provided by conda-forge.  Avoid pip build
           # isolation and dependency resolution, which would contact PyPI.
-          conda run -n aleathor-build python -m pip install --no-build-isolation --no-deps --force-reinstall .
-          conda run -n aleathor-build python -c "import aleathor, _alea; print(aleathor.__file__); print(_alea.__file__)"
-          # pytest runs in a separate `conda run` process.  Give that process
-          # the project's src-layout explicitly, after verifying the installed
-          # package above.
-          $env:PYTHONPATH = "$PWD\src"
-          conda run -n aleathor-build python -m pytest tests -v
+          python -m pip install --no-build-isolation --no-deps --force-reinstall .
+          python -c "import aleathor, _alea; print(aleathor.__file__); print(_alea.__file__); assert aleathor.HAS_NATIVE; assert _alea.OPENMP_ENABLED == ${{ matrix.openmp }}"
+          python -m pytest tests -v

@@ -51,7 +51,11 @@ class BuildExtWithLibrary(build_ext):
         if IS_WINDOWS and CONDA_CLANG and self.compiler.compiler_type == "msvc":
             # conda's compiler activation exports CC=clang.exe and AR=llvm-ar.exe.
             # For CPython's MSVC ABI extension build we need the MSVC-compatible
-            # LLVM frontends instead.
+            # LLVM frontends instead.  Initialize first: MSVCCompiler.initialize
+            # assigns cl.exe/link.exe and would otherwise overwrite these values
+            # when compile() is called.
+            if not getattr(self.compiler, "initialized", True):
+                self.compiler.initialize()
             self.compiler.cc = shutil.which("clang-cl.exe") or shutil.which("clang-cl") or "clang-cl"
             self.compiler.linker = shutil.which("lld-link.exe") or shutil.which("lld-link") or "lld-link"
             self.compiler.lib = shutil.which("llvm-lib.exe") or shutil.which("llvm-lib") or "llvm-lib"
