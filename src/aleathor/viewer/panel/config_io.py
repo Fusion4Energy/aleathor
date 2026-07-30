@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 from typing import Any, Dict, Union
 
-from ...config import ViewConfig
+from ..config import ViewConfig
 
 
 PathLike = Union[str, Path]

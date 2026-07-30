@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: EUPL-1.2
 
-"""Panel-independent geometry helpers for slice controls and rendering."""
+"""Viewport and plane helpers for the Panel/Bokeh slice viewer."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from typing import Tuple
 
 import numpy as np
 
-from ...plane import SlicePlane
+from ..plane import SlicePlane
 
 
 Vec3 = Tuple[float, float, float]
@@ -27,25 +27,6 @@ def data_aspect(bounds: Bounds) -> float:
     return du / dv
 
 
-def _dot(first: Vec3, second: Vec3) -> float:
-    return sum(a * b for a, b in zip(first, second))
-
-
-def _cross(first: Vec3, second: Vec3) -> Vec3:
-    return (
-        first[1] * second[2] - first[2] * second[1],
-        first[2] * second[0] - first[0] * second[2],
-        first[0] * second[1] - first[1] * second[0],
-    )
-
-
-def _normalize(vector: Vec3) -> Vec3:
-    length = sqrt(_dot(vector, vector))
-    if length <= 1e-15:
-        raise ValueError("zero-length vector is not valid")
-    return tuple(value / length for value in vector)  # type: ignore[return-value]
-
-
 def vertical_angle_plane(origin: Vec3, vertical_axis: str, angle: float) -> SlicePlane:
     """Create a plane with screen-V along X, Y, or Z and rotated screen-U."""
     axis = str(vertical_axis).lower()
@@ -53,14 +34,24 @@ def vertical_angle_plane(origin: Vec3, vertical_axis: str, angle: float) -> Slic
     reference = {"x": (0.0, 1.0, 0.0), "y": (1.0, 0.0, 0.0), "z": (1.0, 0.0, 0.0)}
     if axis not in vertical:
         raise ValueError("vertical axis must be 'x', 'y', or 'z'")
-    up, right0 = vertical[axis], reference[axis]
+    up = np.asarray(vertical[axis], dtype=float)
+    right0 = np.asarray(reference[axis], dtype=float)
     theta = radians(float(angle))
-    cross = _cross(up, right0)
-    right = _normalize(tuple(
-        right0[index] * cos(theta) + cross[index] * sin(theta)
-        for index in range(3)))
-    normal = _normalize(_cross(right, up))
-    return SlicePlane.from_arbitrary(origin, normal, up)
+    right = right0 * cos(theta) + np.cross(up, right0) * sin(theta)
+    right_length = np.linalg.norm(right)
+    if right_length <= 1e-15:
+        raise ValueError("zero-length vector is not valid")
+    right /= right_length
+    normal = np.cross(right, up)
+    normal_length = np.linalg.norm(normal)
+    if normal_length <= 1e-15:
+        raise ValueError("zero-length vector is not valid")
+    normal /= normal_length
+    return SlicePlane.from_arbitrary(
+        origin,
+        tuple(float(value) for value in normal),
+        tuple(float(value) for value in up),
+    )
 
 
 def frame_size(bounds: Bounds, maximum: Tuple[int, int]) -> Tuple[int, int]:

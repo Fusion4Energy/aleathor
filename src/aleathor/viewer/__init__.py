@@ -2,11 +2,10 @@
 #
 # SPDX-License-Identifier: EUPL-1.2
 
-"""Interactive viewer support for aleathor models.
+"""Rendering, inspection, and Panel/Bokeh interactive viewing for aleathor.
 
-The viewer package is intentionally optional. Core render and inspection code is
-available with aleathor's base dependencies; notebook backends import their GUI
-dependencies lazily when ``show()`` is called.
+Core rendering and inspection remain available without displaying a UI. The
+Panel component is imported lazily when ``show()`` is called.
 """
 
 from __future__ import annotations

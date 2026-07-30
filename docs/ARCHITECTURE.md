@@ -203,8 +203,8 @@ def plot(self, axis="z", value=0, **kwargs):
 ## Panel/Bokeh Slice Viewer
 
 The interactive slice viewer keeps committed state separate from editable UI
-state. `ViewConfig` is the immutable, backend-neutral representation used for
-render requests, history, named views, and versioned JSON configuration.
+state. `ViewConfig` is the immutable canonical representation used for render
+requests, history, named views, and versioned JSON configuration.
 
 ```
 SliceViewer / ViewerState
@@ -224,11 +224,11 @@ configuration and result if rendering fails. `load_draft()` changes editable
 controls only; reset, history, named views, and JSON loading all commit through
 the same apply path.
 
-The Panel backend owns `PanelSliceViewer`, which owns watcher disposal and
-composition. `BokehSlicePlot` owns Bokeh sources and event callbacks, and sends
-frontend model updates through `FrontendContext.deliver()`. Closing a backend
-closes its component and session; replacing its single-document component does
-the same before constructing the replacement.
+`SliceViewer` owns zero or one `PanelSliceViewer`; calling `show()` replaces and
+closes the previous component. `PanelSliceViewer` owns its session, watcher
+disposal, context, and composition. `BokehSlicePlot` owns Bokeh sources and
+event callbacks, and sends frontend model updates through
+`FrontendContext.deliver()`.
 
 `FrontendContext` is presentation-only. It records Python runtime facts,
 best-effort host hints, and browser-reported capabilities separately, then

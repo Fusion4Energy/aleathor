@@ -11,8 +11,8 @@ from typing import List, Tuple
 
 import param
 
-from ...config import FilterConfig, ViewConfig
-from ...plane import SlicePlane
+from ..config import FilterConfig, ViewConfig
+from ..plane import SlicePlane
 from .config_io import load_view_config, save_view_config
 from .export import (export_png, export_selection_csv, filename_with_suffix,
                      png_resolution)

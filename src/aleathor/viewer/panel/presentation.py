@@ -10,7 +10,7 @@ from typing import Tuple
 
 import numpy as np
 
-from ...plane import SlicePlane
+from ..plane import SlicePlane
 
 
 def image_data(result):

@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: EUPL-1.2
 
-"""Immutable, backend-neutral viewer configuration objects."""
+"""Immutable canonical configuration objects for committed viewer state."""
 
 from __future__ import annotations
 

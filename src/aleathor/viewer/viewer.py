@@ -22,7 +22,6 @@ class SliceViewer:
     def __init__(
         self,
         model,
-        backend: str = "panel",
         axis: str = "z",
         value: float = 0.0,
         bounds="auto",
@@ -42,7 +41,6 @@ class SliceViewer:
         label_font_size: int = 10,
     ):
         self.model = model
-        self.backend_name = backend
         self.state = ViewerState(
             axis=axis,
             value=value,
@@ -66,7 +64,7 @@ class SliceViewer:
         self.inspection_service = InspectionService(model)
         self._request_id = 0
         self._plane = SlicePlane.from_axis(axis, value)
-        self._backends = []
+        self._component = None
         self.selections = SelectionSet()
         self.collect_mode = False
 
@@ -75,27 +73,17 @@ class SliceViewer:
         return self._plane
 
     def show(self):
-        backend = self._make_backend()
-        displayable = backend.show(self)
-        if getattr(backend, "single_document", False):
-            for item in self._backends:
-                if getattr(item, "single_document", False):
-                    close = getattr(item, "close", None)
-                    if close is not None:
-                        close()
-            self._backends = [
-                item for item in self._backends
-                if not getattr(item, "single_document", False)
-            ]
-        self._backends.append(backend)
-        return displayable
+        """Create and return this viewer's Panel/Bokeh component."""
+        from .panel import PanelSliceViewer
+
+        self.close()
+        self._component = PanelSliceViewer.from_viewer(self)
+        return self._component
 
     def close(self) -> None:
-        for backend in self._backends:
-            close = getattr(backend, "close", None)
-            if close is not None:
-                close()
-        self._backends.clear()
+        if self._component is not None:
+            self._component.close()
+            self._component = None
 
     def build_render_request(self, pixel_size: Optional[Tuple[int, int]] = None):
         """Capture the current viewer state in an immutable render request."""
@@ -108,8 +96,8 @@ class SliceViewer:
 
     def refresh(self):
         result = self.render()
-        for backend in list(self._backends):
-            backend.update_image(result)
+        if self._component is not None:
+            self._component.set_external_result(result)
         return result
 
     def set_plane(self, axis: str = "z", value: float = 0.0):
@@ -213,10 +201,8 @@ class SliceViewer:
 
     def clear_selection(self):
         self.selections.clear()
-        for backend in list(self._backends):
-            clear = getattr(backend, "clear_selection_markers", None)
-            if clear is not None:
-                clear()
+        if self._component is not None:
+            self._component.clear_selection_markers()
 
     @property
     def selection(self):
@@ -248,14 +234,6 @@ class SliceViewer:
 
         result = self.render()
         imsave(filename, result.image_rgba)
-
-    def _make_backend(self):
-        name = str(self.backend_name).lower().replace("-", "_")
-        if name == "panel":
-            from .backends.panel_bokeh import PanelBokehBackend
-            return PanelBokehBackend()
-        raise ValueError("backend must be 'panel'")
-
 
 def viewer(model, **kwargs) -> SliceViewer:
     """Create a 2D slice viewer for a model."""

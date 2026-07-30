@@ -13,7 +13,7 @@ from typing import Optional, Tuple
 
 import numpy as np
 
-from ...config import ViewConfig
+from ..config import ViewConfig
 from .config_io import write_json
 from .filtering import apply_filter
 from .geometry import render_size

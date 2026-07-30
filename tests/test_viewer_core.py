@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: EUPL-1.2
 
-"""Tests for the shared viewer core and the supported Panel backend."""
+"""Tests for the shared viewer core and Panel/Bokeh interactive viewer."""
 
 
 def test_slice_plane_axis_mapping():
@@ -13,13 +13,12 @@ def test_slice_plane_axis_mapping():
     assert SlicePlane.from_axis("x", 3.0).to_world(1.0, 2.0) == (3.0, 1.0, 2.0)
 
 
-def test_panel_geometry_helpers_and_selector():
+def test_panel_geometry_helpers_and_viewer_api():
     import pytest
 
     from aleathor.viewer import SliceViewer
     from aleathor.viewer.config import ViewConfig
-    from aleathor.viewer.backends.panel_bokeh import PanelBokehBackend
-    from aleathor.viewer.backends.panel_bokeh.geometry import (
+    from aleathor.viewer.panel.geometry import (
         constrain_aspect, data_aspect, frame_size, vertical_angle_plane)
 
     plane = vertical_angle_plane((0.0, 0.0, 0.0), "z", 0.0)
@@ -28,17 +27,16 @@ def test_panel_geometry_helpers_and_selector():
     assert frame_size((0.0, 20.0, 0.0, 10.0), (800, 800)) == (800, 400)
     assert data_aspect((0.0, 20.0, 0.0, 10.0)) == 2.0
     assert constrain_aspect((0.0, 4.0, 0.0, 1.0), 2.0) == (0.0, 4.0, -0.5, 1.5)
-    assert isinstance(SliceViewer(None)._make_backend(), PanelBokehBackend)
-    assert isinstance(SliceViewer(None, backend="panel")._make_backend(), PanelBokehBackend)
-    with pytest.raises(ValueError, match="backend must be 'panel'"):
-        SliceViewer(None, backend="canvas")._make_backend()
+    assert SliceViewer(None)._component is None
+    with pytest.raises(TypeError, match="unexpected keyword argument 'backend'"):
+        SliceViewer(None, backend="panel")
 
 
 def test_panel_styles_follow_vscode_and_system_color_themes():
     from importlib import resources
 
     css = resources.files(
-        "aleathor.viewer.backends.panel_bokeh").joinpath("styles.css").read_text()
+        "aleathor.viewer.panel").joinpath("styles.css").read_text()
 
     assert "--vscode-notebook-editorBackground" in css
     assert "--vscode-editor-foreground" in css
@@ -183,7 +181,7 @@ def test_inspection_marks_multiple_cells_at_one_depth_as_an_overlap():
 
     from aleathor.viewer import SlicePlane
     from aleathor.viewer.inspection import InspectionService
-    from aleathor.viewer.backends.panel_bokeh.presentation import selection_text
+    from aleathor.viewer.panel.presentation import selection_text
 
     cells = [
         SimpleNamespace(id=1, material=1, density=1.0, universe=0, fill=0, name="outer", depth=0),
@@ -198,7 +196,7 @@ def test_inspection_marks_multiple_cells_at_one_depth_as_an_overlap():
 
 
 def test_selection_text_shows_cell_properties_on_separate_rows():
-    from aleathor.viewer.backends.panel_bokeh.presentation import selection_text
+    from aleathor.viewer.panel.presentation import selection_text
 
     text = selection_text({
         "point": (1.0, 2.0, 3.0),
@@ -308,7 +306,7 @@ def test_view_config_requires_a_versioned_document(simple_model):
 
 def test_panel_config_io_round_trips_versioned_configuration(simple_model, tmp_path):
     from aleathor.viewer import SliceViewer
-    from aleathor.viewer.backends.panel_bokeh.config_io import load_view_config, save_view_config
+    from aleathor.viewer.panel.config_io import load_view_config, save_view_config
     from aleathor.viewer.config import FilterConfig, ViewConfig
 
     config = ViewConfig.from_viewer(
@@ -323,7 +321,7 @@ def test_panel_config_io_round_trips_versioned_configuration(simple_model, tmp_p
 
 def test_panel_filtering_masks_cached_result_without_rendering(simple_model):
     from aleathor.viewer import SliceViewer
-    from aleathor.viewer.backends.panel_bokeh.filtering import apply_filter
+    from aleathor.viewer.panel.filtering import apply_filter
     from aleathor.viewer.config import FilterConfig
 
     viewer = SliceViewer(simple_model, pixel_size=(8, 8))
@@ -340,7 +338,7 @@ def test_panel_export_helpers_normalize_filenames_and_write_csv(tmp_path):
     import pytest
 
     from aleathor.viewer import SelectedPoint, SelectionSet
-    from aleathor.viewer.backends.panel_bokeh.export import (
+    from aleathor.viewer.panel.export import (
         export_selection_csv, filename_with_suffix)
 
     selections = SelectionSet()
@@ -359,7 +357,7 @@ def test_panel_export_helpers_normalize_filenames_and_write_csv(tmp_path):
 
 def test_panel_png_export_uses_explicit_view_config(simple_model, tmp_path):
     from aleathor.viewer import SliceViewer
-    from aleathor.viewer.backends.panel_bokeh.export import export_png
+    from aleathor.viewer.panel.export import export_png
     from aleathor.viewer.config import ViewConfig
 
     viewer = SliceViewer(simple_model, pixel_size=(8, 6))
@@ -376,46 +374,22 @@ def test_panel_png_export_uses_explicit_view_config(simple_model, tmp_path):
     assert (tmp_path / "slice.json").exists()
 
 
-def test_viewer_refresh_updates_all_displayed_backends(simple_model):
+def test_viewer_refresh_updates_active_panel_component(simple_model):
     from aleathor.viewer import SliceViewer
 
-    class Backend:
+    class Component:
         def __init__(self):
             self.results = []
 
-        def update_image(self, result):
+        def set_external_result(self, result):
             self.results.append(result)
 
     viewer = SliceViewer(simple_model, pixel_size=(4, 4))
-    first, second = Backend(), Backend()
-    viewer._backends.extend([first, second])
+    component = Component()
+    viewer._component = component
     result = viewer.refresh()
 
-    assert first.results == [result]
-    assert second.results == [result]
-
-
-def test_single_document_backend_replaces_previous_instance(simple_model):
-    from aleathor.viewer import SliceViewer
-
-    class Backend:
-        single_document = True
-
-        def show(self, viewer):
-            return self
-
-        def update_image(self, result):
-            self.result = result
-
-    class TestViewer(SliceViewer):
-        def _make_backend(self):
-            return Backend()
-
-    viewer = TestViewer(simple_model, pixel_size=(4, 4))
-    first, second = viewer.show(), viewer.show()
-
-    assert first is not second
-    assert viewer._backends == [second]
+    assert component.results == [result]
 
 
 def test_set_viewport_pan_zoom_and_export_grid(simple_model):
@@ -436,7 +410,7 @@ def test_set_viewport_pan_zoom_and_export_grid(simple_model):
 def test_panel_view_helpers_prepare_bokeh_data():
     from types import SimpleNamespace
     import numpy as np
-    from aleathor.viewer.backends.panel_bokeh.presentation import image_data
+    from aleathor.viewer.panel.presentation import image_data
 
     result = SimpleNamespace(
         extent=(0.0, 3.0, 0.0, 2.0),
@@ -455,7 +429,7 @@ def test_panel_view_updates_stable_bokeh_sources_for_a_new_render():
     import numpy as np
 
     from aleathor.viewer import SlicePlane
-    from aleathor.viewer.backends.panel_bokeh.plot import BokehSlicePlot
+    from aleathor.viewer.panel.plot import BokehSlicePlot
 
     def renderer():
         return SimpleNamespace(data_source=None, glyph=SimpleNamespace(text_font_size=None), visible=None)
@@ -518,7 +492,7 @@ def test_panel_view_updates_stable_bokeh_sources_for_a_new_render():
 def test_bokeh_plot_range_and_tap_events_call_session_once():
     from types import SimpleNamespace
 
-    from aleathor.viewer.backends.panel_bokeh.plot import BokehSlicePlot
+    from aleathor.viewer.panel.plot import BokehSlicePlot
 
     calls = []
     session = SimpleNamespace(
@@ -554,8 +528,8 @@ def test_bokeh_plot_uses_responsive_equal_aspect_image_ranges(simple_model):
     from bokeh.models import DataRange1d
 
     from aleathor.viewer import SliceViewer
-    from aleathor.viewer.backends.panel_bokeh.plot import BokehSlicePlot
-    from aleathor.viewer.backends.panel_bokeh.session import SliceSession
+    from aleathor.viewer.panel.plot import BokehSlicePlot
+    from aleathor.viewer.panel.session import SliceSession
 
     session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
     session.apply(record_history=False)
@@ -576,8 +550,8 @@ def test_bokeh_plot_uses_responsive_equal_aspect_image_ranges(simple_model):
 
 def test_plot_result_update_is_presentation_only_for_session_state(simple_model):
     from aleathor.viewer import SliceViewer
-    from aleathor.viewer.backends.panel_bokeh.plot import BokehSlicePlot
-    from aleathor.viewer.backends.panel_bokeh.session import SliceSession
+    from aleathor.viewer.panel.plot import BokehSlicePlot
+    from aleathor.viewer.panel.session import SliceSession
 
     session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
     session.apply(record_history=False)
@@ -593,7 +567,7 @@ def test_plot_result_update_is_presentation_only_for_session_state(simple_model)
 
 def test_panel_grid_resolution_uses_explicit_sample_dimensions(simple_model):
     from aleathor.viewer import SliceViewer
-    from aleathor.viewer.backends.panel_bokeh.session import SliceSession
+    from aleathor.viewer.panel.session import SliceSession
 
     view_model = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
     view_model.grid_width, view_model.grid_height = 7, 9
@@ -604,7 +578,7 @@ def test_panel_grid_resolution_uses_explicit_sample_dimensions(simple_model):
 
 def test_panel_grid_resolution_control_uses_square_sample_dimensions(simple_model):
     from aleathor.viewer import SliceViewer
-    from aleathor.viewer.backends.panel_bokeh.session import SliceSession
+    from aleathor.viewer.panel.session import SliceSession
 
     view_model = SliceSession(SliceViewer(simple_model, pixel_size=(8, 6)))
 
@@ -622,7 +596,7 @@ def test_panel_grid_resolution_control_uses_square_sample_dimensions(simple_mode
 
 def test_cell_boundaries_are_the_default_line_category(simple_model):
     from aleathor.viewer import SliceViewer
-    from aleathor.viewer.backends.panel_bokeh.session import SliceSession
+    from aleathor.viewer.panel.session import SliceSession
 
     viewer = SliceViewer(simple_model, pixel_size=(8, 8))
     session = SliceSession(viewer)
@@ -637,8 +611,8 @@ def test_panel_slice_viewer_is_a_notebook_composable_panel_component(simple_mode
     import panel as pn
 
     from aleathor.viewer import SliceViewer
-    from aleathor.viewer.backends.panel_bokeh.component import PanelSliceViewer
-    from aleathor.viewer.backends.panel_bokeh.session import SliceSession
+    from aleathor.viewer.panel.component import PanelSliceViewer
+    from aleathor.viewer.panel.session import SliceSession
 
     session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
     session.apply(record_history=False)
@@ -650,35 +624,30 @@ def test_panel_slice_viewer_is_a_notebook_composable_panel_component(simple_mode
 
 
 def test_panel_lifecycle_close_is_idempotent(simple_model):
-    from types import SimpleNamespace
-
     from aleathor.viewer import SliceViewer
-    from aleathor.viewer.backends.panel_bokeh import PanelBokehBackend
-    from aleathor.viewer.backends.panel_bokeh.plot import BokehSlicePlot
-    from aleathor.viewer.backends.panel_bokeh.session import SliceSession
+    from aleathor.viewer.panel.component import PanelSliceViewer
+    from aleathor.viewer.panel.plot import BokehSlicePlot
+    from aleathor.viewer.panel.session import SliceSession
 
     session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
     plot = BokehSlicePlot(session)
     plot.close()
     plot.close()
     assert plot.session is None
-
-    closed = []
-    backend = PanelBokehBackend()
-    backend.view = SimpleNamespace(close=lambda: closed.append("view"))
-    backend.view_model = SimpleNamespace(close=lambda: closed.append("session"))
-    backend.close()
-    backend.close()
-
-    assert closed == ["view", "session"]
     session.close()
-    session.close()
+
+    owned_session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    component = PanelSliceViewer(owned_session)
+    component.close()
+    component.close()
+
+    assert owned_session._closed is True
 
 
 def test_bokeh_plot_close_detaches_owned_event_callbacks():
     from types import SimpleNamespace
 
-    from aleathor.viewer.backends.panel_bokeh.plot import BokehSlicePlot
+    from aleathor.viewer.panel.plot import BokehSlicePlot
 
     range_callback, tap_callback = object(), object()
     plot = BokehSlicePlot(SimpleNamespace())
@@ -693,26 +662,25 @@ def test_bokeh_plot_close_detaches_owned_event_callbacks():
     assert plot._event_callbacks == []
 
 
-def test_panel_backend_show_replaces_and_closes_previous_component(simple_model):
+def test_slice_viewer_show_replaces_and_closes_previous_component(simple_model):
     from aleathor.viewer import SliceViewer
-    from aleathor.viewer.backends.panel_bokeh import PanelBokehBackend
 
-    backend = PanelBokehBackend()
-    first = backend.show(SliceViewer(simple_model, pixel_size=(8, 8)))
-    first_session, first_context = backend.view_model, first.context
+    viewer = SliceViewer(simple_model, pixel_size=(8, 8))
+    first = viewer.show()
+    first_session, first_context = first.session, first.context
 
-    second = backend.show(SliceViewer(simple_model, pixel_size=(8, 8)))
+    second = viewer.show()
 
     assert first is not second
     assert first_session._closed is True
     assert first_context._closed is True
-    assert backend.view is second
+    assert viewer._component is second
 
 
 def test_panel_close_releases_control_widget_watchers(simple_model):
     from aleathor.viewer import SliceViewer
-    from aleathor.viewer.backends.panel_bokeh.component import PanelSliceViewer
-    from aleathor.viewer.backends.panel_bokeh.session import SliceSession
+    from aleathor.viewer.panel.component import PanelSliceViewer
+    from aleathor.viewer.panel.session import SliceSession
 
     session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
     session.apply(record_history=False)
@@ -733,7 +701,7 @@ def test_panel_close_releases_control_widget_watchers(simple_model):
 
 
 def test_frontend_context_is_conservative_and_not_view_configuration():
-    from aleathor.viewer.backends.panel_bokeh.context import FrontendContext
+    from aleathor.viewer.panel.context import FrontendContext
 
     context = FrontendContext()
 
@@ -745,9 +713,9 @@ def test_frontend_context_is_conservative_and_not_view_configuration():
 
 def test_unknown_frontend_tries_fullscreen_until_browser_capabilities_arrive(simple_model):
     from aleathor.viewer import SliceViewer
-    from aleathor.viewer.backends.panel_bokeh.component import PanelSliceViewer
-    from aleathor.viewer.backends.panel_bokeh.context import FrontendContext
-    from aleathor.viewer.backends.panel_bokeh.session import SliceSession
+    from aleathor.viewer.panel.component import PanelSliceViewer
+    from aleathor.viewer.panel.context import FrontendContext
+    from aleathor.viewer.panel.session import SliceSession
 
     session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
     session.apply(record_history=False)
@@ -762,9 +730,9 @@ def test_unknown_frontend_tries_fullscreen_until_browser_capabilities_arrive(sim
 
 def test_notebook_runtime_keeps_fullscreen_visible_until_browser_probe_reports(simple_model):
     from aleathor.viewer import SliceViewer
-    from aleathor.viewer.backends.panel_bokeh.component import PanelSliceViewer
-    from aleathor.viewer.backends.panel_bokeh.context import FrontendContext
-    from aleathor.viewer.backends.panel_bokeh.session import SliceSession
+    from aleathor.viewer.panel.component import PanelSliceViewer
+    from aleathor.viewer.panel.context import FrontendContext
+    from aleathor.viewer.panel.session import SliceSession
 
     session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
     session.apply(record_history=False)
@@ -780,9 +748,9 @@ def test_notebook_runtime_keeps_fullscreen_visible_until_browser_probe_reports(s
 
 def test_unavailable_fullscreen_leaves_the_existing_controls_toggle(simple_model):
     from aleathor.viewer import SliceViewer
-    from aleathor.viewer.backends.panel_bokeh.component import PanelSliceViewer
-    from aleathor.viewer.backends.panel_bokeh.context import FrontendCapabilities, FrontendContext
-    from aleathor.viewer.backends.panel_bokeh.session import SliceSession
+    from aleathor.viewer.panel.component import PanelSliceViewer
+    from aleathor.viewer.panel.context import FrontendCapabilities, FrontendContext
+    from aleathor.viewer.panel.session import SliceSession
 
     session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
     session.apply(record_history=False)
@@ -798,9 +766,9 @@ def test_unavailable_fullscreen_leaves_the_existing_controls_toggle(simple_model
 
 def test_vscode_context_hides_fullscreen_action(simple_model):
     from aleathor.viewer import SliceViewer
-    from aleathor.viewer.backends.panel_bokeh.component import PanelSliceViewer
-    from aleathor.viewer.backends.panel_bokeh.context import FrontendCapabilities, FrontendContext
-    from aleathor.viewer.backends.panel_bokeh.session import SliceSession
+    from aleathor.viewer.panel.component import PanelSliceViewer
+    from aleathor.viewer.panel.context import FrontendCapabilities, FrontendContext
+    from aleathor.viewer.panel.session import SliceSession
 
     session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
     session.apply(record_history=False)
@@ -814,9 +782,9 @@ def test_vscode_context_hides_fullscreen_action(simple_model):
 
 def test_fullscreen_capability_keeps_fullscreen_action_visible(simple_model):
     from aleathor.viewer import SliceViewer
-    from aleathor.viewer.backends.panel_bokeh.component import PanelSliceViewer
-    from aleathor.viewer.backends.panel_bokeh.context import FrontendCapabilities, FrontendContext
-    from aleathor.viewer.backends.panel_bokeh.session import SliceSession
+    from aleathor.viewer.panel.component import PanelSliceViewer
+    from aleathor.viewer.panel.context import FrontendCapabilities, FrontendContext
+    from aleathor.viewer.panel.session import SliceSession
 
     session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
     session.apply(record_history=False)
@@ -831,9 +799,9 @@ def test_fullscreen_capability_keeps_fullscreen_action_visible(simple_model):
 
 def test_capability_reports_update_only_existing_fullscreen_action(simple_model):
     from aleathor.viewer import SliceViewer
-    from aleathor.viewer.backends.panel_bokeh.component import PanelSliceViewer
-    from aleathor.viewer.backends.panel_bokeh.context import FrontendContext
-    from aleathor.viewer.backends.panel_bokeh.session import SliceSession
+    from aleathor.viewer.panel.component import PanelSliceViewer
+    from aleathor.viewer.panel.context import FrontendContext
+    from aleathor.viewer.panel.session import SliceSession
 
     session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
     session.apply(record_history=False)
@@ -855,9 +823,9 @@ def test_capability_reports_update_only_existing_fullscreen_action(simple_model)
 
 def test_vscode_capability_report_hides_fullscreen_action(simple_model):
     from aleathor.viewer import SliceViewer
-    from aleathor.viewer.backends.panel_bokeh.component import PanelSliceViewer
-    from aleathor.viewer.backends.panel_bokeh.context import FrontendContext
-    from aleathor.viewer.backends.panel_bokeh.session import SliceSession
+    from aleathor.viewer.panel.component import PanelSliceViewer
+    from aleathor.viewer.panel.context import FrontendContext
+    from aleathor.viewer.panel.session import SliceSession
 
     session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
     session.apply(record_history=False)
@@ -874,7 +842,7 @@ def test_vscode_capability_report_hides_fullscreen_action(simple_model):
 def test_frontend_context_retains_unattached_updates_and_reports_safe_diagnostics():
     import json
 
-    from aleathor.viewer.backends.panel_bokeh.context import FrontendContext
+    from aleathor.viewer.panel.context import FrontendContext
 
     context = FrontendContext()
     delivered = []
@@ -897,7 +865,7 @@ def test_frontend_context_retains_unattached_updates_and_reports_safe_diagnostic
 
 
 def test_server_context_uses_document_delivery_without_needing_browser_attachment():
-    from aleathor.viewer.backends.panel_bokeh.context import FrontendCapabilities, FrontendContext
+    from aleathor.viewer.panel.context import FrontendCapabilities, FrontendContext
 
     context = FrontendContext(FrontendCapabilities(runtime="server", document_available=True))
     delivered = []
@@ -908,7 +876,7 @@ def test_server_context_uses_document_delivery_without_needing_browser_attachmen
 
 
 def test_frontend_context_close_ignores_late_reports_and_failed_delivery_is_safe():
-    from aleathor.viewer.backends.panel_bokeh.context import FrontendContext
+    from aleathor.viewer.panel.context import FrontendContext
 
     context = FrontendContext()
     context.attach(".aleathor-panel-root-test")
@@ -925,7 +893,7 @@ def test_frontend_context_close_ignores_late_reports_and_failed_delivery_is_safe
 
 
 def test_frontend_context_records_user_action_failures_without_changing_capabilities():
-    from aleathor.viewer.backends.panel_bokeh.context import FrontendContext
+    from aleathor.viewer.panel.context import FrontendContext
 
     context = FrontendContext()
     before = context.capabilities
@@ -937,8 +905,8 @@ def test_frontend_context_records_user_action_failures_without_changing_capabili
 
 def test_panel_components_have_independent_shells_and_major_regions(simple_model):
     from aleathor.viewer import SliceViewer
-    from aleathor.viewer.backends.panel_bokeh.component import PanelSliceViewer
-    from aleathor.viewer.backends.panel_bokeh.session import SliceSession
+    from aleathor.viewer.panel.component import PanelSliceViewer
+    from aleathor.viewer.panel.session import SliceSession
 
     first_session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
     second_session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
@@ -958,9 +926,9 @@ def test_panel_components_have_independent_shells_and_major_regions(simple_model
 
 def test_selection_region_has_stable_height_and_internal_scrolling(simple_model):
     from aleathor.viewer import SliceViewer
-    from aleathor.viewer.backends.panel_bokeh.component import PanelSliceViewer
-    from aleathor.viewer.backends.panel_bokeh.session import SliceSession
-    from aleathor.viewer.backends.panel_bokeh.view import (
+    from aleathor.viewer.panel.component import PanelSliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+    from aleathor.viewer.panel.view import (
         SELECTION_BAR_HEIGHT,
         SELECTION_CONTENT_HEIGHT,
     )
@@ -979,7 +947,7 @@ def test_selection_region_has_stable_height_and_internal_scrolling(simple_model)
 
 def test_export_axis_labels_match_the_slice_plane():
     from aleathor.viewer import SlicePlane
-    from aleathor.viewer.backends.panel_bokeh.presentation import axis_labels
+    from aleathor.viewer.panel.presentation import axis_labels
 
     assert axis_labels(SlicePlane.from_axis("z", 0.0)) == ("X", "Y")
     assert axis_labels(SlicePlane.from_arbitrary(
@@ -987,8 +955,8 @@ def test_export_axis_labels_match_the_slice_plane():
 
 
 def test_panel_basis_text_uses_origin_and_unit_vector_endpoints():
-    from aleathor.viewer.backends.panel_bokeh.geometry import vertical_angle_plane
-    from aleathor.viewer.backends.panel_bokeh.presentation import basis_text
+    from aleathor.viewer.panel.geometry import vertical_angle_plane
+    from aleathor.viewer.panel.presentation import basis_text
 
     text = basis_text(vertical_angle_plane((2.0, 3.0, 4.0), "z", 0.0))
 
@@ -1000,7 +968,7 @@ def test_panel_basis_text_uses_origin_and_unit_vector_endpoints():
 
 def test_panel_filter_draft_is_applied_only_with_apply_changes(simple_model):
     from aleathor.viewer import SliceViewer
-    from aleathor.viewer.backends.panel_bokeh.session import SliceSession
+    from aleathor.viewer.panel.session import SliceSession
 
     view_model = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
     view_model.apply()
@@ -1020,7 +988,7 @@ def test_panel_filter_draft_is_applied_only_with_apply_changes(simple_model):
 
 def test_slice_session_owns_draft_and_committed_configurations(simple_model):
     from aleathor.viewer import SliceViewer
-    from aleathor.viewer.backends.panel_bokeh.session import SliceSession
+    from aleathor.viewer.panel.session import SliceSession
 
     viewer = SliceViewer(simple_model, pixel_size=(8, 8))
     session = SliceSession(viewer)
@@ -1039,7 +1007,7 @@ def test_slice_session_owns_draft_and_committed_configurations(simple_model):
 
 def test_slice_session_apply_failure_restores_committed_view_and_result(simple_model):
     from aleathor.viewer import SliceViewer
-    from aleathor.viewer.backends.panel_bokeh.session import SliceSession
+    from aleathor.viewer.panel.session import SliceSession
 
     viewer = SliceViewer(simple_model, pixel_size=(8, 8))
     session = SliceSession(viewer)
@@ -1062,7 +1030,7 @@ def test_slice_session_load_draft_does_not_commit_or_mutate_viewer(simple_model)
 
     from aleathor.viewer import SliceViewer
     from aleathor.viewer.config import ViewConfig
-    from aleathor.viewer.backends.panel_bokeh.session import SliceSession
+    from aleathor.viewer.panel.session import SliceSession
 
     viewer = SliceViewer(simple_model, pixel_size=(8, 8))
     session = SliceSession(viewer)
@@ -1079,7 +1047,7 @@ def test_slice_session_load_draft_does_not_commit_or_mutate_viewer(simple_model)
 
 def test_panel_history_and_named_views_restore_committed_filter(simple_model):
     from aleathor.viewer import SliceViewer
-    from aleathor.viewer.backends.panel_bokeh.session import SliceSession
+    from aleathor.viewer.panel.session import SliceSession
 
     view_model = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
     view_model.filter_mode, view_model.filter_action, view_model.filter_ids = "Material", "Exclude", "1, 2"
@@ -1098,7 +1066,7 @@ def test_panel_history_and_named_views_restore_committed_filter(simple_model):
 
 def test_session_history_restores_the_complete_committed_configuration(simple_model):
     from aleathor.viewer import SliceViewer
-    from aleathor.viewer.backends.panel_bokeh.session import SliceSession
+    from aleathor.viewer.panel.session import SliceSession
 
     session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
     session.apply(record_history=False)
@@ -1158,7 +1126,7 @@ def test_density_colors_are_continuous_and_exclude_void_pixels():
 def test_viewer_collect_mode_and_marker_clear(simple_model):
     from aleathor.viewer import SliceViewer
 
-    class Backend:
+    class Component:
         def __init__(self):
             self.cleared = False
 
@@ -1166,8 +1134,8 @@ def test_viewer_collect_mode_and_marker_clear(simple_model):
             self.cleared = True
 
     viewer = SliceViewer(simple_model)
-    backend = Backend()
-    viewer._backends.append(backend)
+    component = Component()
+    viewer._component = component
     viewer.collect(True)
     viewer.inspect(0.0, 0.0)
     viewer.inspect(0.5, 0.5)
@@ -1177,4 +1145,4 @@ def test_viewer_collect_mode_and_marker_clear(simple_model):
     assert len(viewer.selections) == 2
     viewer.clear_selection()
     assert len(viewer.selections) == 0
-    assert backend.cleared
+    assert component.cleared

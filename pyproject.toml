@@ -59,7 +59,7 @@ package-dir = {"" = "src"}
 where = ["src"]
 
 [tool.setuptools.package-data]
-"aleathor.viewer.backends.panel_bokeh" = ["styles.css"]
+"aleathor.viewer.panel" = ["styles.css"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

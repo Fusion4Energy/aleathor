@@ -10,7 +10,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from ...config import FilterConfig
+from ..config import FilterConfig
 
 
 def apply_filter(result, configuration: FilterConfig, grid):
