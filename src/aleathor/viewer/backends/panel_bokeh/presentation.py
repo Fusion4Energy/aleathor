@@ -1,0 +1,198 @@
+# SPDX-FileCopyrightText: 2026 F4E
+#
+# SPDX-License-Identifier: EUPL-1.2
+
+"""Pure values-to-presentation transformations for the Panel/Bokeh backend."""
+
+from __future__ import annotations
+
+from typing import Tuple
+
+import numpy as np
+
+from ...plane import SlicePlane
+
+
+def image_data(result):
+    x0, x1, y0, y1 = result.extent
+    array = np.array(result.image_rgba, dtype=np.uint8, copy=True, order="C")
+    image = array.view(dtype=np.uint32).reshape(array.shape[:2])
+    return {"image": [image], "x": [x0], "y": [y0], "dw": [x1 - x0], "dh": [y1 - y0]}
+
+
+def contour_data(result):
+    segments = result.contour_segments or []
+    return {
+        "x0": [start[0] for start, _end in segments],
+        "y0": [start[1] for start, _end in segments],
+        "x1": [end[0] for _start, end in segments],
+        "y1": [end[1] for _start, end in segments],
+    }
+
+
+def validation_data(result):
+    rectangles = result.validation_intervals or []
+    return {
+        "left": [item[0] for item in rectangles], "right": [item[1] for item in rectangles],
+        "bottom": [item[2] for item in rectangles], "top": [item[3] for item in rectangles],
+    }
+
+
+def label_data(result, kind=None):
+    labels = result.labels or []
+    if kind is None:
+        labels = [item for item in labels if item.get("kind") != "surface"]
+    else:
+        labels = [item for item in labels if item.get("kind") == kind]
+    return {"x": [item["x"] for item in labels], "y": [item["y"] for item in labels],
+            "text": [item["text"] for item in labels]}
+
+
+def axis_labels(plane: SlicePlane) -> Tuple[str, str]:
+    labels = {"z": ("X", "Y"), "y": ("X", "Z"), "x": ("Y", "Z")}
+    return labels.get(plane.axis, ("U", "V"))
+
+
+def status_text(result) -> str:
+    width, height = result.stats.resolution
+    u0, u1, v0, v1 = result.extent
+    return "Viewport U {} × V {} · render {} × {} · {:.3f} s".format(
+        u1 - u0, v1 - v0, width, height, result.stats.elapsed_s)
+
+
+def selection_text(info) -> str:
+    cell = info.get("cell")
+    if cell is None:
+        return "**Point:** `{}`  \n**Result:** void".format(info["point"])
+    path = " → ".join("C{}".format(entry["id"]) for entry in info.get("path", ()))
+    density_unit = cell.get("density_unit", "g/cm3").replace("g/cm3", "g/cm³")
+    rows = [
+        "**Point:** `{}`".format(info["point"]),
+        "**Cell:** `{}`".format(cell["id"]),
+        "**Material:** `{}`".format(cell["material"]),
+        "**Density:** `{} {}`".format(cell["density"], density_unit),
+        "**Universe:** `{}`".format(cell["universe"]),
+    ]
+    if cell.get("name"):
+        rows.append("**Name:** `{}`".format(cell["name"]))
+    overlaps = info.get("overlaps", ())
+    if overlaps:
+        rows.append("**Overlap:** " + "; ".join(
+            "depth {}: cells {}".format(
+                overlap["depth"], ", ".join(str(item["id"]) for item in overlap["cells"]))
+            for overlap in overlaps))
+    if path:
+        rows.append("**Path:** {}".format(path))
+    return "  \n".join(rows)
+
+
+def basis_text(plane: SlicePlane) -> str:
+    """Format origin and unit U/V/N vector endpoints for the plane controls."""
+    if plane.origin is None or plane.normal is None:
+        raise ValueError("basis display requires an arbitrary plane")
+    origin = tuple(float(value) for value in plane.origin)
+    normal = np.asarray(plane.normal, dtype=float)
+    normal_length = np.linalg.norm(normal)
+    if normal_length <= 1e-15:
+        raise ValueError("normal vector cannot have zero length")
+    u_end = plane.to_world(1.0, 0.0)
+    v_end = plane.to_world(0.0, 1.0)
+    n_end = tuple(origin[index] + normal[index] / normal_length for index in range(3))
+    return (
+        "Origin = `{}`  \n"
+        "U: `{}` → `{}`  \n"
+        "V: `{}` → `{}`  \n"
+        "N: `{}` → `{}`".format(
+            _format_vector(origin), _format_vector(origin), _format_vector(u_end),
+            _format_vector(origin), _format_vector(v_end),
+            _format_vector(origin), _format_vector(n_end)))
+
+
+def catalog_detail(kind: str, item, color_mapper) -> str:
+    """Format one on-demand catalogue item using portable MCNP-style text."""
+    if kind == "cell":
+        color = _color_swatch(color_mapper._color_for("cell", int(item.id)))
+        density_unit = item.density_unit.replace("g/cm3", "g/cm³")
+        rows = [
+            "### Cell {}".format(item.id), "**Color:** {}".format(color),
+            "**Material:** `{}`".format(item.material),
+            "**Density:** `{} {}`".format(item.density, density_unit),
+            "**Universe:** `{}`".format(item.universe),
+            "**Fill:** `{}`".format(item.fill if item.fill is not None else "none"),
+            "**Bounding box:** `{}`".format(_format_bounds(item.bounds)),
+        ]
+        if item.name:
+            rows.append("**Name:** `{}`".format(item.name))
+        rows.append("**Definition (MCNP):**  \n```text\n{}\n```".format(_mcnp_cell_card(item)))
+        return "  \n".join(rows)
+    if kind == "material":
+        color = _color_swatch(color_mapper._color_for("material", int(item.id)))
+        rows = ["### Material {}".format(item.id), "**Color:** {}".format(color)]
+        if item.name:
+            rows.append("**Name:** `{}`".format(item.name))
+        if item.density is not None:
+            rows.append("**Density:** `{}`".format(item.density))
+        fraction_kind = "Weight" if item.weight_fractions else "Atom"
+        rows.extend(("**Composition ({} %):**".format(fraction_kind),
+                     _material_composition_table(item)))
+        return "  \n".join(rows)
+    if kind == "surface":
+        return "  \n".join((
+            "### Surface {}".format(item.id),
+            "**Definition (MCNP):**  \n```text\n{}\n```".format(_mcnp_surface_card(item)),
+        ))
+    raise ValueError("unknown catalogue kind: {}".format(kind))
+
+
+def _format_vector(vector):
+    return "(" + ", ".join("{:.3g}".format(float(value)) for value in vector) + ")"
+
+
+def _color_swatch(rgba) -> str:
+    red, green, blue, alpha = (int(value) for value in rgba)
+    return (
+        '<span style="display:inline-block;width:1em;height:1em;vertical-align:-0.15em;'
+        'border:1px solid #64748b;background:rgba({},{},{},{});"></span> `{}`'
+    ).format(red, green, blue, alpha / 255.0, "#{:02X}{:02X}{:02X}".format(red, green, blue))
+
+
+def _mcnp_cell_card(cell) -> str:
+    density = -abs(float(cell.density)) if cell.density_unit == "g/cm3" else abs(float(cell.density))
+    fields = [str(cell.id), str(cell.material)]
+    if cell.material:
+        fields.append("{:.8g}".format(density))
+    fields.append(cell.expr(style="mcnp"))
+    if cell.universe:
+        fields.append("u={}".format(cell.universe))
+    if cell.fill is not None:
+        fields.append("fill={}".format(cell.fill))
+    if float(cell.importance) != 1.0:
+        fields.append("imp:n={:.8g}".format(cell.importance))
+    return " ".join(fields)
+
+
+def _format_bounds(bounds) -> str:
+    xmin, xmax, ymin, ymax, zmin, zmax = (float(value) for value in bounds)
+    return "x=[{:.6g}, {:.6g}], y=[{:.6g}, {:.6g}], z=[{:.6g}, {:.6g}]".format(
+        xmin, xmax, ymin, ymax, zmin, zmax)
+
+
+def _mcnp_surface_card(surface) -> str:
+    surface_type = surface._get_type()
+    parameters = " ".join("{:.8g}".format(float(value)) for value in surface._get_params())
+    return "{} {}{}".format(surface.id, surface_type, " " + parameters if parameters else "")
+
+
+def _material_composition_table(material) -> str:
+    entries = []
+    for nuclide in material.nuclides:
+        label = str(nuclide["zaid"]) + "." + (nuclide.get("library") or "")
+        entries.append((label, float(nuclide["fraction"]) * 100.0))
+    for element in material.elements:
+        label = "Element Z={}{}".format(int(element["Z"]), element.get("library") or "")
+        entries.append((label, float(element["fraction"]) * 100.0))
+    if not entries:
+        return "No nuclides defined."
+    rows = ["| Nuclide | Percentage |", "| --- | ---: |"]
+    rows.extend("| `{}` | `{:.5e}%` |".format(label, fraction) for label, fraction in entries)
+    return "\n".join(rows)

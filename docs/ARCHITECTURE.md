@@ -200,6 +200,50 @@ def plot(self, axis="z", value=0, **kwargs):
     return _plot(self, axis=axis, value=value, **kwargs)
 ```
 
+## Panel/Bokeh Slice Viewer
+
+The interactive slice viewer keeps committed state separate from editable UI
+state. `ViewConfig` is the immutable, backend-neutral representation used for
+render requests, history, named views, and versioned JSON configuration.
+
+```
+SliceViewer / ViewerState
+        │
+        ▼
+SliceSession ── draft Param values, commands, status, results
+        │                 │
+        │ committed ViewConfig
+        ▼                 ▼
+PanelSliceViewer       BokehSlicePlot
+controls and shell     stable sources, glyphs, plot events
+```
+
+`SliceSession.apply()` is transactional: it applies a draft configuration to
+the facade only while rendering, and restores the previous committed viewer
+configuration and result if rendering fails. `load_draft()` changes editable
+controls only; reset, history, named views, and JSON loading all commit through
+the same apply path.
+
+The Panel backend owns `PanelSliceViewer`, which owns watcher disposal and
+composition. `BokehSlicePlot` owns Bokeh sources and event callbacks, and sends
+frontend model updates through `FrontendContext.deliver()`. Closing a backend
+closes its component and session; replacing its single-document component does
+the same before constructing the replacement.
+
+`FrontendContext` is presentation-only. It records Python runtime facts,
+best-effort host hints, and browser-reported capabilities separately, then
+updates existing controls without changing a `ViewConfig`, history entry, or
+render result. Every displayed viewer has its own scoped browser probe and DOM
+root, so fullscreen behavior cannot target another viewer output. Its
+programmatic diagnostics expose dependency versions, delivery path, and safe
+capability facts without including environment values or model data.
+
+Bokeh is the sole owner of the plot's responsive width-to-height calculation.
+Panel supplies the available width and places the resulting Bokeh model in
+normal document flow with the status and selection rows. Fullscreen transitions
+invalidate the owning Bokeh layout after the browser has applied its new
+dimensions; this does not alter geometry bounds or render resolution.
+
 ## _ImportedRegion
 
 When geometry is loaded from a file, cells reference `_ImportedRegion` objects instead of Python-created `Region` trees. An `_ImportedRegion` is a thin wrapper around a C system and CSG node ID:

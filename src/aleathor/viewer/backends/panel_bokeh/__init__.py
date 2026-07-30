@@ -15,15 +15,17 @@ class PanelBokehBackend:
         self._closed = False
 
     def show(self, viewer):
-        from .view import PanelBokehView
-        from .view_model import SliceViewModel
+        from .component import PanelSliceViewer
+        from .context import FrontendContext
+        from .session import SliceSession
 
         if self._closed:
             raise RuntimeError("closed Panel backend cannot be shown")
-        self.view_model = SliceViewModel(viewer)
+        self._dispose_current()
+        self.view_model = SliceSession(viewer)
         self.view_model.apply(plane=False, record_history=False)
-        self.view = PanelBokehView(self.view_model)
-        return self.view.show()
+        self.view = PanelSliceViewer(self.view_model, context=FrontendContext())
+        return self.view
 
     def update_image(self, result):
         if not self._closed and self.view_model is not None:
@@ -41,4 +43,16 @@ class PanelBokehBackend:
             self.view.clear_selection_markers()
 
     def close(self) -> None:
+        if self._closed:
+            return
         self._closed = True
+        self._dispose_current()
+
+    def _dispose_current(self) -> None:
+        """Close the current single-document component without closing backend."""
+        if self.view is not None:
+            self.view.close()
+        if self.view_model is not None:
+            self.view_model.close()
+        self.view = None
+        self.view_model = None

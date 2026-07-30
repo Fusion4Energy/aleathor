@@ -2,16 +2,12 @@
 #
 # SPDX-License-Identifier: EUPL-1.2
 
-"""Pure Panel viewer state and geometry helpers.
-
-This module deliberately has no Panel or Bokeh dependency.
-"""
+"""Panel-independent geometry helpers for slice controls and rendering."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from math import cos, floor, radians, sin, sqrt
-from typing import Optional, Tuple
+from typing import Tuple
 
 import numpy as np
 
@@ -20,6 +16,15 @@ from ...plane import SlicePlane
 
 Vec3 = Tuple[float, float, float]
 Bounds = Tuple[float, float, float, float]
+
+
+def data_aspect(bounds: Bounds) -> float:
+    """Return the positive U/V ratio required for equal data units on screen."""
+    u0, u1, v0, v1 = (float(value) for value in bounds)
+    du, dv = abs(u1 - u0), abs(v1 - v0)
+    if not np.isfinite((du, dv)).all() or du <= 0 or dv <= 0:
+        raise ValueError("viewport bounds must have finite, non-zero extents")
+    return du / dv
 
 
 def _dot(first: Vec3, second: Vec3) -> float:
@@ -60,12 +65,8 @@ def vertical_angle_plane(origin: Vec3, vertical_axis: str, angle: float) -> Slic
 
 def frame_size(bounds: Bounds, maximum: Tuple[int, int]) -> Tuple[int, int]:
     """Fit the viewport ratio in a maximum display or sample box."""
-    u0, u1, v0, v1 = (float(value) for value in bounds)
-    du, dv = abs(u1 - u0), abs(v1 - v0)
-    if not np.isfinite((du, dv)).all() or du <= 0 or dv <= 0:
-        raise ValueError("viewport bounds must have finite, non-zero extents")
+    ratio = data_aspect(bounds)
     max_width, max_height = max(1, int(maximum[0])), max(1, int(maximum[1]))
-    ratio = du / dv
     if ratio >= max_width / max_height:
         return max_width, max(1, int(round(max_width / ratio)))
     return max(1, int(round(max_height * ratio))), max_height
@@ -96,20 +97,11 @@ def constrain_aspect(bounds: Bounds, target_aspect: float) -> Bounds:
             center_v - height / 2.0, center_v + height / 2.0)
 
 
-@dataclass(frozen=True)
-class ViewSnapshot:
-    """A renderer-independent committed view."""
-
-    plane: SlicePlane
-    bounds: Bounds
-    color_by: str
-    line_by: Optional[str]
-    universe_depth: int
-    render_method: str
-    ray_rows: int
-    ray_max_segments: int
-    label_by: str
-    label_min_pixels: int
-    ray_validation: str = "none"
-    show_surface_labels: bool = False
-    label_font_size: int = 10
+def axis_basis_for_manual(axis: str) -> Tuple[Vec3, Vec3]:
+    """Return the public axis-plane normal/up orientation for Manual mode."""
+    axis = str(axis).lower()
+    normals = {"x": (1.0, 0.0, 0.0), "y": (0.0, -1.0, 0.0), "z": (0.0, 0.0, 1.0)}
+    ups = {"x": (0.0, 0.0, 1.0), "y": (0.0, 0.0, 1.0), "z": (0.0, 1.0, 0.0)}
+    if axis not in normals:
+        raise ValueError("axis must be 'x', 'y', or 'z'")
+    return normals[axis], ups[axis]

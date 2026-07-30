@@ -25,7 +25,7 @@ class RenderRequest:
     pixel_size: Tuple[int, int]
     device_pixel_ratio: float = 1.0
     color_by: str = "material"
-    line_by: Optional[str] = None
+    line_by: Optional[str] = "cell"
     universe_depth: int = -1
     render_method: str = "grid"
     ray_rows: int = 200

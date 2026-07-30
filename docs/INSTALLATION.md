@@ -83,6 +83,12 @@ makes the environment available as a notebook kernel. Select that environment
 as the VS Code Jupyter kernel. The VS Code Python and Jupyter extensions
 (including Jupyter Notebook Renderers) must also be enabled.
 
+The viewer detects browser capabilities after it is displayed. In JupyterLab,
+Jupyter Notebook, and a Panel server it offers element fullscreen when the
+browser supports it. When fullscreen is unavailable, including in VS Code,
+the normal **Controls** toggle is the supported way to collapse the control
+rail; the viewer does not attempt to control the VS Code window.
+
 For a source build from PyPI:
 
 ```bash

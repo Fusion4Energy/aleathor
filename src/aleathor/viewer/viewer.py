@@ -8,9 +8,10 @@ from __future__ import annotations
 
 from typing import Optional, Tuple
 
+from .config import ViewConfig
 from .inspection import InspectionService
 from .plane import SlicePlane
-from .render import RenderRequest, SliceRenderService
+from .render import SliceRenderService
 from .selection import SelectionSet, SelectedPoint
 from .state import ViewerState
 
@@ -28,7 +29,7 @@ class SliceViewer:
         pixel_size: Tuple[int, int] = (1000, 1000),
         max_pixels: int = 1_000_000,
         color_by: str = "material",
-        line_by: Optional[str] = None,
+        line_by: Optional[str] = "cell",
         universe_depth: int = -1,
         render_method: str = "grid",
         ray_rows: int = 200,
@@ -99,26 +100,8 @@ class SliceViewer:
     def build_render_request(self, pixel_size: Optional[Tuple[int, int]] = None):
         """Capture the current viewer state in an immutable render request."""
         self._request_id += 1
-        return RenderRequest(
-            plane=self._plane,
-            bounds=self.state.normalized_bounds(),
-            pixel_size=(pixel_size or self.state.normalized_pixel_size()),
-            color_by=self.state.color_by,
-            line_by=self.state.line_by,
-            universe_depth=self.state.universe_depth,
-            render_method=self.state.render_method,
-            ray_rows=self.state.ray_rows,
-            ray_max_segments=self.state.ray_max_segments,
-            ray_validation=self.state.ray_validation,
-            error_mode=self.state.error_mode,
-            max_pixels=self.state.normalized_max_pixels(),
-            show_contours=self.state.show_contours,
-            label_by=self.state.label_by,
-            label_min_pixels=self.state.label_min_pixels,
-            show_surface_labels=self.state.show_surface_labels,
-            label_font_size=self.state.label_font_size,
-            request_id=self._request_id,
-        )
+        return ViewConfig.from_viewer(self).to_render_request(
+            request_id=self._request_id, pixel_size=pixel_size)
 
     def render(self):
         return self.render_service.render(self.build_render_request())
@@ -191,7 +174,7 @@ class SliceViewer:
         return self.refresh()
 
     def set_line_by(self, line_by: Optional[str]):
-        self.state.line_by = line_by
+        self.state.line_by = "cell" if line_by is None else line_by
         return self.refresh()
 
     def set_universe_depth(self, universe_depth: int):

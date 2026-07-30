@@ -36,14 +36,19 @@
 }
 .aleathor-panel-controls { min-width: 0; }
 .aleathor-panel-stage {
-  flex: 1 1 480px; min-width: 0; overflow-y: auto; overflow-x: hidden; align-items: center;
+  flex: 1 1 480px; min-width: 0; overflow-y: auto; overflow-x: auto; align-items: center;
 }
+.aleathor-panel-plot { max-width: 100%; }
 
 /* Persistent feedback below the plot; details such as legend remain optional. */
 .aleathor-panel-selection {
-  margin-top: 4px; padding: 4px 8px; min-height: 32px;
-  overflow-x: hidden; background: var(--aleathor-surface-background);
+  margin-top: 4px; padding: 4px 8px; box-sizing: border-box;
+  overflow: hidden; background: var(--aleathor-surface-background);
   border: 1px solid var(--aleathor-border); border-radius: 4px;
+}
+.aleathor-panel-selection-content {
+  min-width: 0; overflow-x: hidden; overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 .aleathor-panel-status {
   margin-top: 4px; min-height: 24px; color: var(--aleathor-muted-foreground);

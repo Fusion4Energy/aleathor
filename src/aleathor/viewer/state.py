@@ -23,7 +23,7 @@ class ViewerState:
     pixel_size: Tuple[int, int] = (700, 520)
     max_pixels: int = 1_000_000
     color_by: str = "material"
-    line_by: Optional[str] = None
+    line_by: str = "cell"
     universe_depth: int = -1
     render_method: str = "grid"
     ray_rows: int = 200
