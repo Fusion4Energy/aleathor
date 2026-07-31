@@ -2,7 +2,15 @@
 #
 # SPDX-License-Identifier: EUPL-1.2
 
-"""Panel/Bokeh view; it only maps ViewModel state to components."""
+"""Compose the Panel shell and bind a session to visible components.
+
+``PanelBokehView`` lays out the top bar, control rail, plot stage, and feedback
+rows.  It maps Param state into widgets and delegates drawing to
+``BokehSlicePlot``.  It owns all watchers created for those bindings, so new
+bindings must use ``_watch`` and cleanup belongs in ``close()``.  Keep this
+module declarative: session transitions belong in ``session.py`` and Bokeh
+glyph/source changes belong in ``plot.py``.
+"""
 
 from __future__ import annotations
 
@@ -45,6 +53,9 @@ class PanelBokehView:
         self._root_class = "aleathor-panel-root-{}".format(uuid4().hex)
         self._fullscreen = None
         self._capability_probe = None
+        self.stage = None
+        self.main = None
+        self.root = None
 
     def _watch(self, owner, callback, names):
         watcher = owner.param.watch(callback, names)
@@ -76,7 +87,6 @@ class PanelBokehView:
         self._watch(self.vm, lambda _event: self.plot.sync_selection_markers(), "selection_revision")
 
         controls = build_controls(self)
-        self.rail = pn.Column(controls, css_classes=["aleathor-panel-rail"], width=290)
         selection_content = pn.Column(
             self.selection_text, self.collection_text,
             css_classes=["aleathor-panel-selection-content"],
@@ -89,18 +99,58 @@ class PanelBokehView:
         # catalog_detail = pn.Row(
         #     pn.pane.Markdown("**Details**", width=80), self.catalog_detail,
         #     css_classes=["aleathor-panel-selection"], sizing_mode="stretch_width")
+        self.rail = pn.Column(
+            controls, css_classes=["aleathor-panel-rail"], width=290, min_width=0)
         status_row = pn.Row(self.status, sizing_mode="stretch_width", min_height=28)
-        stage = pn.Column(self.plot_pane, status_row, self.selection_bar,
-                          css_classes=["aleathor-panel-stage"], sizing_mode="stretch_width", min_width=0)
+        self.stage = pn.Column(
+            self.plot_pane, status_row,
+            css_classes=["aleathor-panel-stage"], sizing_mode="stretch_width", min_width=0)
+        # Construct the fullscreen sizing chain before registering callbacks
+        # so every browser transition can update the same scoped models.
+        self.root = pn.Column(
+            css_classes=["aleathor-panel-root", self._root_class],
+            sizing_mode="stretch_width")
+        self.main = pn.FlexBox(
+            self.rail, self.stage, flex_wrap="nowrap", align_items="flex-start", gap="12px",
+            css_classes=["aleathor-panel-main"], sizing_mode="stretch_width")
         toggle = pn.widgets.Toggle(name="Controls", value=True)
         self._watch(toggle, lambda event: setattr(self.rail, "visible", event.new), "value")
+        # The Python watcher keeps Panel state authoritative. The local update
+        # also preserves the fullscreen cross-axis stretch while the rail is
+        # removed; flex-start would otherwise let the stage collapse to its
+        # intrinsic minimum height once the tall controls stop sizing the row.
+        toggle.jscallback(args={
+            "rail": self.rail, "figure": self.plot.figure,
+            "plot_pane": self.plot_pane, "stage": self.stage,
+            "main": self.main, "root_model": self.root,
+        }, value="""
+const root = document.querySelector('.%s')
+rail.visible = source.value
+if (document.fullscreenElement === root) {
+  // The rail is separated from the fullscreen root by Panel shadow roots, so
+  // an ancestor CSS selector cannot transfer scrolling to the root. Also,
+  // keeping overflow-x hidden would force overflow-y visible to compute as
+  // auto. Set both axes through the rail model itself.
+  rail.styles = {'overflow': 'visible'}
+  for (const model of [figure, plot_pane, stage, main, root_model]) {
+    if (model.sizing_mode !== 'stretch_both')
+      model.sizing_mode = 'stretch_both'
+  }
+  if (main.align_items !== 'stretch')
+    main.align_items = 'stretch'
+}
+requestAnimationFrame(() => requestAnimationFrame(() => {
+  globalThis.Bokeh?.index?.[figure.id]?.invalidate_layout?.()
+}))
+""" % self._root_class)
         topbar = self._topbar(toggle)
-        main = pn.FlexBox(self.rail, stage, flex_wrap="nowrap", align_items="flex-start", gap="12px",
-                          css_classes=["aleathor-panel-main"], sizing_mode="stretch_width")
-        objects = [topbar, main]
+        # Feedback has its own row: it is neither part of the controls rail
+        # nor a child competing with Bokeh inside the plot stage.
+        objects = [topbar, self.main, self.selection_bar]
         if self._capability_probe is not None:
             objects.append(self._capability_probe)
-        return pn.Column(*objects, css_classes=["aleathor-panel-root", self._root_class], sizing_mode="stretch_width")
+        self.root.objects = objects
+        return self.root
 
     def _topbar(self, toggle):
         pn = self.pn
@@ -119,25 +169,75 @@ class PanelBokehView:
         self._watch(self.vm, lambda event: setattr(rendering, "value", event.new), "is_rendering")
         self._watch(self.vm, lambda event: setattr(rendering, "label", rendering_label[event.new]), "is_rendering")
         refresh.on_click(lambda _event: self.vm.refresh())
-        reset.on_click(lambda _event: self.vm.reset())
+        reset.on_click(lambda _event: self._reset_view())
+        reset.js_on_click(args={
+            "figure": self.plot.figure,
+            "initial_bounds": list(self.vm.initial.bounds),
+        }, code="""
+requestAnimationFrame(() => {
+  const [x0, x1, y0, y1] = initial_bounds
+  const width = figure.inner_width
+  const height = figure.inner_height
+  const dataWidth = Math.abs(x1 - x0)
+  const dataHeight = Math.abs(y1 - y0)
+  if (![width, height, x0, x1, y0, y1].every(Number.isFinite) ||
+      width <= 0 || height <= 0 || dataWidth <= 0 || dataHeight <= 0)
+    return
+  const scale = Number.isFinite(figure.aspect_scale) && figure.aspect_scale > 0
+    ? figure.aspect_scale : 1
+  const unitsPerPixel = Math.max(dataWidth / width, dataHeight / (height * scale))
+  const xSpan = unitsPerPixel * width
+  const ySpan = unitsPerPixel * height * scale
+  const xCenter = (x0 + x1) / 2
+  const yCenter = (y0 + y1) / 2
+  figure.x_range.have_updated_interactively = false
+  figure.y_range.have_updated_interactively = false
+  figure.x_range.setv({start: xCenter - xSpan / 2, end: xCenter + xSpan / 2})
+  figure.y_range.setv({start: yCenter - ySpan / 2, end: yCenter + ySpan / 2})
+})
+""")
         fullscreen.js_on_click(args={
             "fullscreen": fullscreen, "status": self.status,
             "probe": self._capability_probe,
+            "figure": self.plot.figure, "plot_pane": self.plot_pane,
+            "stage": self.stage, "main": self.main, "rail": self.rail,
+            "root_model": self.root,
         }, code="""
 const root = document.querySelector('.%s')
 const setLabel = () => {
   fullscreen.label = document.fullscreenElement === root ? 'Exit fullscreen' : 'Fullscreen'
 }
+const setSizing = (fullscreenActive) => {
+  // Use the rail model because the fullscreen root and rail are separated by
+  // Panel shadow roots. `overflow: visible` on both axes is intentional: CSS
+  // converts visible to auto when the other axis remains hidden.
+  rail.styles = fullscreenActive ? {'overflow': 'visible'} : {}
+  const models = fullscreenActive
+    ? [[figure, plot_pane, stage, main, root_model], 'stretch_both']
+    : [[figure, plot_pane], 'scale_width']
+  for (const model of models[0]) {
+    if (model != null && model.sizing_mode !== models[1])
+      model.sizing_mode = models[1]
+  }
+  if (!fullscreenActive) {
+    for (const model of [stage, main, root_model]) {
+      if (model != null && model.sizing_mode !== 'stretch_width')
+        model.sizing_mode = 'stretch_width'
+    }
+  }
+  const alignment = fullscreenActive ? 'stretch' : 'flex-start'
+  if (main.align_items !== alignment)
+    main.align_items = alignment
+}
 const refreshLayout = () => {
   requestAnimationFrame(() => requestAnimationFrame(() => {
-    const doc = fullscreen.document
-    for (const model of doc?.roots?.() ?? []) {
-      globalThis.Bokeh?.index?.[model.id]?.invalidate_layout?.()
-    }
-    window.dispatchEvent(new Event('resize'))
+    // The viewer has its own root and must not invalidate every notebook
+    // output. The figure's inner-frame callback handles range reconciliation.
+    globalThis.Bokeh?.index?.[figure.id]?.invalidate_layout?.()
   }))
 }
 const fullscreenChanged = () => {
+  setSizing(document.fullscreenElement === root)
   setLabel()
   refreshLayout()
 }
@@ -149,9 +249,9 @@ const reject = () => {
 if (!root || document.fullscreenEnabled === false || !root.requestFullscreen) {
   reject()
 } else if (document.fullscreenElement === root) {
-  document.exitFullscreen().then(refreshLayout).catch(reject)
+  document.exitFullscreen().catch(reject)
 } else {
-  root.requestFullscreen().then(refreshLayout).catch(reject)
+  root.requestFullscreen().catch(reject)
 }
 if (root && !root.dataset.aleathorFullscreenListener) {
   root.dataset.aleathorFullscreenListener = 'true'
@@ -166,6 +266,10 @@ if (root && !root.dataset.aleathorFullscreenListener) {
         items.append(rendering)
         return pn.FlexBox(*items,
                           flex_wrap="wrap", gap="6px", css_classes=["aleathor-panel-topbar"])
+
+    def _reset_view(self) -> None:
+        """Restore the initial application configuration and render it."""
+        self.vm.reset()
 
     def _update_fullscreen_action(self, capabilities) -> None:
         """Apply frontend facts to already-created actions without rendering."""

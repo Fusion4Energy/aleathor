@@ -2,7 +2,14 @@
 #
 # SPDX-License-Identifier: EUPL-1.2
 
-"""Versioned view-configuration serialization and filesystem access."""
+"""Read and write the versioned saved-view JSON document.
+
+This is deliberately thin: ``ViewConfig`` owns the schema and validation,
+while this module owns only JSON and filesystem I/O.  Saved views are user
+data, so evolve the schema through ``ViewConfig`` rather than changing these
+helpers ad hoc.  Session code uses these functions for save/load actions; do
+not let them mutate a live viewer as a side effect of reading a file.
+"""
 
 from __future__ import annotations
 

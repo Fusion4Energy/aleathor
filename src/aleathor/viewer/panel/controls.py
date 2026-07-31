@@ -2,9 +2,20 @@
 #
 # SPDX-License-Identifier: EUPL-1.2
 
-"""Control-section composition for the Panel slice viewer."""
+"""Build the Panel control rail from one ``SliceSession``.
 
-from .geometry import axis_basis_for_manual, vertical_angle_plane
+Each section translates a user gesture into a session command or Param value;
+the session remains the authority for draft and committed state.  This module
+does not own watcher lifetimes: register every watcher through ``view._watch``
+so ``PanelBokehView.close()`` can release it.  Add or rearrange controls here,
+but put rendering rules in ``session.py`` and visual layout outside the rail in
+``view.py``.
+"""
+
+import json
+import panel as pn
+
+from .geometry import axis_basis_for_manual, axis_rotation_plane
 from .presentation import basis_text
 
 
@@ -13,6 +24,7 @@ class SliceControls:
 
     def __init__(self, view):
         self.view = view
+        self.label_by_widget = None
 
     @property
     def pn(self):
@@ -62,7 +74,7 @@ class SliceControls:
         basis_summary = pn.pane.Markdown()
 
         def update_basis_summary(_event=None):
-            if vm.plane_mode == "Axis":
+            if vm.plane_mode == "Coordinate plane":
                 basis_summary.object = ""
                 return
             try:
@@ -72,11 +84,11 @@ class SliceControls:
                 basis_summary.object = "Invalid plane: `{}`".format(exc)
 
         def sync_manual_basis(event):
-            """Carry the current plane basis into Manual mode's N and V inputs."""
-            if event.new != "Manual" or event.old == "Manual":
+            """Carry the current plane basis into Custom plane's N and V inputs."""
+            if event.new != "Custom plane" or event.old == "Custom plane":
                 return
-            if event.old == "Vertical angle":
-                plane = vertical_angle_plane(vm.origin, vm.vertical_axis, vm.vertical_angle)
+            if event.old == "Rotate about axis":
+                plane = axis_rotation_plane(vm.origin, vm.rotation_axis, vm.rotation_angle)
                 normal, up = plane.normal, plane.up
             else:
                 normal, up = axis_basis_for_manual(vm.axis)
@@ -86,36 +98,38 @@ class SliceControls:
         # Construct each mode only once. Recreating parameter widgets on every
         # mode change created accumulating bindings and visible notebook lag.
         axis_fields = pn.Column(
-            _select_widget(vm, "axis", "Axis"), _vector_widgets(vm, "origin"),
+            _select_widget(vm, "axis", "Slice axis", self._watch), _vector_widgets(vm, "origin"),
             pn.pane.Markdown("The selected axis uses its matching Origin component."),
         )
         vertical_fields = pn.Column(
-            _vector_widgets(vm, "origin"), _select_widget(vm, "vertical_axis", "Vertical axis"),
-            _number_widget(vm, "vertical_angle", "Angle (°)"),
+            _vector_widgets(vm, "origin"),
+            _select_widget(vm, "rotation_axis", "Rotation axis", self._watch),
+            _number_widget(vm, "rotation_angle", "Angle (°)"),
         )
         manual_fields = pn.Column(
             _vector_widgets(vm, "origin"), _vector_widgets(vm, "normal", "N"),
             _vector_widgets(vm, "up", "V"),
         )
         fields_by_mode = {
-            "Axis": axis_fields,
-            "Vertical angle": vertical_fields,
-            "Manual": manual_fields,
+            "Coordinate plane": axis_fields,
+            "Rotate about axis": vertical_fields,
+            "Custom plane": manual_fields,
         }
 
         def update_plane_fields(_event=None):
             plane_fields.objects = [fields_by_mode[vm.plane_mode]]
-            if vm.plane_mode != "Axis":
+            if vm.plane_mode != "Coordinate plane":
                 plane_fields.append(basis_summary)
 
         self._watch(vm, sync_manual_basis, "plane_mode")
         self._watch(vm, update_plane_fields, "plane_mode")
         self._watch(vm, update_basis_summary, [
-            "plane_mode", "origin_x", "origin_y", "origin_z", "vertical_axis", "vertical_angle",
+            "plane_mode", "origin_x", "origin_y", "origin_z", "rotation_axis", "rotation_angle",
             "normal_x", "normal_y", "normal_z", "up_x", "up_y", "up_z"])
         update_basis_summary()
         update_plane_fields()
-        return pn.Column(_select_widget(vm, "plane_mode", "Plane mode"), plane_fields)
+        return pn.Column(
+            _select_widget(vm, "plane_mode", "Plane mode", self._watch), plane_fields)
 
     def _display_controls(self):
         pn, vm = self.pn, self.vm
@@ -131,8 +145,9 @@ class SliceControls:
         self._watch(vm, update_render_options, "render_method")
         update_render_options()
         return pn.Column(
-            _select_widget(vm, "render_method", "Render method"), render_options,
-            _select_widget(vm, "color_by", "Color by"), _select_widget(vm, "line_by", "Line by"),
+            _select_widget(vm, "render_method", "Render method", self._watch), render_options,
+            _select_widget(vm, "color_by", "Color by", self._watch),
+            _select_widget(vm, "line_by", "Line by", self._watch),
             _number_widget(vm, "universe_depth", "Universe depth"),
             pn.pane.Markdown("`-1` = innermost resolved cell; `0` = root universe."),
         )
@@ -141,15 +156,15 @@ class SliceControls:
         vm = self.vm
         return self.pn.Column(
             self.pn.pane.Markdown("Filter changes take effect when you apply changes."),
-            _select_widget(vm, "filter_mode", "Category"),
-            _select_widget(vm, "filter_action", "Action"),
+            _select_widget(vm, "filter_mode", "Category", self._watch),
+            _select_widget(vm, "filter_action", "Action", self._watch),
             _string_widget(vm, "filter_ids", "Material/universe IDs", self._watch),
         )
 
     def _diagnostic_controls(self):
         pn, vm = self.pn, self.vm
         return pn.Column(
-            _select_widget(vm, "ray_validation", "Ray validation"),
+            _select_widget(vm, "ray_validation", "Ray validation", self._watch),
             pn.pane.Markdown(
                 "Fast bidirectional applies to Ray trace rendering and is experimental; "
                 "tangent contacts can produce false positives."),
@@ -195,7 +210,9 @@ class SliceControls:
 
         self._watch(vm, update_viewport_fields, "viewport_mode")
         update_viewport_fields()
-        viewport = pn.Column(_select_widget(vm, "viewport_mode", "Edit viewport as"), viewport_fields)
+        viewport = pn.Column(
+            _select_widget(vm, "viewport_mode", "Edit viewport as", self._watch),
+            viewport_fields)
         zoom_in, zoom_out = pn.widgets.Button(name="Zoom in"), pn.widgets.Button(name="Zoom out")
         zoom_in.on_click(lambda _event: vm.zoom(0.5))
         zoom_out.on_click(lambda _event: vm.zoom(2.0))
@@ -204,8 +221,9 @@ class SliceControls:
 
     def _label_controls(self):
         vm = self.vm
+        self.label_by_widget = _select_widget(vm, "label_by", "Labels", self._watch)
         return self.pn.Column(
-            _select_widget(vm, "label_by", "Labels"),
+            self.label_by_widget,
             _number_widget(vm, "label_min_pixels", "Label min px"),
             _bool_widget(vm, "show_surface_labels", "Surface labels"),
             _number_widget(vm, "label_font_size", "Font size (pt)"),
@@ -241,20 +259,34 @@ class SliceControls:
         )
 
 
-def _select_widget(vm, name, title):
-    pn = __import__("panel")
-    return pn.widgets.Select.from_param(vm.param[name], name=title, width=230)
+def _select_widget(vm, name, title, watch):
+    parameter = vm.param[name]
+    widget = pn.widgets.Select(
+        name=title, options=parameter.objects, value=getattr(vm, name), width=230)
+
+    def update_model(event):
+        if getattr(vm, name) != event.new:
+            setattr(vm, name, event.new)
+
+    def update_widget(event):
+        if widget.value != event.new:
+            widget.value = event.new
+
+    # Explicit watchers avoid the first-event loss observed with from_param in
+    # some notebook comm implementations, and give the view ownership of both
+    # directions so they are detached on close.
+    watch(widget, update_model, "value")
+    watch(vm, update_widget, name)
+    return widget
 
 
 def _number_widget(vm, name, title, width=230):
-    pn = __import__("panel")
     parameter = vm.param[name]
     widget = pn.widgets.IntInput if parameter.__class__.__name__ == "Integer" else pn.widgets.FloatInput
     return widget.from_param(parameter, name=title, width=width)
 
 
 def _string_widget(vm, name, title, watch):
-    pn = __import__("panel")
     widget = pn.widgets.TextInput(name=title, value=getattr(vm, name), width=230)
 
     def update_model(event):
@@ -277,12 +309,10 @@ def _string_widget(vm, name, title, watch):
 
 
 def _bool_widget(vm, name, title):
-    pn = __import__("panel")
     return pn.widgets.Toggle.from_param(vm.param[name], name=title)
 
 
 def _vector_widgets(vm, prefix, title=None):
-    pn = __import__("panel")
     return pn.Column(pn.pane.Markdown("#### {}".format(title or prefix.title())), pn.Row(
         _number_widget(vm, "{}_x".format(prefix), "X", 74),
         _number_widget(vm, "{}_y".format(prefix), "Y", 74),
@@ -307,5 +337,37 @@ def build_controls(view):
     accordion = pn.Accordion(
         *sections, active=[0], toggle=True, width=275, css_classes=["aleathor-panel-controls"])
     apply_changes = pn.widgets.Button(name="Apply changes", button_type="primary", width=230)
-    apply_changes.on_click(lambda _event: controls.vm.apply(plane=True))
-    return pn.Column(accordion, apply_changes)
+    # Apply is sent as one browser-side request containing the current label
+    # mode.  In notebook comms, a Select change and a closely following button
+    # event can otherwise arrive out of order and make the label mode appear
+    # one selection behind (most visibly for cell <-> none).
+    apply_request = pn.widgets.TextInput(value="", visible=False)
+    apply_changes.js_on_click(args={
+        "label_by": controls.label_by_widget,
+        "request": apply_request,
+    }, code="""
+request.value = JSON.stringify({
+  nonce: `${Date.now()}-${Math.random()}`,
+  label_by: label_by.value,
+})
+""")
+
+    def apply_snapshot(event):
+        _apply_control_snapshot(controls.vm, event.new)
+
+    controls._watch(apply_request, apply_snapshot, "value")
+    return pn.Column(accordion, apply_changes, apply_request)
+
+
+def _apply_control_snapshot(vm, payload):
+    """Apply a browser-captured control snapshot as one server transaction."""
+    try:
+        snapshot = json.loads(payload)
+        label_by = snapshot["label_by"]
+        if label_by not in vm.param.label_by.objects:
+            raise ValueError("unsupported label category")
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        vm.status_text = "Apply changes failed: {}".format(exc)
+        return
+    vm.label_by = label_by
+    vm.apply(plane=True)

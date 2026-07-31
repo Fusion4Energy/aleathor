@@ -2,7 +2,16 @@
 #
 # SPDX-License-Identifier: EUPL-1.2
 
-"""Imperative Bokeh plot adapter for a Panel slice session."""
+"""Own the imperative Bokeh figure, sources, tools, and browser callbacks.
+
+The rest of the Panel viewer works with values; this is the one module that
+turns them into Bokeh glyphs.  Sources and renderers are intentionally stable
+so a new render updates data instead of rebuilding the document.  Tap and
+range events become session commands, while Bokeh alone owns responsive plot
+layout.  Customize Bokeh toolbar tools in ``show()``; add new application
+commands to the Panel controls, not as hidden Bokeh callbacks.  Every callback
+registered here must be detached in ``close()``.
+"""
 
 from __future__ import annotations
 
@@ -17,6 +26,7 @@ class BokehSlicePlot:
         self.session = session
         self.context = context
         self.figure = None
+        self.ticker = None
         self.source = self.contours = self.validation = None
         self.labels = self.surface_labels = self.selection = None
         self.image_renderer = self.contour_renderer = self.validation_renderer = None
@@ -24,6 +34,9 @@ class BokehSlicePlot:
         self._pane = None
         self._ranges_updating = False
         self._event_callbacks = []
+        self._resize_callback = None
+        self._tick_callback = None
+        self._tick_callback_properties = []
         self._closed = False
 
     @property
@@ -34,7 +47,8 @@ class BokehSlicePlot:
         import panel as pn
         from bokeh.events import RangesUpdate, Tap
         from bokeh.models import (BasicTickFormatter, BoxZoomTool, ColumnDataSource,
-                                  DataRange1d, WheelZoomTool)
+                                  CustomJS, DataRange1d, SingleIntervalTicker,
+                                  WheelZoomTool)
         from bokeh.plotting import figure
 
         result = self.session.render_result
@@ -50,7 +64,7 @@ class BokehSlicePlot:
             title="viewer", x_range=x_range, y_range=y_range,
             match_aspect=True, aspect_scale=1, aspect_ratio=data_aspect(result.extent),
             sizing_mode="scale_width",
-            tools="pan,wheel_zoom,box_zoom,tap,reset,save",
+            tools="pan,wheel_zoom,box_zoom,tap,save",
             active_scroll="wheel_zoom", active_tap="tap", toolbar_location="above")
         wheel = self.figure.select_one(WheelZoomTool)
         if wheel is not None:
@@ -60,6 +74,12 @@ class BokehSlicePlot:
             box_zoom.match_aspect = True
         self.figure.xaxis.formatter = BasicTickFormatter(use_scientific=False)
         self.figure.yaxis.formatter = BasicTickFormatter(use_scientific=False)
+        # A single ticker model makes the X/Y numeric interval structural: the
+        # browser coordinator below can adapt one interval, but cannot give
+        # the two axes different major or minor spacings.
+        self.ticker = SingleIntervalTicker(interval=1.0, num_minor_ticks=5)
+        self.figure.xaxis.ticker = self.ticker
+        self.figure.yaxis.ticker = self.ticker
         self.figure.xaxis.axis_label, self.figure.yaxis.axis_label = axis_labels(self.session.viewer.plane)
         self.figure.grid.grid_line_alpha, self.figure.grid.grid_line_dash = 0.25, "dotted"
         self.image_renderer = self.figure.image_rgba(image="image", x="x", y="y", dw="dw", dh="dh", source=self.source)
@@ -74,6 +94,12 @@ class BokehSlicePlot:
                                                      fill_color="#ff3d3d", fill_alpha=0.42, line_color="#ff3d3d", line_alpha=0.9)
         self.label_renderer = self.figure.text(x="x", y="y", text="text", source=self.labels, text_color="white", text_align="center", text_baseline="middle")
         self.surface_label_renderer = self.figure.text(x="x", y="y", text="text", source=self.surface_labels, text_color="white", text_align="center", text_baseline="middle")
+        # Some notebook/webview combinations do not invalidate a text glyph
+        # when its initially empty source receives its first rows.  Start the
+        # renderers hidden and make the empty -> populated transition explicit
+        # in ``_apply_result`` so that first-time cell labels repaint too.
+        self.label_renderer.visible = bool(self.labels.data["text"])
+        self.surface_label_renderer.visible = bool(self.surface_labels.data["text"])
         self.figure.scatter(x="x", y="y", source=self.selection, marker="cross", size=12, line_color="white", line_width=2)
         self.figure.on_event(RangesUpdate, self._ranges_changed)
         self.figure.on_event(Tap, self._tap)
@@ -81,13 +107,154 @@ class BokehSlicePlot:
             (RangesUpdate.event_name, self._ranges_changed),
             (Tap.event_name, self._tap),
         ]
-        # Bokeh owns responsive width-to-height calculation. The Panel pane
-        # only embeds the model; overriding its sizing would duplicate that
-        # responsibility and can leave the surrounding Column with a stale
-        # child height after native fullscreen transitions.
+        # Panel owns the available box and Bokeh owns the frame inside it.  Be
+        # explicit about both sides of the normal-flow contract: Panel's
+        # wrapper needs its own flex constraints rather than inheriting them
+        # implicitly from the figure.
         self._pane = pn.pane.Bokeh(
-            self.figure, css_classes=["aleathor-panel-plot"])
+            self.figure, css_classes=["aleathor-panel-plot"],
+            sizing_mode="scale_width", min_width=0)
+        self._install_resize_reconciliation(CustomJS)
+        self._install_shared_tick_coordinator(CustomJS)
         return self._pane
+
+    def _install_resize_reconciliation(self, CustomJS) -> None:
+        """Keep an interactive viewport physically square after frame resize.
+
+        ``DataRange1d`` normally refits itself when Bokeh lays out the plot,
+        while a pan or zoom deliberately freezes that auto-range state.  This
+        callback runs after either path and makes equal units unconditional.
+        It has no application/session channel: it changes Bokeh ranges
+        directly and therefore cannot create history or start a render.
+        """
+        callback = CustomJS(args={"plot": self.figure}, code="""
+const state = plot._aleathor_resize_state ??= {width: null, height: null, frame: null}
+if (state.frame != null)
+  cancelAnimationFrame(state.frame)
+state.frame = requestAnimationFrame(() => {
+  state.frame = null
+  const width = plot.inner_width
+  const height = plot.inner_height
+  const previousWidth = state.width
+  const previousHeight = state.height
+  state.width = width
+  state.height = height
+  if (!(Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0))
+    return
+
+  const x = plot.x_range
+  const y = plot.y_range
+  const values = [x.start, x.end, y.start, y.end]
+  if (!values.every(Number.isFinite) || x.start === x.end || y.start === y.end)
+    return
+
+  const xCenter = (x.start + x.end) / 2
+  const yCenter = (y.start + y.end) / 2
+  const xSpan = Math.abs(x.end - x.start)
+  const ySpan = Math.abs(y.end - y.start)
+  const scale = Number.isFinite(plot.aspect_scale) && plot.aspect_scale > 0 ? plot.aspect_scale : 1
+  const interactive = x.have_updated_interactively || y.have_updated_interactively
+  const havePreviousFrame = Number.isFinite(previousWidth) && Number.isFinite(previousHeight) &&
+    previousWidth > 0 && previousHeight > 0
+  const scaleWidth = interactive && havePreviousFrame ? previousWidth : width
+  const scaleHeight = interactive && havePreviousFrame ? previousHeight : height
+  // Interactive ranges retain their prior physical zoom. Auto-ranged values
+  // use Bokeh's fitted result as input. max() contains both incoming spans if
+  // they disagree instead of cropping either dimension.
+  const unitsPerPixel = Math.max(xSpan / scaleWidth, ySpan / (scaleHeight * scale))
+  if (!(Number.isFinite(unitsPerPixel) && unitsPerPixel > 0))
+    return
+  const nextXSpan = unitsPerPixel * width
+  const nextYSpan = unitsPerPixel * height * scale
+  const tolerance = 1e-9
+  const xChanged = Math.abs(nextXSpan - xSpan) > tolerance * Math.max(nextXSpan, xSpan, 1)
+  const yChanged = Math.abs(nextYSpan - ySpan) > tolerance * Math.max(nextYSpan, ySpan, 1)
+  if (xChanged) {
+    const direction = x.end >= x.start ? 1 : -1
+    x.setv({start: xCenter - direction * nextXSpan / 2, end: xCenter + direction * nextXSpan / 2})
+  }
+  if (yChanged) {
+    const direction = y.end >= y.start ? 1 : -1
+    y.setv({start: yCenter - direction * nextYSpan / 2, end: yCenter + direction * nextYSpan / 2})
+  }
+})
+""")
+        self._resize_callback = callback
+        self.figure.js_on_change("inner_width", callback)
+        self.figure.js_on_change("inner_height", callback)
+
+    def _install_shared_tick_coordinator(self, CustomJS) -> None:
+        """Adapt one shared major/minor tick scale from the physical zoom."""
+        callback = CustomJS(args={"plot": self.figure, "ticker": self.ticker}, code="""
+const state = plot._aleathor_tick_state ??= {frame: null}
+if (state.frame != null)
+  cancelAnimationFrame(state.frame)
+state.frame = requestAnimationFrame(() => {
+  state.frame = null
+  const width = plot.inner_width
+  const height = plot.inner_height
+  const x = plot.x_range
+  const y = plot.y_range
+  const values = [width, height, x.start, x.end, y.start, y.end]
+  if (!values.every(Number.isFinite) || width <= 0 || height <= 0 ||
+      x.start === x.end || y.start === y.end)
+    return
+
+  const aspectScale = Number.isFinite(plot.aspect_scale) && plot.aspect_scale > 0
+    ? plot.aspect_scale : 1
+  // Equal-unit range reconciliation should make these equivalent. max() is
+  // conservative during a transient frame and avoids overcrowding labels.
+  const unitsPerPixel = Math.max(
+    Math.abs(x.end - x.start) / width,
+    Math.abs(y.end - y.start) / (height * aspectScale),
+  )
+  if (!(Number.isFinite(unitsPerPixel) && unitsPerPixel > 0))
+    return
+
+  const currentInterval = ticker.interval
+  const currentPixels = currentInterval / unitsPerPixel
+  // Hysteresis prevents a tiny zoom or browser rounding change from making
+  // the labels oscillate between adjacent nice intervals.
+  if (Number.isFinite(currentInterval) && currentInterval > 0 &&
+      currentPixels >= 60 && currentPixels <= 130)
+    return
+
+  const rawInterval = unitsPerPixel * 90
+  const exponent = Math.floor(Math.log10(rawInterval))
+  const normalized = rawInterval / 10 ** exponent
+  let mantissa
+  if (normalized <= 1.5)
+    mantissa = 1
+  else if (normalized <= 3.5)
+    mantissa = 2
+  else if (normalized <= 7.5)
+    mantissa = 5
+  else
+    mantissa = 10
+  const interval = mantissa * 10 ** exponent
+  if (!(Number.isFinite(interval) && interval > 0))
+    return
+  // 1/2/5 major values retain pleasant minor intervals of 0.2/0.5/1 times
+  // the same decimal power. Both values belong to the one shared ticker.
+  const subdivisions = mantissa === 2 ? 4 : 5
+  if (ticker.interval !== interval)
+    ticker.interval = interval
+  if (ticker.num_minor_ticks !== subdivisions)
+    ticker.num_minor_ticks = subdivisions
+})
+""")
+        self._tick_callback = callback
+        callback_properties = [
+            (self.figure, "inner_width"),
+            (self.figure, "inner_height"),
+            (self.figure.x_range, "start"),
+            (self.figure.x_range, "end"),
+            (self.figure.y_range, "start"),
+            (self.figure.y_range, "end"),
+        ]
+        for model, property_name in callback_properties:
+            model.js_on_change(property_name, callback)
+        self._tick_callback_properties = callback_properties
 
     def apply_result(self, result):
         if self._closed or result is None or self.source is None:
@@ -97,7 +264,14 @@ class BokehSlicePlot:
     def _apply_result(self, result):
         self.source.data, self.contours.data = image_data(result), contour_data(result)
         self.validation.data = validation_data(result)
-        self.labels.data, self.surface_labels.data = label_data(result), label_data(result, kind="surface")
+        labels = label_data(result)
+        surface_labels = label_data(result, kind="surface")
+        self.labels.data, self.surface_labels.data = labels, surface_labels
+        # Besides avoiding work for empty overlays, the visibility event
+        # forces older Bokeh notebook frontends to redraw a text renderer whose
+        # ColumnDataSource was empty when the document was first constructed.
+        self.label_renderer.visible = bool(labels["text"])
+        self.surface_label_renderer.visible = bool(surface_labels["text"])
         self.label_renderer.glyph.text_font_size = "{}pt".format(result.label_font_size)
         self.surface_label_renderer.glyph.text_font_size = "{}pt".format(result.label_font_size)
         self.contour_renderer.visible = result.contour_mode == "vector"
@@ -157,7 +331,22 @@ class BokehSlicePlot:
                 callbacks = callbacks_by_event.get(event_name, ())
                 if callback in callbacks:
                     callbacks.remove(callback)
+            if self._resize_callback is not None:
+                callbacks_by_property = getattr(self.figure, "js_property_callbacks", {})
+                for property_name in ("change:inner_width", "change:inner_height"):
+                    callbacks = callbacks_by_property.get(property_name, ())
+                    if self._resize_callback in callbacks:
+                        callbacks.remove(self._resize_callback)
+            if self._tick_callback is not None:
+                for model, property_name in self._tick_callback_properties:
+                    callbacks_by_property = getattr(model, "js_property_callbacks", {})
+                    callbacks = callbacks_by_property.get("change:{}".format(property_name), ())
+                    if self._tick_callback in callbacks:
+                        callbacks.remove(self._tick_callback)
         self._event_callbacks.clear()
+        self._resize_callback = None
+        self._tick_callback = None
+        self._tick_callback_properties.clear()
         self.session = None
         self.context = None
         self._pane = None

@@ -238,11 +238,26 @@ root, so fullscreen behavior cannot target another viewer output. Its
 programmatic diagnostics expose dependency versions, delivery path, and safe
 capability facts without including environment values or model data.
 
-Bokeh is the sole owner of the plot's responsive width-to-height calculation.
-Panel supplies the available width and places the resulting Bokeh model in
-normal document flow with the status and selection rows. Fullscreen transitions
-invalidate the owning Bokeh layout after the browser has applied its new
-dimensions; this does not alter geometry bounds or render resolution.
+Panel and Bokeh have an explicit shared layout contract. Panel owns the shell,
+control rail, and CSS-pixel box offered to the plot; Bokeh owns its inner frame,
+data ranges, and equal-unit rendering. In normal document flow both use
+`scale_width`, preserving the plot's intrinsic height. Element fullscreen
+switches only that viewer's sizing chain to `stretch_both`, allowing the plot
+to use the remaining definite height after the status and selection rows.
+
+When an interactive Bokeh range is retained across an inner-frame resize, a
+browser-local callback preserves its center and data-units-per-pixel scale
+while expanding or contracting both ranges together. Bokeh's normal
+`DataRange1d` result remains the input for auto-ranged values, followed by the
+same browser-local equal-unit reconciliation used for interactive ranges. This
+presentation correction does not alter geometry bounds, render resolution,
+`ViewConfig`, or history.
+
+Axis tick spacing is also presentation-only. The plot adapter gives both axes
+one shared `SingleIntervalTicker` and updates its major interval from the
+reconciled data-units-per-pixel scale using pleasant decimal steps. Its shared
+minor subdivision keeps X/U and Y/V numeric tick intervals identical while
+allowing them to adapt together as the user zooms.
 
 ## _ImportedRegion
 

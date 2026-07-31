@@ -19,9 +19,9 @@ def test_panel_geometry_helpers_and_viewer_api():
     from aleathor.viewer import SliceViewer
     from aleathor.viewer.config import ViewConfig
     from aleathor.viewer.panel.geometry import (
-        constrain_aspect, data_aspect, frame_size, vertical_angle_plane)
+        axis_rotation_plane, constrain_aspect, data_aspect, frame_size)
 
-    plane = vertical_angle_plane((0.0, 0.0, 0.0), "z", 0.0)
+    plane = axis_rotation_plane((0.0, 0.0, 0.0), "z", 0.0)
     assert plane.to_world(1.0, 0.0) == (1.0, 0.0, 0.0)
     assert plane.to_world(0.0, 1.0) == (0.0, 0.0, 1.0)
     assert frame_size((0.0, 20.0, 0.0, 10.0), (800, 800)) == (800, 400)
@@ -42,6 +42,8 @@ def test_panel_styles_follow_vscode_and_system_color_themes():
     assert "--vscode-editor-foreground" in css
     assert "--vscode-panel-border" in css
     assert "@media (prefers-color-scheme: dark)" in css
+    assert "overflow-y: auto" in css
+    assert "min-height: max-content" in css
 
 
 def test_render_service_returns_rgba_image(simple_model, bounds_xy):
@@ -485,8 +487,32 @@ def test_panel_view_updates_stable_bokeh_sources_for_a_new_render():
     assert view.source.data["image"][0].shape == (2, 2)
     assert view.label_renderer.data_source is view.labels
     assert view.labels.data["text"] == ["C1"]
+    assert view.label_renderer.visible is True
+    assert view.surface_label_renderer.visible is False
     assert view.contour_renderer.visible is True
     assert context.calls == 1
+
+
+def test_bokeh_plot_first_cell_labels_unhide_initially_empty_renderer(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.plot import BokehSlicePlot
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(32, 32)))
+    session.apply(record_history=False)
+    plot = BokehSlicePlot(session)
+    plot.show()
+
+    assert plot.labels.data["text"] == []
+    assert plot.label_renderer.visible is False
+
+    session.label_by = "cell"
+    session.apply(record_history=False)
+    plot.apply_result(session.render_result)
+
+    assert plot.labels.data["text"]
+    assert all(text.startswith("C") for text in plot.labels.data["text"])
+    assert plot.label_renderer.visible is True
 
 
 def test_bokeh_plot_range_and_tap_events_call_session_once():
@@ -525,7 +551,7 @@ def test_bokeh_plot_range_and_tap_events_call_session_once():
 
 
 def test_bokeh_plot_uses_responsive_equal_aspect_image_ranges(simple_model):
-    from bokeh.models import DataRange1d
+    from bokeh.models import DataRange1d, ResetTool, SingleIntervalTicker
 
     from aleathor.viewer import SliceViewer
     from aleathor.viewer.panel.plot import BokehSlicePlot
@@ -541,11 +567,100 @@ def test_bokeh_plot_uses_responsive_equal_aspect_image_ranges(simple_model):
     assert plot.figure.match_aspect is True
     assert plot.figure.aspect_scale == 1
     assert plot.figure.sizing_mode == "scale_width"
-    # The pane embeds the Bokeh model without overriding its responsive
-    # sizing; Bokeh is the single width-to-height owner.
-    assert pane.sizing_mode is None
+    # Panel explicitly owns the responsive box it offers to Bokeh.
+    assert pane.sizing_mode == "scale_width"
+    assert pane.min_width == 0
+    assert plot.figure.select_one(ResetTool) is None
     assert plot.figure.x_range.renderers == [plot.image_renderer]
     assert plot.figure.y_range.renderers == [plot.image_renderer]
+    assert isinstance(plot.ticker, SingleIntervalTicker)
+    assert plot.figure.xaxis[0].ticker is plot.ticker
+    assert plot.figure.yaxis[0].ticker is plot.ticker
+    assert plot.ticker.interval == 1.0
+    assert plot.ticker.num_minor_ticks == 5
+    callbacks = plot.figure.js_property_callbacks
+    assert len(callbacks["change:inner_width"]) == 2
+    assert callbacks["change:inner_width"] == callbacks["change:inner_height"]
+    code = next(callback.code for callback in callbacks["change:inner_width"]
+                if "_aleathor_resize_state" in callback.code)
+    assert "have_updated_interactively" in code
+    assert "requestAnimationFrame" in code
+    assert "Math.max(xSpan / scaleWidth" in code
+    assert "Math.min(xSpan / previousWidth" not in code
+    assert "set_viewport_draft" not in code
+    tick_callbacks = plot.figure.js_property_callbacks
+    assert len(tick_callbacks["change:inner_width"]) == 2
+    tick_code = next(callback.code for callback in tick_callbacks["change:inner_width"]
+                     if "_aleathor_tick_state" in callback.code)
+    assert "ticker.interval = interval" in tick_code
+    assert "ticker.num_minor_ticks = subdivisions" in tick_code
+    assert "Math.max(" in tick_code
+    assert "set_viewport_draft" not in tick_code
+    for data_range in (plot.figure.x_range, plot.figure.y_range):
+        for property_name in ("start", "end"):
+            range_callbacks = data_range.js_property_callbacks["change:{}".format(property_name)]
+            assert any(callback is plot._tick_callback for callback in range_callbacks)
+    plot.close()
+    assert plot.figure.js_property_callbacks["change:inner_width"] == []
+    assert plot.figure.js_property_callbacks["change:inner_height"] == []
+    for data_range in (plot.figure.x_range, plot.figure.y_range):
+        for property_name in ("start", "end"):
+            assert data_range.js_property_callbacks["change:{}".format(property_name)] == []
+
+
+def test_reset_view_refits_after_resetting_application_state():
+    from types import SimpleNamespace
+
+    from aleathor.viewer.panel.view import PanelBokehView
+
+    calls = []
+    view = PanelBokehView.__new__(PanelBokehView)
+    view.vm = SimpleNamespace(reset=lambda: calls.append("application"))
+
+    view._reset_view()
+
+    assert calls == ["application"]
+
+
+def test_fullscreen_callback_switches_only_its_viewer_sizing_chain(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.component import PanelSliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    session.apply(record_history=False)
+    component = PanelSliceViewer(session)
+    layout = component.__panel__()
+    view = component._bokeh_view
+    fullscreen = layout[0].objects[-2]
+    root_model = layout.get_root()
+    callback = fullscreen._models[root_model.ref["id"]][0].js_event_callbacks["button_click"][0]
+    controls = layout[0].objects[0]
+    controls_callback = controls._models[root_model.ref["id"]][0].js_property_callbacks["change:active"][0]
+    reset = layout[0].objects[4]
+    reset_callback = reset._models[root_model.ref["id"]][0].js_event_callbacks["button_click"][0]
+
+    assert view.root.sizing_mode == "stretch_width"
+    assert view.main.sizing_mode == "stretch_width"
+    assert view.stage.sizing_mode == "stretch_width"
+    assert view.plot_pane.sizing_mode == "scale_width"
+    assert "root_model" in callback.args
+    assert "rail" in callback.args
+    assert "for (const model of doc" not in callback.code
+    assert "window.dispatchEvent" not in callback.code
+    assert "stretch_both" in callback.code
+    assert "main.align_items = alignment" in callback.code
+    assert "rail.styles = fullscreenActive ? {'overflow': 'visible'} : {}" in callback.code
+    assert {
+        "rail", "figure", "plot_pane", "stage", "main", "root_model",
+    } <= set(controls_callback.args)
+    assert "rail.visible = source.value" in controls_callback.code
+    assert "rail.styles = {'overflow': 'visible'}" in controls_callback.code
+    assert "main.align_items = 'stretch'" in controls_callback.code
+    assert "invalidate_layout" in controls_callback.code
+    assert {"figure", "initial_bounds"} <= set(reset_callback.args)
+    assert "have_updated_interactively = false" in reset_callback.code
+    assert "Math.max(dataWidth / width" in reset_callback.code
 
 
 def test_plot_result_update_is_presentation_only_for_session_state(simple_model):
@@ -698,6 +813,31 @@ def test_panel_close_releases_control_widget_watchers(simple_model):
 
     assert view._watchers == []
     session.view_name = "after-close"
+
+
+def test_panel_selectors_update_dynamic_controls_on_first_change(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.component import PanelSliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    session.apply(record_history=False)
+    component = PanelSliceViewer(session)
+    component.__panel__()
+    accordion = component._bokeh_view.rail[0][0]
+
+    plane, viewport, display = accordion[0], accordion[1], accordion[2]
+    plane[0].value = "Rotate about axis"
+    assert session.plane_mode == "Rotate about axis"
+    assert plane[1][0][1].name == "Rotation axis"
+
+    viewport[0].value = "Extents around center"
+    assert session.viewport_mode == "Extents around center"
+    assert [item.name for item in viewport[1]][1:] == ["U span", "V span"]
+
+    display[0].value = "Ray trace"
+    assert session.render_method == "Ray trace"
+    assert display[1][0].name == "Ray rows"
 
 
 def test_frontend_context_is_conservative_and_not_view_configuration():
@@ -936,13 +1076,17 @@ def test_selection_region_has_stable_height_and_internal_scrolling(simple_model)
     session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
     session.apply(record_history=False)
     component = PanelSliceViewer(session)
-    component.__panel__()
-    selection = component._bokeh_view.selection_bar
+    layout = component.__panel__()
+    view = component._bokeh_view
+    selection = view.selection_bar
     content = selection.objects[1]
 
     assert selection.height == SELECTION_BAR_HEIGHT
     assert content.height == SELECTION_CONTENT_HEIGHT
     assert "aleathor-panel-selection-content" in content.css_classes
+    assert selection not in view.rail.objects
+    assert selection not in view.stage.objects
+    assert layout.objects[-1] is selection
 
 
 def test_export_axis_labels_match_the_slice_plane():
@@ -955,10 +1099,10 @@ def test_export_axis_labels_match_the_slice_plane():
 
 
 def test_panel_basis_text_uses_origin_and_unit_vector_endpoints():
-    from aleathor.viewer.panel.geometry import vertical_angle_plane
+    from aleathor.viewer.panel.geometry import axis_rotation_plane
     from aleathor.viewer.panel.presentation import basis_text
 
-    text = basis_text(vertical_angle_plane((2.0, 3.0, 4.0), "z", 0.0))
+    text = basis_text(axis_rotation_plane((2.0, 3.0, 4.0), "z", 0.0))
 
     assert "Origin = `(2, 3, 4)`" in text
     assert "U: `(2, 3, 4)` → `(3, 3, 4)`" in text
@@ -984,6 +1128,33 @@ def test_panel_filter_draft_is_applied_only_with_apply_changes(simple_model):
 
     assert view_model._applied_filter.category == "Material"
     assert view_model._applied_filter.ids == (1,)
+
+
+def test_panel_apply_snapshot_commits_current_cell_and_none_label_modes(simple_model):
+    import json
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.controls import _apply_control_snapshot
+    from aleathor.viewer.panel.session import SliceSession
+
+    view_model = SliceSession(SliceViewer(simple_model, pixel_size=(16, 16)))
+    view_model.apply(record_history=False)
+    initial_result = view_model.render_result
+    view_model.label_min_pixels = 1
+    view_model.label_by = "cell"
+
+    assert view_model.committed_config.label_by == "none"
+    assert view_model.render_result is initial_result
+
+    _apply_control_snapshot(view_model, json.dumps({"label_by": "cell"}))
+
+    assert view_model.committed_config.label_by == "cell"
+    assert view_model.render_result.labels
+
+    _apply_control_snapshot(view_model, json.dumps({"label_by": "none"}))
+
+    assert view_model.committed_config.label_by == "none"
+    assert view_model.render_result.labels == []
 
 
 def test_slice_session_owns_draft_and_committed_configurations(simple_model):

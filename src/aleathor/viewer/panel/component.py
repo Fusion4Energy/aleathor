@@ -2,7 +2,15 @@
 #
 # SPDX-License-Identifier: EUPL-1.2
 
-"""Top-level declarative Panel component for a slice viewer session."""
+"""Own the top-level Panel component and its lifetime.
+
+``PanelSliceViewer`` is the object returned by ``SliceViewer.show()``.  It is
+the boundary that makes the viewer usable in a notebook or a Panel server.  It
+owns one session, one frontend context, and one composed Bokeh view; closing it
+must close all three exactly once.  Add a new top-level integration here, not
+in the computational viewer facade.  Keep widget binding and layout details in
+``view.py`` and session commands in ``session.py``.
+"""
 
 from __future__ import annotations
 

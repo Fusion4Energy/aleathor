@@ -2,7 +2,15 @@
 #
 # SPDX-License-Identifier: EUPL-1.2
 
-"""Panel-only runtime facts, browser capabilities, and model delivery."""
+"""Bridge Python-side UI state to facts known only by the browser.
+
+Panel runs in notebooks, servers, and editor webviews, which do not offer the
+same browser capabilities.  ``FrontendContext`` keeps those runtime facts out
+of ``ViewConfig`` and uses a scoped ReactiveHTML probe to report them after a
+component is displayed.  Add browser-only behavior here, but never use it to
+change geometry, render configuration, history, or model data.  Every context
+belongs to one component and must be closed with that component.
+"""
 
 from __future__ import annotations
 

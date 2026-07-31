@@ -2,7 +2,13 @@
 #
 # SPDX-License-Identifier: EUPL-1.2
 
-"""Pure values-to-presentation transformations for the Panel/Bokeh backend."""
+"""Convert render and inspection values into Bokeh-ready presentation data.
+
+Functions here are pure transformations: RGBA image packing, glyph source
+columns, labels, and human-readable status text.  They must not import Panel,
+create widgets, mutate sessions, or call the model.  Put a reusable formatting
+or source-shaping rule here so it can be tested without a browser document.
+"""
 
 from __future__ import annotations
 

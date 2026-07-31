@@ -2,7 +2,13 @@
 #
 # SPDX-License-Identifier: EUPL-1.2
 
-"""Pure presentation filtering for committed viewer results."""
+"""Apply Panel's presentation-only ID filter to an already rendered image.
+
+The filter reads identifier arrays from the cached grid and changes only image
+alpha.  It must not request another geometry sample, modify the grid, or alter
+the committed render configuration.  Keeping this operation pure lets a
+session change filters immediately and reuse the expensive render result.
+"""
 
 from __future__ import annotations
 

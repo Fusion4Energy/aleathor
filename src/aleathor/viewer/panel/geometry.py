@@ -2,7 +2,15 @@
 #
 # SPDX-License-Identifier: EUPL-1.2
 
-"""Viewport and plane helpers for the Panel/Bokeh slice viewer."""
+"""Pure viewport and plane helpers used by the Panel/Bokeh interaction.
+
+These functions encode UI conventions such as equal on-screen data units,
+viewport expansion, and the ``Rotate about axis`` control's plane orientation.
+They do not sample geometry or touch session state.  Keep Panel-specific
+conventions here; move a helper to the core viewer package only when a
+non-Panel consumer genuinely needs it.  Scalar sizing uses ``math`` and the
+small 3D vector operations use NumPy directly.
+"""
 
 from __future__ import annotations
 
@@ -27,9 +35,9 @@ def data_aspect(bounds: Bounds) -> float:
     return du / dv
 
 
-def vertical_angle_plane(origin: Vec3, vertical_axis: str, angle: float) -> SlicePlane:
-    """Create a plane with screen-V along X, Y, or Z and rotated screen-U."""
-    axis = str(vertical_axis).lower()
+def axis_rotation_plane(origin: Vec3, rotation_axis: str, angle: float) -> SlicePlane:
+    """Create a plane with screen-V along a selected axis and rotated screen-U."""
+    axis = str(rotation_axis).lower()
     vertical = {"x": (1.0, 0.0, 0.0), "y": (0.0, 1.0, 0.0), "z": (0.0, 0.0, 1.0)}
     reference = {"x": (0.0, 1.0, 0.0), "y": (1.0, 0.0, 0.0), "z": (1.0, 0.0, 0.0)}
     if axis not in vertical:

@@ -2,7 +2,15 @@
 #
 # SPDX-License-Identifier: EUPL-1.2
 
-"""Param-backed session state for the Panel/Bokeh slice viewer."""
+"""Own one editable Panel viewer session and its transactional commands.
+
+``SliceSession`` separates draft Param values shown in controls from the last
+committed ``ViewConfig`` and render result.  ``apply()`` is the commit point:
+it applies a complete configuration, renders once, and restores the previous
+committed state if rendering fails.  Add user-facing commands and state
+transitions here, not in widgets or Bokeh callbacks.  This object owns only its
+own Param watchers; its containing component owns and closes the session.
+"""
 
 from __future__ import annotations
 
@@ -17,20 +25,23 @@ from .config_io import load_view_config, save_view_config
 from .export import (export_png, export_selection_csv, filename_with_suffix,
                      png_resolution)
 from .filtering import apply_filter
-from .geometry import Bounds, constrain_aspect, vertical_angle_plane
+from .geometry import Bounds, axis_rotation_plane, constrain_aspect
 from .presentation import catalog_detail, selection_text, status_text
 
 
 class SliceSession(param.Parameterized):
     """Editable draft, committed configuration, and runtime state for one slice viewer."""
 
-    plane_mode = param.Selector(default="Axis", objects=["Axis", "Vertical angle", "Manual"])
+    plane_mode = param.Selector(
+        default="Coordinate plane",
+        objects=["Coordinate plane", "Rotate about axis", "Custom plane"],
+    )
     axis = param.Selector(default="z", objects=["x", "y", "z"])
     origin_x = param.Number(default=0.0)
     origin_y = param.Number(default=0.0)
     origin_z = param.Number(default=0.0)
-    vertical_axis = param.Selector(default="z", objects=["x", "y", "z"])
-    vertical_angle = param.Number(default=0.0)
+    rotation_axis = param.Selector(default="z", objects=["x", "y", "z"])
+    rotation_angle = param.Number(default=0.0)
     normal_x = param.Number(default=0.0)
     normal_y = param.Number(default=0.0)
     normal_z = param.Number(default=1.0)
@@ -163,10 +174,10 @@ class SliceSession(param.Parameterized):
                 config.filter.category, config.filter.action, config.filter.to_text())
             plane = config.plane
             if plane.axis is not None:
-                self.plane_mode, self.axis = "Axis", plane.axis
+                self.plane_mode, self.axis = "Coordinate plane", plane.axis
                 self.origin_x, self.origin_y, self.origin_z = _axis_origin(plane, config.bounds)
             else:
-                self.plane_mode = "Manual"
+                self.plane_mode = "Custom plane"
                 self.origin_x, self.origin_y, self.origin_z = plane.origin
                 self.normal_x, self.normal_y, self.normal_z = plane.normal
                 self.up_x, self.up_y, self.up_z = plane.up
@@ -192,11 +203,11 @@ class SliceSession(param.Parameterized):
         return float(self.origin_x), float(self.origin_y), float(self.origin_z)
 
     def draft_plane(self) -> SlicePlane:
-        if self.plane_mode == "Axis":
+        if self.plane_mode == "Coordinate plane":
             index = {"x": 0, "y": 1, "z": 2}[self.axis]
             return SlicePlane.from_axis(self.axis, self.origin[index])
-        if self.plane_mode == "Vertical angle":
-            return vertical_angle_plane(self.origin, self.vertical_axis, self.vertical_angle)
+        if self.plane_mode == "Rotate about axis":
+            return axis_rotation_plane(self.origin, self.rotation_axis, self.rotation_angle)
         return SlicePlane.from_arbitrary(
             self.origin, (self.normal_x, self.normal_y, self.normal_z),
             (self.up_x, self.up_y, self.up_z))

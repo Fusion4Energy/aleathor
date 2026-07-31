@@ -2,7 +2,15 @@
 #
 # SPDX-License-Identifier: EUPL-1.2
 
-"""File-export operations for the Panel/Bokeh viewer."""
+"""Export committed Panel-viewer data without depending on a browser canvas.
+
+PNG export renders the saved ``ViewConfig`` again at the requested resolution,
+then applies its presentation filter.  This makes exports deterministic and
+independent of Bokeh's toolbar screenshot.  Selection CSV export serializes the
+viewer selection model.  Add export formats here when they are based on a
+committed configuration; keep button handling and status messages in the
+session and controls layers.
+"""
 
 from __future__ import annotations
 
