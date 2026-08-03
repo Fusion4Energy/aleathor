@@ -62,6 +62,7 @@ class RenderResult:
     extent: Tuple[float, float, float, float]
     legend: List[LegendEntry]
     stats: RenderStats
+    color_by: str = "material"
     grid_ref: Optional[str] = None
     contour_segments: Optional[List[Tuple[Tuple[float, float], Tuple[float, float]]]] = None
     labels: Optional[List[Dict[str, Any]]] = None
@@ -127,6 +128,7 @@ class SliceRenderService:
                 contour_segments=len(contour_segments),
                 contour_mode=contour_mode,
             ),
+            color_by=request.color_by,
             grid_ref=grid_ref,
             contour_segments=contour_segments,
             labels=labels,

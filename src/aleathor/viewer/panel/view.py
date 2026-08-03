@@ -19,10 +19,14 @@ from uuid import uuid4
 
 from .controls import build_controls
 from .plot import BokehSlicePlot
+from .presentation import LEGEND_PAGE_SIZE, color_legend_view
 
 
-SELECTION_BAR_HEIGHT = 205
-SELECTION_CONTENT_HEIGHT = 200
+# The legend's controls plus one 50-ID page need more vertical room than the
+# former selection-only row. The list itself remains scrollable for narrower
+# viewports where wrapping produces additional rows.
+SELECTION_BAR_HEIGHT = 270
+SELECTION_CONTENT_HEIGHT = 265
 
 
 class PanelBokehView:
@@ -43,6 +47,15 @@ class PanelBokehView:
         self.status = None
         self.selection_text = None
         self.selection_bar = None
+        self.legend_bar = None
+        self.legend_title = None
+        self.legend_content = None
+        self.legend_search = None
+        self.legend_previous = None
+        self.legend_next = None
+        self.legend_page_text = None
+        self.legend_controls = None
+        self._legend_page = 0
         self.collection_text = None
         self.catalog_detail = None
         self.plot_pane = None
@@ -78,6 +91,18 @@ class PanelBokehView:
         self.collection_text = pn.pane.Markdown(
             pn.bind(lambda value: value, self.vm.param.collection_text), sizing_mode="stretch_width", min_width=0,
             styles={"overflow-wrap": "anywhere"})
+        self.legend_title = pn.pane.Markdown("**Color legend**", width=80)
+        self.legend_content = pn.pane.HTML(sizing_mode="stretch_width", min_width=0)
+        self.legend_search = pn.widgets.TextInput(name="Exact ID", placeholder="Find visible ID", width=145)
+        self.legend_previous = pn.widgets.Button(name="Previous", width=82)
+        self.legend_next = pn.widgets.Button(name="Next", width=64)
+        self.legend_page_text = pn.pane.HTML(min_width=70)
+        self.legend_controls = pn.Row(
+            self.legend_search, self.legend_previous, self.legend_next, self.legend_page_text,
+            css_classes=["aleathor-panel-legend-controls"], sizing_mode="stretch_width")
+        self._watch(self.legend_search, lambda _event: self._reset_legend_page(), "value")
+        self._watch(self.legend_previous, lambda _event: self._change_legend_page(-1), "clicks")
+        self._watch(self.legend_next, lambda _event: self._change_legend_page(1), "clicks")
         # Temporarily disabled with the catalogue sections.
         # self.catalog_detail = pn.pane.Markdown(
         #     self.vm.catalog_detail_text, sizing_mode="stretch_width", min_width=0,
@@ -91,11 +116,20 @@ class PanelBokehView:
             self.selection_text, self.collection_text,
             css_classes=["aleathor-panel-selection-content"],
             height=SELECTION_CONTENT_HEIGHT, min_width=0)
+        selection_column = pn.Column(
+            pn.pane.Markdown("**Selection**"), selection_content,
+            css_classes=["aleathor-panel-feedback-column", "aleathor-panel-selection-column"],
+            styles={"flex": "0 1 30%"}, sizing_mode="stretch_width", min_width=0)
+        legend_column = pn.Column(
+            self.legend_title, self.legend_controls, self.legend_content,
+            css_classes=["aleathor-panel-feedback-column", "aleathor-panel-color-legend"],
+            styles={"flex": "1 1 70%"}, sizing_mode="stretch_width", min_width=0)
+        self.legend_bar = legend_column
         self.selection_bar = pn.Row(
-            pn.pane.Markdown("**Selection**", width=80),
-            selection_content,
-            css_classes=["aleathor-panel-selection"],
-            sizing_mode="stretch_width", height=SELECTION_BAR_HEIGHT)
+            selection_column, legend_column,
+            css_classes=["aleathor-panel-selection", "aleathor-panel-feedback-row"],
+            sizing_mode="stretch_width", height=SELECTION_BAR_HEIGHT, min_width=0)
+        self._update_color_legend(self.vm.render_result)
         # catalog_detail = pn.Row(
         #     pn.pane.Markdown("**Details**", width=80), self.catalog_detail,
         #     css_classes=["aleathor-panel-selection"], sizing_mode="stretch_width")
@@ -305,6 +339,39 @@ if (root && !root.dataset.aleathorFullscreenListener) {
 
     def _result_changed(self, event):
         self.plot.apply_result(event.new)
+        self._legend_page = 0
+        if self.legend_search is not None and self.legend_search.value:
+            self.legend_search.value = ""
+        self._update_color_legend(event.new)
+
+    def _reset_legend_page(self):
+        self._legend_page = 0
+        self._update_color_legend(self.vm.render_result)
+
+    def _change_legend_page(self, change):
+        self._legend_page = max(0, self._legend_page + change)
+        self._update_color_legend(self.vm.render_result)
+
+    def _update_color_legend(self, result):
+        if result is None or self.legend_content is None:
+            return
+        state = color_legend_view(
+            result, self.legend_search.value if self.legend_search is not None else "",
+            self._legend_page, LEGEND_PAGE_SIZE)
+        self._legend_page = state["page"]
+        self.legend_title.object = "**{}**".format(state["title"])
+        self.legend_content.object = state["html"]
+        categorical = state["kind"] == "categorical"
+        self.legend_controls.visible = categorical
+        if categorical:
+            self.legend_previous.disabled = state["page"] <= 0
+            self.legend_next.disabled = state["page"] >= state["pages"] - 1
+            if state["total"]:
+                first = state["page"] * LEGEND_PAGE_SIZE + 1
+                last = min(state["total"], first + LEGEND_PAGE_SIZE - 1)
+                self.legend_page_text.object = "{}–{} of {} visible".format(first, last, state["total"])
+            else:
+                self.legend_page_text.object = "0 visible"
 
     def _set_status(self, value):
         if self.status is not None:

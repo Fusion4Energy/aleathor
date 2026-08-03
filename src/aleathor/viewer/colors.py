@@ -51,6 +51,16 @@ _ALIASES = {
 
 _CONTINUOUS = {"density", "importance"}
 
+# Keep this public: the Panel colorbar must use the same gradient as the
+# renderer's RGBA image rather than a look-alike palette defined in CSS.
+CONTINUOUS_COLOR_STOPS = (
+    (68, 1, 84),
+    (59, 82, 139),
+    (33, 145, 140),
+    (94, 201, 98),
+    (253, 231, 37),
+)
+
 
 def normalize_color_by(color_by: Optional[str]) -> str:
     if color_by is None:
@@ -61,6 +71,15 @@ def normalize_color_by(color_by: Optional[str]) -> str:
     except KeyError as exc:
         allowed = ", ".join(sorted(set(_ALIASES.values())))
         raise ValueError(f"color_by must be one of: {allowed}; got {color_by!r}") from exc
+
+
+def color_grid_key(color_by: Optional[str]) -> str:
+    """Return the sampled-grid field used by one colour mode."""
+    return _COLOR_BY_GRID_KEYS[normalize_color_by(color_by)]
+
+
+def is_continuous_color_by(color_by: Optional[str]) -> bool:
+    return normalize_color_by(color_by) in _CONTINUOUS
 
 
 def _tab_colors() -> List[RGBA]:
@@ -201,6 +220,13 @@ class ColorMapper:
         registry[value] = color
         return color
 
+    def color_for(self, color_by: str, value: int) -> RGBA:
+        """Return the stable categorical colour assigned to one identifier."""
+        color_by = normalize_color_by(color_by)
+        if color_by in _CONTINUOUS:
+            raise ValueError("continuous quantities do not have one identifier colour")
+        return self._color_for(color_by, int(value))
+
     def apply_errors(self, image: np.ndarray, grid: Dict[str, Any]) -> np.ndarray:
         errors = grid.get("errors")
         if errors is None:
@@ -265,13 +291,7 @@ class ColorMapper:
         norm = np.clip(norm, 0.0, 1.0)
         # Small viridis-like approximation to avoid importing matplotlib in the
         # viewer core just to colorize scalar data.
-        stops = np.asarray([
-            (68, 1, 84),
-            (59, 82, 139),
-            (33, 145, 140),
-            (94, 201, 98),
-            (253, 231, 37),
-        ], dtype=float)
+        stops = np.asarray(CONTINUOUS_COLOR_STOPS, dtype=float)
         scaled = norm * (len(stops) - 1)
         lo = np.floor(scaled).astype(int)
         hi = np.clip(lo + 1, 0, len(stops) - 1)

@@ -12,11 +12,90 @@ or source-shaping rule here so it can be tested without a browser document.
 
 from __future__ import annotations
 
+from html import escape
 from typing import Tuple
 
 import numpy as np
 
+from ..colors import CONTINUOUS_COLOR_STOPS, is_continuous_color_by, normalize_color_by
 from ..plane import SlicePlane
+
+
+LEGEND_PAGE_SIZE = 50
+
+
+def color_legend_view(result, search: str = "", page: int = 0,
+                      page_size: int = LEGEND_PAGE_SIZE):
+    """Return bounded, browser-ready legend data for one rendered image.
+
+    Search is deliberately exact-ID lookup. It operates solely on the sampled
+    render legend, so inspecting a large cell-coloured slice cannot trigger a
+    model query or another render.
+    """
+    color_by = normalize_color_by(getattr(result, "color_by", "material"))
+    if is_continuous_color_by(color_by):
+        return {
+            "kind": "continuous", "title": color_by.title(),
+            "html": _continuous_legend_html(result.legend, color_by),
+            "total": 0, "page": 0, "pages": 0,
+        }
+    entries = list(result.legend)
+    query = search.strip()
+    if query:
+        try:
+            value = int(query)
+        except ValueError:
+            entries = []
+        else:
+            entries = [entry for entry in entries if int(entry.value) == value]
+    total = len(entries)
+    page_size = max(1, int(page_size))
+    pages = max(1, (total + page_size - 1) // page_size)
+    page = min(max(0, int(page)), pages - 1)
+    shown = entries[page * page_size:(page + 1) * page_size]
+    return {
+        "kind": "categorical", "title": "{} colors".format(color_by.title()),
+        "html": _categorical_legend_html(shown, color_by, query),
+        "total": total, "page": page, "pages": pages,
+    }
+
+
+def _categorical_legend_html(entries, color_by: str, query: str) -> str:
+    if not entries:
+        message = "No matching ID is visible in this slice." if query else "No categories are visible in this slice."
+        return '<div class="aleathor-panel-legend-empty">{}</div>'.format(escape(message))
+    rows = []
+    for entry in entries:
+        red, green, blue, alpha = (int(value) for value in entry.color)
+        label = _category_label(color_by, int(entry.value))
+        rows.append(
+            '<div class="aleathor-panel-legend-entry">'
+            '<span class="aleathor-panel-legend-swatch" style="background:rgba({},{},{},{:.6g})"></span>'
+            '<span>{}</span></div>'.format(red, green, blue, alpha / 255.0, escape(label)))
+    return '<div class="aleathor-panel-legend-list">{}</div>'.format("".join(rows))
+
+
+def _continuous_legend_html(entries, color_by: str) -> str:
+    if not entries:
+        return '<div class="aleathor-panel-legend-empty">No finite values in this slice.</div>'
+    colors = ", ".join("rgb({},{},{})".format(*stop) for stop in CONTINUOUS_COLOR_STOPS)
+    values = [entry.label for entry in entries]
+    if len(values) == 1:
+        endpoints = '<span>{}</span>'.format(escape(values[0]))
+    else:
+        endpoints = '<span>{}</span><span>{}</span>'.format(escape(values[0]), escape(values[-1]))
+    return (
+        '<div class="aleathor-panel-colorbar" aria-label="{} color scale">'
+        '<div class="aleathor-panel-colorbar-gradient" style="background:linear-gradient(to right,{})"></div>'
+        '<div class="aleathor-panel-colorbar-endpoints">{}</div></div>'
+    ).format(escape(color_by.title()), colors, endpoints)
+
+
+def _category_label(color_by: str, value: int) -> str:
+    if value < 0:
+        return "Void"
+    prefix = {"material": "M", "cell": "C", "universe": "U"}[color_by]
+    return "{}{}".format(prefix, value)
 
 
 def image_data(result):
@@ -66,7 +145,7 @@ def status_text(result) -> str:
         u1 - u0, v1 - v0, width, height, result.stats.elapsed_s)
 
 
-def selection_text(info) -> str:
+def selection_text(info, color_mapper=None) -> str:
     cell = info.get("cell")
     if cell is None:
         return "**Point:** `{}`  \n**Result:** void".format(info["point"])
@@ -74,10 +153,12 @@ def selection_text(info) -> str:
     density_unit = cell.get("density_unit", "g/cm3").replace("g/cm3", "g/cm³")
     rows = [
         "**Point:** `{}`".format(info["point"]),
-        "**Cell:** `{}`".format(cell["id"]),
-        "**Material:** `{}`".format(cell["material"]),
+        "**Cell:** {} `{}`".format(_selection_swatch(color_mapper, "cell", cell["id"]), cell["id"]),
+        "**Material:** {} `{}`".format(
+            _selection_swatch(color_mapper, "material", cell["material"]), cell["material"]),
         "**Density:** `{} {}`".format(cell["density"], density_unit),
-        "**Universe:** `{}`".format(cell["universe"]),
+        "**Universe:** {} `{}`".format(
+            _selection_swatch(color_mapper, "universe", cell["universe"]), cell["universe"]),
     ]
     if cell.get("name"):
         rows.append("**Name:** `{}`".format(cell["name"]))
@@ -90,6 +171,17 @@ def selection_text(info) -> str:
     if path:
         rows.append("**Path:** {}".format(path))
     return "  \n".join(rows)
+
+
+def _selection_swatch(color_mapper, category: str, identifier: int) -> str:
+    """Return a compact swatch that exactly matches the slice colour registry."""
+    if color_mapper is None:
+        return ""
+    red, green, blue, alpha = (int(value) for value in color_mapper.color_for(category, int(identifier)))
+    return (
+        '<span style="display:inline-block;width:.8em;height:.8em;vertical-align:-.08em;'
+        'margin-right:.2em;border:1px solid #64748b;background:rgba({},{},{},{:.6g});"></span>'
+    ).format(red, green, blue, alpha / 255.0)
 
 
 def basis_text(plane: SlicePlane) -> str:

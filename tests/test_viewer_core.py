@@ -198,16 +198,20 @@ def test_inspection_marks_multiple_cells_at_one_depth_as_an_overlap():
 
 
 def test_selection_text_shows_cell_properties_on_separate_rows():
+    from aleathor.viewer.colors import ColorMapper
     from aleathor.viewer.panel.presentation import selection_text
 
     text = selection_text({
         "point": (1.0, 2.0, 3.0),
         "cell": {"id": 4, "material": 5, "density": 0.75, "universe": 6, "name": "fuel"},
         "path": [{"depth": 0, "id": 4}],
-    })
+    }, ColorMapper())
 
     assert "**Density:** `0.75 g/cm³`" in text
-    assert "**Universe:** `6`" in text
+    assert "**Universe:** <span" in text
+    assert "`6`" in text
+    assert "**Cell:** <span" in text
+    assert "**Material:** <span" in text
     assert "  \n**Material:**" in text
     assert "**Path:** C4" in text
 
@@ -1079,11 +1083,14 @@ def test_selection_region_has_stable_height_and_internal_scrolling(simple_model)
     layout = component.__panel__()
     view = component._bokeh_view
     selection = view.selection_bar
-    content = selection.objects[1]
+    selection_column, legend_column = selection.objects
+    content = selection_column.objects[1]
 
     assert selection.height == SELECTION_BAR_HEIGHT
     assert content.height == SELECTION_CONTENT_HEIGHT
     assert "aleathor-panel-selection-content" in content.css_classes
+    assert "aleathor-panel-selection-column" in selection_column.css_classes
+    assert "aleathor-panel-color-legend" in legend_column.css_classes
     assert selection not in view.rail.objects
     assert selection not in view.stage.objects
     assert layout.objects[-1] is selection
@@ -1292,6 +1299,59 @@ def test_density_colors_are_continuous_and_exclude_void_pixels():
     assert tuple(image[0, 0]) == (0, 0, 0, 0)
     assert not np.array_equal(image[0, 1], image[0, 2])
     assert [entry.value for entry in legend] == [1.0, 2.0]
+
+
+def test_color_legend_view_pages_categorical_ids_and_uses_shared_continuous_gradient():
+    from types import SimpleNamespace
+
+    from aleathor.viewer.colors import CONTINUOUS_COLOR_STOPS, LegendEntry
+    from aleathor.viewer.panel.presentation import color_legend_view
+
+    categorical = SimpleNamespace(
+        color_by="cell",
+        legend=[LegendEntry(value=value, label=str(value), color=(1, 2, 3, 255)) for value in range(52)],
+    )
+    second_page = color_legend_view(categorical, page=1, page_size=50)
+    assert second_page["kind"] == "categorical"
+    assert second_page["total"] == 52
+    assert "C50" in second_page["html"]
+    assert "C49" not in second_page["html"]
+
+    match = color_legend_view(categorical, search="51")
+    assert match["total"] == 1
+    assert "C51" in match["html"]
+
+    continuous = SimpleNamespace(
+        color_by="density",
+        legend=[LegendEntry(value=1.0, label="1", color=(0, 0, 0, 255)),
+                LegendEntry(value=2.0, label="2", color=(0, 0, 0, 255))],
+    )
+    colorbar = color_legend_view(continuous)
+    assert colorbar["kind"] == "continuous"
+    assert "rgb({},{},{})".format(*CONTINUOUS_COLOR_STOPS[0]) in colorbar["html"]
+    assert "rgb({},{},{})".format(*CONTINUOUS_COLOR_STOPS[-1]) in colorbar["html"]
+
+
+def test_panel_filter_restricts_categorical_legend_to_displayed_values():
+    import numpy as np
+
+    from aleathor.viewer.colors import LegendEntry
+    from aleathor.viewer.config import FilterConfig
+    from aleathor.viewer.panel.filtering import apply_filter
+    from aleathor.viewer.render import RenderResult, RenderStats
+
+    result = RenderResult(
+        request_id=1, image_rgba=np.full((1, 3, 4), 255, dtype=np.uint8),
+        extent=(0.0, 3.0, 0.0, 1.0),
+        legend=[LegendEntry(value=value, label=str(value), color=(value, 0, 0, 255)) for value in (1, 2, 3)],
+        stats=RenderStats(elapsed_s=0.0, resolution=(3, 1), cells_sampled=3), color_by="material",
+    )
+    grid = {"material_ids": np.array([1, 2, 3], dtype=np.intc)}
+    filtered = apply_filter(result, FilterConfig("Material", "Include", (2,)), grid)
+
+    assert [entry.value for entry in filtered.legend] == [2]
+    assert filtered.image_rgba[0, 0, 3] == 0
+    assert filtered.image_rgba[0, 1, 3] == 255
 
 
 def test_viewer_collect_mode_and_marker_clear(simple_model):

@@ -329,7 +329,7 @@ class SliceSession(param.Parameterized):
         try:
             self.viewer.collect_mode = self.collect_points
             info = self.viewer.inspect(u, v)
-            self.selection_text = selection_text(info)
+            self.selection_text = selection_text(info, self.viewer.render_service.color_mapper)
             self._refresh_collection_text()
         except (RuntimeError, ValueError) as exc:
             self.selection_text = "Inspection failed: {}".format(exc)
