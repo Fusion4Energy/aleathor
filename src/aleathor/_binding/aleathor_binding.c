@@ -37,6 +37,7 @@
 #include "alea_serpent.h"
 #include "alea_slice.h"
 #include "alea_raycast.h"
+#include "alea_render.h"
 #include "alea_geo_validator.h"
 /* Internal header for direct segment access (resolution_flags); the binding
  * builds against the vendored csrc/libalea tree, so internal layout is in
@@ -276,6 +277,7 @@ static int ensure_query_acceleration(AleaTHORSystemObject* self) {
 #include "_bind_io.c"
 #include "_bind_util.c"
 #include "_bind_raycast.c"
+#include "_bind_render.c"
 #include "_bind_slice.c"
 #include "_bind_inspect.c"
 #include "_bind_mesh.c"
@@ -547,6 +549,27 @@ static PyMethodDef AleaTHORSystem_methods[] = {
      "3=undefined fill. Catches overlaps in isolation that segments hide."},
     {"ray_first_cell", (PyCFunction)AleaTHORSystem_ray_first_cell, METH_VARARGS,
      "ray_first_cell(ox, oy, oz, dx, dy, dz, t_max=0) -> (cell_id, t) or None"},
+    {"ray_first_visible", (PyCFunction)AleaTHORSystem_ray_first_visible,
+     METH_VARARGS | METH_KEYWORDS,
+     "ray_first_visible(ox, oy, oz, dx, dy, dz, t_min=0, t_max=0, material_filter=-1,\n"
+     "                  include_surface=False, include_normal=False) -> dict or None\n\n"
+     "Return the first matching non-void interval using libalea's unified ray query.\n"
+     "material_filter < 0 accepts every material; otherwise it selects one material."},
+    {"ray_boundary_events", (PyCFunction)AleaTHORSystem_ray_boundary_events,
+     METH_VARARGS | METH_KEYWORDS,
+     "ray_boundary_events(ox, oy, oz, dx, dy, dz, t_min=0, t_max=0, max_events=0,\n"
+     "                    max_output_bytes=0, include_primitive_id=False,\n"
+     "                    include_normal=False, include_all_coincident_physical=False)\n"
+     "-> list[dict]\n\n"
+     "Return canonical physical, synthetic-lattice, or unresolved boundary events."},
+    {"render_3d", (PyCFunction)AleaTHORSystem_render_3d,
+     METH_VARARGS | METH_KEYWORDS,
+     "render_3d(width=800, height=600, eye=None, target=None, up=None, fov=45,\n"
+     "          ortho_height=0, color_by='material', mode='solid', background=None,\n"
+     "          shadows=True, edges=False, aa_samples=1, universe_depth=-1,\n"
+     "          auxiliary=False) -> {'rgb': ndarray, ...}\n\n"
+     "Render the CSG model with libalea's native CPU ray renderer. Set auxiliary\n"
+     "to also return depth, cell_ids, material_ids, and world-space normals."},
 
     /* Slice curves API (for matplotlib) */
     {"get_slice_curves_z", (PyCFunction)AleaTHORSystem_get_slice_curves_z, METH_VARARGS | METH_KEYWORDS,
@@ -796,9 +819,11 @@ static PyMethodDef AleaTHORSystem_methods[] = {
      "validate_ray_slice_compact(origin, normal, up, u_min, u_max, v_min, v_max, row_count,\n"
      "                           projected_depth=-1, include_agreements=False,\n"
      "                           max_trace_intervals=0, max_path_entries=0,\n"
-     "                           max_output_intervals=0, max_output_bytes=0) -> dict\n\n"
+     "                           max_output_intervals=0, max_output_bytes=0,\n"
+     "                           include_provenance=False, cache_width=0) -> dict\n\n"
      "Run native fast bidirectional ray-slice validation and return diagnostics plus\n"
-     "the forward compact render result."},
+     "the forward compact render result. Set include_provenance=True to use a\n"
+     "directional cache and include canonical endpoint surface provenance."},
 
     /* Geometry validator */
     {"validate_geometry", (PyCFunction)AleaTHORSystem_validate_geometry,

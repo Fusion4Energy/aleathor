@@ -121,6 +121,13 @@ class RaySliceValidationResult:
     fast_forward_occurrence_keys: np.ndarray
     fast_reverse_occurrence_keys: np.ndarray
     validation_seconds: float
+    u_enter_forward_surface_ids: Optional[np.ndarray] = None
+    u_enter_reverse_surface_ids: Optional[np.ndarray] = None
+    u_exit_forward_surface_ids: Optional[np.ndarray] = None
+    u_exit_reverse_surface_ids: Optional[np.ndarray] = None
+    u_enter_provenance_flags: Optional[np.ndarray] = None
+    u_exit_provenance_flags: Optional[np.ndarray] = None
+    used_directional_cache: bool = False
 
     @property
     def row_count(self) -> int:
@@ -186,12 +193,13 @@ def validate_ray_slice(model, plane: SlicePlane, bounds: Bounds, *, n_rays: int 
                        universe_depth: int = -1, include_agreements: bool = False,
                        max_trace_intervals: int = 0, max_path_entries: int = 0,
                        max_output_intervals: int = 0,
-                       max_output_bytes: int = 0) -> RaySliceValidationResult:
+                       max_output_bytes: int = 0, include_provenance: bool = False,
+                       cache_width: int = 0) -> RaySliceValidationResult:
     """Run native fast bidirectional slice validation.
 
-    This currently exposes Phase 1 of the libalea API: forward/reverse
-    disagreements in the fast hierarchical tracer.  Global and oracle modes
-    will be added when libalea provides them.
+    By default this compares forward/reverse fast hierarchical traces.  Set
+    ``include_provenance`` to also return canonical endpoint surface metadata
+    from libalea's reusable directional cache.
     """
     if not isinstance(plane, SlicePlane):
         raise TypeError("plane must be a SlicePlane")
@@ -203,6 +211,8 @@ def validate_ray_slice(model, plane: SlicePlane, bounds: Bounds, *, n_rays: int 
     limits = (max_trace_intervals, max_path_entries, max_output_intervals, max_output_bytes)
     if any(int(limit) < 0 for limit in limits):
         raise ValueError("ray-slice validation limits must be non-negative")
+    if int(cache_width) < 0:
+        raise ValueError("cache_width must be non-negative")
     system = getattr(model, "_sys", None)
     if system is None or not hasattr(system, "validate_ray_slice_compact"):
         raise RuntimeError("the active AleaTHOR native extension lacks compact ray-slice validation support")
@@ -213,6 +223,7 @@ def validate_ray_slice(model, plane: SlicePlane, bounds: Bounds, *, n_rays: int 
         projected_depth=int(universe_depth), include_agreements=bool(include_agreements),
         max_trace_intervals=int(max_trace_intervals), max_path_entries=int(max_path_entries),
         max_output_intervals=int(max_output_intervals), max_output_bytes=int(max_output_bytes),
+        include_provenance=bool(include_provenance), cache_width=int(cache_width),
     )
     elapsed = perf_counter() - started
     render = _ray_slice_result_from_raw(model, plane, (u_min, u_max, v_min, v_max), raw["render"],
@@ -225,6 +236,13 @@ def validate_ray_slice(model, plane: SlicePlane, bounds: Bounds, *, n_rays: int 
         fast_forward_occurrence_keys=raw["fast_forward_occurrence_keys"],
         fast_reverse_occurrence_keys=raw["fast_reverse_occurrence_keys"],
         validation_seconds=elapsed,
+        u_enter_forward_surface_ids=raw.get("u_enter_forward_surface_ids"),
+        u_enter_reverse_surface_ids=raw.get("u_enter_reverse_surface_ids"),
+        u_exit_forward_surface_ids=raw.get("u_exit_forward_surface_ids"),
+        u_exit_reverse_surface_ids=raw.get("u_exit_reverse_surface_ids"),
+        u_enter_provenance_flags=raw.get("u_enter_provenance_flags"),
+        u_exit_provenance_flags=raw.get("u_exit_provenance_flags"),
+        used_directional_cache=bool(raw.get("used_directional_cache", False)),
     )
 
 

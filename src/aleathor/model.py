@@ -2080,6 +2080,17 @@ class Model:
         return [TraceResult(self, ray, origin=tuple(origin), direction=tuple(direction))
                 for origin, direction, ray in zip(origins, directions, segments)]
 
+    def render_3d(self, **kwargs):
+        """Render the model with libalea's native CPU ray renderer.
+
+        Keyword arguments are forwarded to ``System.render_3d``.  The return
+        value always contains an ``(height, width, 3)`` uint8 ``rgb`` image.
+        Set ``auxiliary=True`` to also obtain depth, cell-ID, material-ID, and
+        world-space normal arrays.
+        """
+        self._ensure_query_caches()
+        return self._sys.render_3d(**kwargs)
+
     # =========================================================================
     # Design Document API - Export
     # =========================================================================

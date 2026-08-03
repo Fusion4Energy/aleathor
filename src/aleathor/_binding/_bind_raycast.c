@@ -184,6 +184,203 @@ static PyObject* AleaTHORSystem_ray_first_cell(AleaTHORSystemObject* self, PyObj
     return Py_BuildValue("(id)", cell_id, t);
 }
 
+/* First non-void interval along a ray, with optional boundary details.  This
+ * is the public unified-query counterpart of the legacy ray_first_cell(). */
+static PyObject* AleaTHORSystem_ray_first_visible(AleaTHORSystemObject* self,
+                                                   PyObject* args,
+                                                   PyObject* kwds) {
+    double ox, oy, oz, dx, dy, dz, t_min = 0.0, t_max = 0.0;
+    int material_filter = -1, include_surface = 0, include_normal = 0;
+    static char* kwlist[] = {
+        "ox", "oy", "oz", "dx", "dy", "dz", "t_min", "t_max",
+        "material_filter", "include_surface", "include_normal", NULL
+    };
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "dddddd|ddipp", kwlist,
+                                     &ox, &oy, &oz, &dx, &dy, &dz,
+                                     &t_min, &t_max, &material_filter,
+                                     &include_surface, &include_normal))
+        return NULL;
+    if (!self->sys) {
+        PyErr_SetString(PyExc_RuntimeError, "System not initialized");
+        return NULL;
+    }
+    if (ensure_query_acceleration(self) < 0) return NULL;
+
+    alea_ray_first_visible_options_t options;
+    alea_ray_first_visible_options_init(&options);
+    options.t_min = t_min;
+    options.t_max = t_max;
+    options.material_filter = material_filter;
+    options.fields = (include_surface ? ALEA_RAY_FIRST_VISIBLE_SURFACE_ID : 0) |
+                     (include_normal ? ALEA_RAY_FIRST_VISIBLE_SURFACE_NORMAL : 0);
+    alea_ray_first_visible_query_result_t* result =
+        alea_ray_first_visible_query_result_create();
+    if (!result) return PyErr_NoMemory();
+
+    int rc;
+    sighandler_func old_sigint = install_sigint();
+    Py_BEGIN_ALLOW_THREADS
+    rc = alea_ray_first_visible_query(self->sys, ox, oy, oz, dx, dy, dz,
+                                      &options, result);
+    Py_END_ALLOW_THREADS
+    if (restore_sigint(old_sigint)) {
+        alea_ray_first_visible_query_result_destroy(result);
+        return NULL;
+    }
+    if (rc != 0) {
+        const char* detail = alea_error();
+        alea_ray_first_visible_query_result_destroy(result);
+        PyErr_Format(PyExc_RuntimeError, "first-visible ray query failed: %s",
+                     detail ? detail : "unknown libalea error");
+        return NULL;
+    }
+    if (!alea_ray_first_visible_found(result)) {
+        alea_ray_first_visible_query_result_destroy(result);
+        Py_RETURN_NONE;
+    }
+
+    PyObject* out = Py_BuildValue("{s:d,s:i,s:i,s:d}",
+                                  "t", alea_ray_first_visible_t(result),
+                                  "cell_id", alea_ray_first_visible_cell_id(result),
+                                  "material_id", alea_ray_first_visible_material_id(result),
+                                  "density", alea_ray_first_visible_density(result));
+    if (!out) goto failed;
+    if (include_surface) {
+        PyObject* surface = PyLong_FromLong(alea_ray_first_visible_surface_id(result));
+        if (!surface || PyDict_SetItemString(out, "surface_id", surface) != 0) {
+            Py_XDECREF(surface);
+            goto failed;
+        }
+        Py_DECREF(surface);
+    }
+    if (include_normal) {
+        double nx, ny, nz;
+        if (alea_ray_first_visible_normal(result, &nx, &ny, &nz) != 0) {
+            PyErr_SetString(PyExc_RuntimeError, "first-visible ray query did not return a normal");
+            goto failed;
+        }
+        PyObject* normal = Py_BuildValue("(ddd)", nx, ny, nz);
+        if (!normal || PyDict_SetItemString(out, "normal", normal) != 0) {
+            Py_XDECREF(normal);
+            goto failed;
+        }
+        Py_DECREF(normal);
+    }
+    alea_ray_first_visible_query_result_destroy(result);
+    return out;
+
+failed:
+    Py_XDECREF(out);
+    alea_ray_first_visible_query_result_destroy(result);
+    return NULL;
+}
+
+/* Ordered canonical boundary events, including synthetic lattice boundaries
+ * when the geometry traversal emits them. */
+static PyObject* AleaTHORSystem_ray_boundary_events(AleaTHORSystemObject* self,
+                                                     PyObject* args,
+                                                     PyObject* kwds) {
+    double ox, oy, oz, dx, dy, dz, t_min = 0.0, t_max = 0.0;
+    unsigned long long max_events = 0, max_output_bytes = 0;
+    int include_primitive_id = 0, include_normal = 0, include_all_coincident_physical = 0;
+    static char* kwlist[] = {
+        "ox", "oy", "oz", "dx", "dy", "dz", "t_min", "t_max",
+        "max_events", "max_output_bytes", "include_primitive_id",
+        "include_normal", "include_all_coincident_physical", NULL
+    };
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "dddddd|ddKKppp", kwlist,
+                                     &ox, &oy, &oz, &dx, &dy, &dz,
+                                     &t_min, &t_max, &max_events, &max_output_bytes,
+                                     &include_primitive_id, &include_normal,
+                                     &include_all_coincident_physical))
+        return NULL;
+    if (!self->sys) {
+        PyErr_SetString(PyExc_RuntimeError, "System not initialized");
+        return NULL;
+    }
+    if (ensure_query_acceleration(self) < 0) return NULL;
+
+    alea_ray_boundary_event_options_t options;
+    alea_ray_boundary_event_options_init(&options);
+    options.t_min = t_min;
+    options.t_max = t_max;
+    options.max_events = (uint64_t)max_events;
+    options.max_output_bytes = (uint64_t)max_output_bytes;
+    options.include_all_coincident_physical = include_all_coincident_physical;
+    options.fields = (include_primitive_id ? ALEA_RAY_BOUNDARY_EVENT_PRIMITIVE_ID : 0) |
+                     (include_normal ? ALEA_RAY_BOUNDARY_EVENT_NORMAL : 0);
+    alea_ray_boundary_event_query_result_t* result =
+        alea_ray_boundary_event_query_result_create();
+    if (!result) return PyErr_NoMemory();
+
+    int rc;
+    sighandler_func old_sigint = install_sigint();
+    Py_BEGIN_ALLOW_THREADS
+    rc = alea_ray_boundary_event_query(self->sys, ox, oy, oz, dx, dy, dz,
+                                       &options, result);
+    Py_END_ALLOW_THREADS
+    if (restore_sigint(old_sigint)) {
+        alea_ray_boundary_event_query_result_destroy(result);
+        return NULL;
+    }
+    if (rc != 0) {
+        const char* detail = alea_error();
+        alea_ray_boundary_event_query_result_destroy(result);
+        PyErr_Format(PyExc_RuntimeError, "ray boundary-event query failed: %s",
+                     detail ? detail : "unknown libalea error");
+        return NULL;
+    }
+
+    size_t count = alea_ray_boundary_event_count(result);
+    PyObject* out = PyList_New((Py_ssize_t)count);
+    if (!out) goto failed;
+    for (size_t i = 0; i < count; ++i) {
+        double t, nx, ny, nz;
+        int kind, surface_id, cell_before, cell_after, material_before, material_after;
+        uint32_t resolution_flags, primitive_id;
+        if (alea_ray_boundary_event_get(result, i, &t, &kind, &surface_id,
+                                        &cell_before, &cell_after, &material_before,
+                                        &material_after, &resolution_flags,
+                                        &primitive_id, &nx, &ny, &nz) != 0) {
+            PyErr_SetString(PyExc_RuntimeError, "failed to read ray boundary event");
+            goto failed;
+        }
+        PyObject* item = Py_BuildValue("{s:d,s:i,s:i,s:i,s:i,s:i,s:i,s:I}",
+                                       "t", t, "kind", kind, "surface_id", surface_id,
+                                       "cell_before", cell_before, "cell_after", cell_after,
+                                       "material_before", material_before,
+                                       "material_after", material_after,
+                                       "resolution_flags", resolution_flags);
+        if (!item) goto failed;
+        if (include_primitive_id) {
+            PyObject* value = PyLong_FromUnsignedLong(primitive_id);
+            if (!value || PyDict_SetItemString(item, "primitive_id", value) != 0) {
+                Py_XDECREF(value);
+                Py_DECREF(item);
+                goto failed;
+            }
+            Py_DECREF(value);
+        }
+        if (include_normal) {
+            PyObject* normal = Py_BuildValue("(ddd)", nx, ny, nz);
+            if (!normal || PyDict_SetItemString(item, "normal", normal) != 0) {
+                Py_XDECREF(normal);
+                Py_DECREF(item);
+                goto failed;
+            }
+            Py_DECREF(normal);
+        }
+        PyList_SET_ITEM(out, (Py_ssize_t)i, item);
+    }
+    alea_ray_boundary_event_query_result_destroy(result);
+    return out;
+
+failed:
+    Py_XDECREF(out);
+    alea_ray_boundary_event_query_result_destroy(result);
+    return NULL;
+}
+
 static PyObject* AleaTHORSystem_find_overlaps(AleaTHORSystemObject* self, PyObject* args) {
     size_t max_pairs = 100;
 
@@ -834,22 +1031,30 @@ static PyObject* AleaTHORSystem_validate_ray_slice_compact(AleaTHORSystemObject*
     PyObject *origin_obj, *normal_obj, *up_obj;
     double u_min, u_max, v_min, v_max;
     Py_ssize_t row_count;
-    int projected_depth = -1, include_agreements = 0;
+    int projected_depth = -1, include_agreements = 0, include_provenance = 0;
     unsigned long long max_trace_intervals = 0, max_path_entries = 0;
     unsigned long long max_output_intervals = 0, max_output_bytes = 0;
+    Py_ssize_t cache_width = 0;
     static char* kwlist[] = {
         "origin", "normal", "up", "u_min", "u_max", "v_min", "v_max", "row_count",
         "projected_depth", "include_agreements", "max_trace_intervals",
-        "max_path_entries", "max_output_intervals", "max_output_bytes", NULL
+        "max_path_entries", "max_output_intervals", "max_output_bytes",
+        "include_provenance", "cache_width", NULL
     };
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOddddn|ipKKKK", kwlist,
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOddddn|ipKKKKpn", kwlist,
                                      &origin_obj, &normal_obj, &up_obj,
                                      &u_min, &u_max, &v_min, &v_max, &row_count,
                                      &projected_depth, &include_agreements,
                                      &max_trace_intervals, &max_path_entries,
-                                     &max_output_intervals, &max_output_bytes)) return NULL;
+                                     &max_output_intervals, &max_output_bytes,
+                                     &include_provenance, &cache_width)) return NULL;
     if (!self->sys) { PyErr_SetString(PyExc_RuntimeError, "System not initialized"); return NULL; }
     if (row_count < 1) { PyErr_SetString(PyExc_ValueError, "row_count must be positive"); return NULL; }
+    if (cache_width < 0 || (include_provenance &&
+        (row_count > INT_MAX || (cache_width && cache_width > INT_MAX)))) {
+        PyErr_SetString(PyExc_ValueError, "directional cache dimensions are out of range");
+        return NULL;
+    }
 
     double ox, oy, oz, nx, ny, nz, ux, uy, uz;
     if (!PyArg_ParseTuple(origin_obj, "ddd", &ox, &oy, &oz) ||
@@ -879,13 +1084,39 @@ static PyObject* AleaTHORSystem_validate_ray_slice_compact(AleaTHORSystemObject*
     validation_options.max_output_bytes = (uint64_t)max_output_bytes;
     alea_raycast_batch_result_t* forward = alea_raycast_batch_result_create();
     alea_ray_slice_validation_result_t* validation = alea_ray_slice_validation_result_create();
+    alea_slice_directional_trace_cache_t* cache = NULL;
     if (!forward || !validation) { alea_raycast_batch_result_destroy(forward); alea_ray_slice_validation_result_destroy(validation); return PyErr_NoMemory(); }
+    if (include_provenance) {
+        int width = cache_width ? (int)cache_width : (int)row_count;
+        cache = alea_slice_directional_trace_cache_create(self->sys, &view, width,
+                                                          (int)row_count);
+        if (!cache) {
+            const char* detail = alea_error();
+            alea_raycast_batch_result_destroy(forward);
+            alea_ray_slice_validation_result_destroy(validation);
+            PyErr_Format(PyExc_RuntimeError, "directional ray cache failed: %s",
+                         detail ? detail : "unknown libalea error");
+            return NULL;
+        }
+    }
     int rc;
     sighandler_func old_sigint = install_sigint();
     Py_BEGIN_ALLOW_THREADS
-    rc = alea_validate_ray_slice_compact(self->sys, &view, (size_t)row_count,
-                                         &validation_options, &render_options,
-                                         forward, validation);
+    if (cache) {
+        /* Cached ownership traces stay owned by libalea's directional cache,
+         * whereas Aleathor returns an independently owned compact render.
+         * Validate from the cache, then materialize that public render once. */
+        rc = alea_validate_ray_slice_compact_with_directional_cache(
+            self->sys, &view, (size_t)row_count, &validation_options,
+            &render_options, NULL, cache, validation);
+        if (rc == 0)
+            rc = alea_trace_ray_slice_compact(self->sys, &view, (size_t)row_count,
+                                              &render_options, forward);
+    } else {
+        rc = alea_validate_ray_slice_compact(self->sys, &view, (size_t)row_count,
+                                             &validation_options, &render_options,
+                                             forward, validation);
+    }
     Py_END_ALLOW_THREADS
     if (restore_sigint(old_sigint)) goto failed;
     if (rc != 0) {
@@ -923,14 +1154,25 @@ static PyObject* AleaTHORSystem_validate_ray_slice_compact(AleaTHORSystemObject*
         compact_dict_add_array(out, "fast_reverse_cell_ids", alea_ray_slice_validation_fast_reverse_cell_ids(validation), intervals, NPY_INT32) ||
         compact_dict_add_array(out, "fast_forward_occurrence_keys", alea_ray_slice_validation_fast_forward_occurrence_keys(validation), intervals, NPY_UINT64) ||
         compact_dict_add_array(out, "fast_reverse_occurrence_keys", alea_ray_slice_validation_fast_reverse_occurrence_keys(validation), intervals, NPY_UINT64) ||
+        (cache && (compact_dict_add_array(out, "u_enter_forward_surface_ids", alea_ray_slice_validation_u_enter_forward_surface_ids(validation), intervals, NPY_INT32) ||
+                   compact_dict_add_array(out, "u_enter_reverse_surface_ids", alea_ray_slice_validation_u_enter_reverse_surface_ids(validation), intervals, NPY_INT32) ||
+                   compact_dict_add_array(out, "u_exit_forward_surface_ids", alea_ray_slice_validation_u_exit_forward_surface_ids(validation), intervals, NPY_INT32) ||
+                   compact_dict_add_array(out, "u_exit_reverse_surface_ids", alea_ray_slice_validation_u_exit_reverse_surface_ids(validation), intervals, NPY_INT32) ||
+                   compact_dict_add_array(out, "u_enter_provenance_flags", alea_ray_slice_validation_u_enter_provenance_flags(validation), intervals, NPY_UINT32) ||
+                   compact_dict_add_array(out, "u_exit_provenance_flags", alea_ray_slice_validation_u_exit_provenance_flags(validation), intervals, NPY_UINT32))) ||
         compact_dict_add_size(out, "interval_count", intervals) ||
         PyDict_SetItemString(out, "render", render) != 0) { Py_DECREF(render); Py_DECREF(out); goto failed; }
+    if (PyDict_SetItemString(out, "used_directional_cache", cache ? Py_True : Py_False) != 0) {
+        Py_DECREF(render); Py_DECREF(out); goto failed;
+    }
     Py_DECREF(render);
     alea_raycast_batch_result_destroy(forward);
     alea_ray_slice_validation_result_destroy(validation);
+    alea_slice_directional_trace_cache_destroy(cache);
     return out;
 failed:
     alea_raycast_batch_result_destroy(forward);
     alea_ray_slice_validation_result_destroy(validation);
+    alea_slice_directional_trace_cache_destroy(cache);
     return NULL;
 }

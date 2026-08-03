@@ -103,6 +103,59 @@ def test_compact_ray_slice_fast_bidirectional_validation_returns_forward_render(
     assert result.interval_count == 0
 
 
+def test_ray_slice_validation_can_return_directional_boundary_provenance(simple_model):
+    import aleathor as ath
+
+    result = ath.validate_ray_slice(
+        simple_model, ath.SlicePlane.from_axis("z", 0.0),
+        (-10.0, 10.0, -10.0, 10.0), n_rays=5,
+        include_agreements=True, include_provenance=True)
+
+    assert result.used_directional_cache
+    assert result.u_enter_forward_surface_ids is not None
+    assert result.u_enter_reverse_surface_ids is not None
+    assert result.u_exit_forward_surface_ids is not None
+    assert result.u_exit_reverse_surface_ids is not None
+    assert result.u_enter_provenance_flags is not None
+    assert result.u_exit_provenance_flags is not None
+    assert result.u_enter_provenance_flags.shape == (result.interval_count,)
+    assert result.u_exit_provenance_flags.shape == (result.interval_count,)
+
+
+def test_unified_ray_queries_are_exposed(simple_model):
+    system = simple_model._sys
+
+    visible = system.ray_first_visible(
+        -20, 0, 0, 1, 0, 0, t_max=50,
+        include_surface=True, include_normal=True)
+    assert visible is not None
+    assert visible["cell_id"] == 2
+    assert visible["material_id"] == 2
+    assert visible["surface_id"] >= 0
+    assert len(visible["normal"]) == 3
+
+    events = system.ray_boundary_events(
+        -20, 0, 0, 1, 0, 0, t_max=50,
+        include_primitive_id=True, include_normal=True)
+    assert len(events) >= 4
+    assert events == sorted(events, key=lambda event: event["t"])
+    assert {"t", "kind", "surface_id", "cell_before", "cell_after"} <= events[0].keys()
+    assert "primitive_id" in events[0]
+    assert len(events[0]["normal"]) == 3
+
+
+def test_native_3d_renderer_returns_rgb_and_auxiliary_buffers(simple_model):
+    result = simple_model.render_3d(
+        width=48, height=32, auxiliary=True, aa_samples=1)
+
+    assert result["rgb"].shape == (32, 48, 3)
+    assert result["rgb"].dtype.name == "uint8"
+    assert result["depth"].shape == (32, 48)
+    assert result["cell_ids"].shape == (32, 48)
+    assert result["material_ids"].shape == (32, 48)
+    assert result["normals"].shape == (32, 48, 3)
+
+
 def test_viewer_ray_method_reuses_shared_render_pipeline(simple_model):
     import aleathor as ath
 
