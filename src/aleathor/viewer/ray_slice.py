@@ -189,6 +189,42 @@ def trace_ray_slice(model, plane: SlicePlane, bounds: Bounds, *, n_rays: int = 2
                                       trace_seconds=perf_counter() - started)
 
 
+def trace_ray_slice_grid(model, plane: SlicePlane, bounds: Bounds, *, nu: int, nv: int,
+                         universe_depth: int = -1, max_segments: int = 0,
+                         max_output_bytes: int = 0):
+    """Trace and rasterize a slice using libalea's fused native path.
+
+    The returned dictionary deliberately matches the shared viewer grid
+    contract.  Compact intervals remain available through :func:`trace_ray_slice`
+    for validation, filtering, and continuous segment presentation.
+    """
+    if not isinstance(plane, SlicePlane):
+        raise TypeError("plane must be a SlicePlane")
+    nu, nv = int(nu), int(nv)
+    if nu < 1 or nv < 1:
+        raise ValueError("ray-slice raster dimensions must be positive")
+    u_min, u_max, v_min, v_max = (float(value) for value in bounds)
+    if not np.isfinite((u_min, u_max, v_min, v_max)).all() or u_max <= u_min or v_max <= v_min:
+        raise ValueError("ray-slice bounds must be finite and increasing")
+    if int(max_segments) < 0 or int(max_output_bytes) < 0:
+        raise ValueError("ray-slice limits must be non-negative")
+    system = getattr(model, "_sys", None)
+    if system is None or not hasattr(system, "trace_ray_slice_grid"):
+        raise RuntimeError("the active AleaTHOR native extension lacks ray-slice raster support")
+    origin, normal, up = _native_plane(plane)
+    grid = system.trace_ray_slice_grid(
+        origin, normal, up, u_min, u_max, v_min, v_max, nu, nv,
+        projected_depth=int(universe_depth), max_segments=int(max_segments),
+        max_output_bytes=int(max_output_bytes),
+    )
+    # libalea uses -1 as its generic fill-universe void default; the shared
+    # Python grid contract historically exposes 0 for void fill IDs.
+    grid["fill_universe_ids"][grid["cell_ids"] < 0] = 0
+    grid["origin"], grid["normal"], grid["up"] = origin, normal, up
+    grid["importances"] = _cell_importances(model, grid["cell_ids"])
+    return grid
+
+
 def validate_ray_slice(model, plane: SlicePlane, bounds: Bounds, *, n_rays: int = 200,
                        universe_depth: int = -1, include_agreements: bool = False,
                        max_trace_intervals: int = 0, max_path_entries: int = 0,
@@ -282,15 +318,51 @@ def _ray_slice_result_from_raw(model, plane: SlicePlane, bounds: Bounds, raw, *,
 
 
 def _cell_importances(model, cell_ids: np.ndarray) -> np.ndarray:
-    """Resolve model-owned importance once per projected cell identifier."""
+    """Map cell IDs through a model-cached dense or sparse importance table."""
     values = np.asarray(cell_ids)
-    unique, inverse = np.unique(values, return_inverse=True)
-    resolved = np.zeros(unique.size, dtype=float)
-    for index, cell_id in enumerate(unique):
-        if cell_id < 0:
-            continue
-        try:
-            resolved[index] = float(model.get_cell(int(cell_id)).importance)
-        except KeyError:
-            continue
-    return resolved[inverse]
+    revision = getattr(model, "_importance_revision", 0)
+    cached = getattr(model, "_importance_lookup_cache", None)
+    if cached is None or cached[0] != revision:
+        metadata = getattr(model, "_importances", {})
+        system = getattr(model, "_sys", None)
+        count = int(system.cell_count) if system is not None else 0
+        ids = np.fromiter(
+            (int(system.get_cell_id(index)) for index in range(count)),
+            dtype=np.int64, count=count,
+        )
+        importance_values = np.fromiter(
+            (float(metadata.get(int(cell_id), 1.0)) for cell_id in ids),
+            dtype=float, count=count,
+        )
+        if ids.size:
+            order = np.argsort(ids)
+            ids, importance_values = ids[order], importance_values[order]
+        max_id = int(ids[-1]) if ids.size else -1
+        dense_limit = min(4_000_000, max(4096, ids.size * 16))
+        if max_id >= 0 and max_id <= dense_limit:
+            lookup = np.zeros(max_id + 1, dtype=float)
+            nonnegative = ids >= 0
+            lookup[ids[nonnegative]] = importance_values[nonnegative]
+            cached = (revision, "dense", lookup, None)
+        else:
+            cached = (revision, "sparse", ids, importance_values)
+        model._importance_lookup_cache = cached
+
+    output = np.zeros(values.shape, dtype=float)
+    flat_values = values.reshape(-1)
+    flat_output = output.reshape(-1)
+    valid = flat_values >= 0
+    if cached[1] == "dense":
+        lookup = cached[2]
+        valid &= flat_values < lookup.size
+        flat_output[valid] = lookup[flat_values[valid]]
+    else:
+        ids, importance_values = cached[2], cached[3]
+        requested = flat_values[valid]
+        positions = np.searchsorted(ids, requested)
+        matched = positions < ids.size
+        matched[matched] &= ids[positions[matched]] == requested[matched]
+        resolved = np.zeros(requested.size, dtype=float)
+        resolved[matched] = importance_values[positions[matched]]
+        flat_output[valid] = resolved
+    return output

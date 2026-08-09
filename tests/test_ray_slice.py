@@ -5,6 +5,7 @@
 """Compact native ray-slice integration tests."""
 
 import pytest
+import numpy as np
 
 
 def test_compact_ray_slice_returns_csr_intervals(simple_model):
@@ -85,6 +86,44 @@ def test_compact_ray_slice_filters_cached_intervals(simple_model):
     exclude = result.filter_mask("material", [1], action="exclude")
     assert include.shape == (result.segment_count,)
     assert (include == ~exclude).all()
+
+
+def test_native_ray_slice_grid_matches_compact_reference_and_owns_buffers(simple_model):
+    import aleathor as ath
+    from aleathor.viewer.ray_slice import trace_ray_slice_grid
+    from aleathor.viewer.render import ray_slice_grid
+
+    plane = ath.SlicePlane.from_axis("z", 0.0)
+    bounds = (-10.0, 10.0, -8.0, 8.0)
+    compact = ath.trace_ray_slice(simple_model, plane, bounds, n_rays=7)
+    reference = ray_slice_grid(compact, 11)
+    native = trace_ray_slice_grid(simple_model, plane, bounds, nu=11, nv=7)
+
+    for name in ("cell_ids", "material_ids", "densities", "universe_ids",
+                 "fill_universe_ids", "importances", "errors"):
+        np.testing.assert_array_equal(native[name], reference[name])
+
+    later = trace_ray_slice_grid(simple_model, plane, bounds, nu=11, nv=7)
+    assert native["cell_ids"].ctypes.data != later["cell_ids"].ctypes.data
+    np.testing.assert_array_equal(native["cell_ids"], reference["cell_ids"])
+
+
+def test_cell_importance_lookup_is_cached_and_invalidated(simple_model):
+    from aleathor.viewer.ray_slice import _cell_importances
+
+    cell_ids = np.array([[1, 2, -1], [2, 1, 1]], dtype=np.int32)
+    first = _cell_importances(simple_model, cell_ids)
+    cached = simple_model._importance_lookup_cache
+    second = _cell_importances(simple_model, cell_ids)
+
+    assert simple_model._importance_lookup_cache is cached
+    np.testing.assert_array_equal(first, second)
+    np.testing.assert_array_equal(first, [[1.0, 1.0, 0.0], [1.0, 1.0, 1.0]])
+
+    simple_model.get_cell(1).importance = 0.25
+    updated = _cell_importances(simple_model, cell_ids)
+    assert simple_model._importance_lookup_cache is not cached
+    np.testing.assert_array_equal(updated, [[0.25, 1.0, 0.0], [1.0, 0.25, 0.25]])
 
 
 def test_compact_ray_slice_fast_bidirectional_validation_returns_forward_render():

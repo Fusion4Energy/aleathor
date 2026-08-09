@@ -168,6 +168,9 @@ def selection_text(info, color_mapper=None) -> str:
             "depth {}: cells {}".format(
                 overlap["depth"], ", ".join(str(item["id"]) for item in overlap["cells"]))
             for overlap in overlaps))
+    lattices = info.get("lattices", ())
+    if lattices:
+        rows.append("**Lattice:** " + " → ".join(_lattice_text(item) for item in lattices))
     if path:
         rows.append("**Path:** {}".format(path))
     return "  \n".join(rows)
@@ -182,6 +185,15 @@ def _selection_swatch(color_mapper, category: str, identifier: int) -> str:
         '<span style="display:inline-block;width:.8em;height:.8em;vertical-align:-.08em;'
         'margin-right:.2em;border:1px solid #64748b;background:rgba({},{},{},{:.6g});"></span>'
     ).format(red, green, blue, alpha / 255.0)
+
+
+def _lattice_text(lattice) -> str:
+    # The currently exposed volume-path element coordinates are not reliable
+    # for every imported lattice (notably repeated E-lite placements). Keep
+    # the verified container/fill relationship visible without implying that
+    # the selected placement has been identified.
+    return "C{} · {} · U{}".format(
+        lattice["cell"], lattice["type"], lattice["fill_universe"])
 
 
 def basis_text(plane: SlicePlane) -> str:

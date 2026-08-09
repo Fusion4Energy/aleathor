@@ -201,7 +201,7 @@ class Cell:
 
     @importance.setter
     def importance(self, value: float) -> None:
-        self._model._importances[self.id] = value
+        self._model._set_cell_importance(self.id, value)
 
     @property
     def depth(self) -> int:

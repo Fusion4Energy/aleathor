@@ -814,6 +814,12 @@ static PyMethodDef AleaTHORSystem_methods[] = {
      "                        max_path_entries=0, max_output_bytes=0) -> dict[str, numpy.ndarray]\n\n"
      "Trace an arbitrary-plane ray slice into compact CSR arrays. Distances are\n"
      "clipped view-U coordinates; row_offsets indexes increasing-V rows."},
+    {"trace_ray_slice_grid", (PyCFunction)AleaTHORSystem_trace_ray_slice_grid,
+     METH_VARARGS | METH_KEYWORDS,
+     "trace_ray_slice_grid(origin, normal, up, u_min, u_max, v_min, v_max, nu, nv,\n"
+     "                     projected_depth=-1, max_segments=0, max_output_bytes=0) -> dict\n\n"
+     "Trace and rasterize a ray slice into fresh caller-owned NumPy buffers.\n"
+     "The result follows the viewer grid-field contract."},
     {"validate_ray_slice_compact", (PyCFunction)AleaTHORSystem_validate_ray_slice_compact,
      METH_VARARGS | METH_KEYWORDS,
      "validate_ray_slice_compact(origin, normal, up, u_min, u_max, v_min, v_max, row_count,\n"

@@ -999,6 +999,8 @@ class Model:
         # Python-side metadata (not stored in C)
         self._names: Dict[int, Optional[str]] = {}       # cell_id -> name
         self._importances: Dict[int, float] = {}          # cell_id -> importance
+        self._importance_revision = 0
+        self._importance_lookup_cache = None
         self._regions: Dict[int, 'Region'] = {}           # cell_id -> Region (optional)
 
         # Material MCNP ID -> C material index mapping
@@ -1204,6 +1206,19 @@ class Model:
     # Cell Management
     # =========================================================================
 
+    def _set_cell_importance(self, cell_id: int, importance: float) -> None:
+        """Update importance metadata and invalidate its raster lookup."""
+        self._importances[cell_id] = importance
+        self._importance_revision += 1
+        self._importance_lookup_cache = None
+
+    def _remove_cell_importance(self, cell_id: int) -> None:
+        """Remove importance metadata and invalidate its raster lookup."""
+        if cell_id in self._importances:
+            self._importances.pop(cell_id)
+            self._importance_revision += 1
+            self._importance_lookup_cache = None
+
     def add_cell(self, region: 'Region', cell_id: Optional[int] = None,
                  material: Union[int, Material] = 0, density: float = 0.0,
                  density_unit: str = "g/cm3",
@@ -1285,7 +1300,7 @@ class Model:
 
         # Store Python-side metadata
         self._names[cell_id] = name
-        self._importances[cell_id] = importance
+        self._set_cell_importance(cell_id, importance)
         self._regions[cell_id] = region
 
         # Track surfaces
@@ -1337,7 +1352,7 @@ class Model:
         if idx is not None:
             self._sys.cell_remove(idx)
             self._names.pop(cell_id, None)
-            self._importances.pop(cell_id, None)
+            self._remove_cell_importance(cell_id)
             self._regions.pop(cell_id, None)
 
     def update_cell(self, cell_id: int,
@@ -1388,7 +1403,7 @@ class Model:
             signed = -d if is_mass else d
             self._sys.cell_set_density(idx, signed)
         if importance is not None:
-            self._importances[cell_id] = importance
+            self._set_cell_importance(cell_id, importance)
 
         return Cell(self, idx)
 

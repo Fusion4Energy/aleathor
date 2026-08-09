@@ -1022,6 +1022,166 @@ failed:
     return NULL;
 }
 
+/* Transfer a malloc-owned raster buffer into NumPy without a full-grid copy.
+ * This mirrors the grid-query ownership model while keeping this raycast
+ * binding independent of the compact-result conversion helpers above. */
+static void free_ray_slice_raster_array_data(PyObject* capsule) {
+    free(PyCapsule_GetPointer(capsule, "aleathor.ray_slice_raster_array"));
+}
+
+static PyObject* ray_slice_raster_array_from_owned_data(void* values,
+                                                         Py_ssize_t count,
+                                                         int typenum) {
+    npy_intp dims[1] = {count};
+    PyObject* array = PyArray_SimpleNewFromData(1, dims, typenum, values);
+    if (!array) {
+        free(values);
+        return NULL;
+    }
+    PyObject* capsule = PyCapsule_New(values, "aleathor.ray_slice_raster_array",
+                                      free_ray_slice_raster_array_data);
+    if (!capsule) {
+        Py_DECREF(array);
+        free(values);
+        return NULL;
+    }
+    if (PyArray_SetBaseObject((PyArrayObject*)array, capsule) < 0) {
+        Py_DECREF(capsule);
+        Py_DECREF(array);
+        free(values);
+        return NULL;
+    }
+    return array;
+}
+
+/* Fused native trace and raster path.  Every successful field allocation is
+ * transferred independently to NumPy, so retained renders never alias. */
+static PyObject* AleaTHORSystem_trace_ray_slice_grid(AleaTHORSystemObject* self,
+                                                       PyObject* args,
+                                                       PyObject* kwds) {
+    PyObject *origin_obj, *normal_obj, *up_obj;
+    double u_min, u_max, v_min, v_max;
+    Py_ssize_t nu, nv;
+    int projected_depth = -1;
+    unsigned long long max_segments = 0, max_output_bytes = 0;
+    static char* kwlist[] = {
+        "origin", "normal", "up", "u_min", "u_max", "v_min", "v_max", "nu", "nv",
+        "projected_depth", "max_segments", "max_output_bytes", NULL
+    };
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOddddnn|iKK", kwlist,
+                                     &origin_obj, &normal_obj, &up_obj,
+                                     &u_min, &u_max, &v_min, &v_max, &nu, &nv,
+                                     &projected_depth, &max_segments, &max_output_bytes)) return NULL;
+    if (!self->sys) {
+        PyErr_SetString(PyExc_RuntimeError, "System not initialized");
+        return NULL;
+    }
+    if (nu < 1 || nv < 1 || (size_t)nu > SIZE_MAX / (size_t)nv ||
+        (size_t)nu * (size_t)nv > (size_t)PY_SSIZE_T_MAX) {
+        PyErr_SetString(PyExc_OverflowError, "ray-slice raster dimensions are invalid or too large");
+        return NULL;
+    }
+    const size_t pixels = (size_t)nu * (size_t)nv;
+    if (pixels > SIZE_MAX / (4 * sizeof(int32_t) + sizeof(double) + sizeof(uint8_t))) {
+        PyErr_SetString(PyExc_OverflowError, "ray-slice raster is too large");
+        return NULL;
+    }
+    double ox, oy, oz, nx, ny, nz, ux, uy, uz;
+    if (!PyArg_ParseTuple(origin_obj, "ddd", &ox, &oy, &oz) ||
+        !PyArg_ParseTuple(normal_obj, "ddd", &nx, &ny, &nz) ||
+        !PyArg_ParseTuple(up_obj, "ddd", &ux, &uy, &uz)) return NULL;
+
+    int32_t* cell_ids = malloc(pixels * sizeof(*cell_ids));
+    int32_t* material_ids = malloc(pixels * sizeof(*material_ids));
+    int32_t* universe_ids = malloc(pixels * sizeof(*universe_ids));
+    int32_t* fill_universe_ids = malloc(pixels * sizeof(*fill_universe_ids));
+    double* densities = malloc(pixels * sizeof(*densities));
+    uint8_t* flags = malloc(pixels * sizeof(*flags));
+    if (!cell_ids || !material_ids || !universe_ids || !fill_universe_ids || !densities || !flags) {
+        free(cell_ids); free(material_ids); free(universe_ids); free(fill_universe_ids);
+        free(densities); free(flags);
+        return PyErr_NoMemory();
+    }
+
+    alea_slice_view_t view;
+    alea_slice_view_init(&view, ox, oy, oz, nx, ny, nz, ux, uy, uz,
+                         u_min, u_max, v_min, v_max);
+    alea_slice_raster_t raster;
+    alea_slice_raster_init(&raster);
+    raster.nu = (size_t)nu;
+    raster.nv = (size_t)nv;
+    raster.fields = ALEA_SLICE_RASTER_CELL_ID | ALEA_SLICE_RASTER_MATERIAL_ID |
+                    ALEA_SLICE_RASTER_UNIVERSE_ID | ALEA_SLICE_RASTER_FILL_UNIVERSE |
+                    ALEA_SLICE_RASTER_DENSITY | ALEA_SLICE_RASTER_RESOLUTION_FLAGS;
+    raster.cell_ids = cell_ids; raster.material_ids = material_ids;
+    raster.universe_ids = universe_ids; raster.fill_universe_ids = fill_universe_ids;
+    raster.densities = densities; raster.resolution_flags = flags;
+    alea_slice_raster_options_t options;
+    alea_slice_raster_options_init(&options);
+    options.projected_depth = projected_depth;
+    options.max_segments = (uint64_t)max_segments;
+    options.max_trace_output_bytes = (uint64_t)max_output_bytes;
+
+    int rc;
+    sighandler_func old_sigint = install_sigint();
+    Py_BEGIN_ALLOW_THREADS
+    rc = alea_trace_ray_slice_raster(self->sys, &view, &options, &raster);
+    Py_END_ALLOW_THREADS
+    if (restore_sigint(old_sigint) || rc != 0) {
+        const char* detail = rc != 0 ? alea_error() : NULL;
+        free(cell_ids); free(material_ids); free(universe_ids); free(fill_universe_ids);
+        free(densities); free(flags);
+        if (rc != 0) PyErr_Format(PyExc_RuntimeError, "ray slice raster failed: %s",
+                                  detail ? detail : "unknown libalea error");
+        return NULL;
+    }
+    /* Keep the viewer's shared error-grid contract: undefined fill is code 3. */
+    for (size_t i = 0; i < pixels; i++) flags[i] = (flags[i] & 0x1u) ? 3u : 0u;
+
+    PyObject* out = PyDict_New();
+    PyObject *cells = NULL, *materials = NULL, *universes = NULL, *fills = NULL,
+             *density_values = NULL, *errors = NULL;
+    if (!out) {
+        free(cell_ids); free(material_ids); free(universe_ids); free(fill_universe_ids);
+        free(densities); free(flags);
+        return NULL;
+    }
+    if (!(cells = ray_slice_raster_array_from_owned_data(cell_ids, (Py_ssize_t)pixels, NPY_INT32)) ||
+        !(materials = ray_slice_raster_array_from_owned_data(material_ids, (Py_ssize_t)pixels, NPY_INT32)) ||
+        !(universes = ray_slice_raster_array_from_owned_data(universe_ids, (Py_ssize_t)pixels, NPY_INT32)) ||
+        !(fills = ray_slice_raster_array_from_owned_data(fill_universe_ids, (Py_ssize_t)pixels, NPY_INT32)) ||
+        !(density_values = ray_slice_raster_array_from_owned_data(densities, (Py_ssize_t)pixels, NPY_DOUBLE)) ||
+        !(errors = ray_slice_raster_array_from_owned_data(flags, (Py_ssize_t)pixels, NPY_UBYTE))) {
+        Py_XDECREF(out); Py_XDECREF(cells); Py_XDECREF(materials); Py_XDECREF(universes);
+        Py_XDECREF(fills); Py_XDECREF(density_values); Py_XDECREF(errors);
+        return NULL;
+    }
+    cell_ids = material_ids = universe_ids = fill_universe_ids = NULL;
+    densities = NULL; flags = NULL;
+    if (PyDict_SetItemString(out, "cell_ids", cells) ||
+        PyDict_SetItemString(out, "material_ids", materials) ||
+        PyDict_SetItemString(out, "universe_ids", universes) ||
+        PyDict_SetItemString(out, "fill_universe_ids", fills) ||
+        PyDict_SetItemString(out, "densities", density_values) ||
+        PyDict_SetItemString(out, "errors", errors)) {
+        Py_DECREF(out); out = NULL;
+    }
+    if (out) {
+        PyObject* metadata = Py_BuildValue("{s:n,s:n,s:d,s:d,s:d,s:d}",
+                                           "nu", nu, "nv", nv,
+                                           "u_min", u_min, "u_max", u_max,
+                                           "v_min", v_min, "v_max", v_max);
+        if (!metadata || PyDict_Update(out, metadata) != 0) {
+            Py_DECREF(out);
+            out = NULL;
+        }
+        Py_XDECREF(metadata);
+    }
+    Py_DECREF(cells); Py_DECREF(materials); Py_DECREF(universes);
+    Py_DECREF(fills); Py_DECREF(density_values); Py_DECREF(errors);
+    return out;
+}
+
 /* Native fast forward/reverse validation.  Like the compact slice method, this
  * copies CSR buffers directly into NumPy arrays and keeps diagnostics separate
  * from the normal forward render result. */

@@ -15,7 +15,7 @@ import numpy as np
 from .cache import GridCache
 from .colors import ColorMapper, LegendEntry, ensure_cell_fields
 from .plane import SlicePlane
-from .ray_slice import RaySliceResult, trace_ray_slice, validate_ray_slice
+from .ray_slice import RaySliceResult, trace_ray_slice, trace_ray_slice_grid, validate_ray_slice
 
 
 @dataclass(frozen=True)
@@ -153,6 +153,13 @@ class SliceRenderService:
                         ray_validation_intervals(validation))
             if request.ray_validation != "none":
                 raise ValueError("ray_validation must be 'none' or 'fast_bidirectional'")
+            if hasattr(getattr(self.model, "_sys", None), "trace_ray_slice_grid"):
+                return trace_ray_slice_grid(
+                    self.model, request.plane, request.bounds, nu=resolution[0], nv=ray_rows,
+                    universe_depth=request.universe_depth,
+                    max_segments=max(0, int(request.ray_max_segments))), []
+            # Retain the compact/Python rasterizer for extension-version
+            # compatibility and as a reference implementation during rollout.
             ray_result = trace_ray_slice(
                 self.model, request.plane, request.bounds, n_rays=ray_rows,
                 universe_depth=request.universe_depth,

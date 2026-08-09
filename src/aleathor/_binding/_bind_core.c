@@ -375,7 +375,7 @@ static PyObject* AleaTHORSystem_query_acceleration_stats(AleaTHORSystemObject* s
     return Py_BuildValue(
         "{s:O,"
         "s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,"
-        "s:i,s:i,s:i,s:n,s:n}",
+        "s:i,s:i,s:i,s:n}",
         "built", s.built ? Py_True : Py_False,
         "hier_universe_count", (Py_ssize_t)s.hier_universe_count,
         "hier_blas_count", (Py_ssize_t)s.hier_blas_count,
@@ -392,8 +392,7 @@ static PyObject* AleaTHORSystem_query_acceleration_stats(AleaTHORSystemObject* s
         "hier_max_placement_depth", s.hier_max_placement_depth,
         "hier_max_universe_cells", s.hier_max_universe_cells,
         "hier_largest_universe_id", s.hier_largest_universe_id,
-        "memory_bytes", (Py_ssize_t)s.memory_bytes,
-        "point_queries", (Py_ssize_t)s.point_queries);
+        "memory_bytes", (Py_ssize_t)s.memory_bytes);
 }
 
 static PyObject* AleaTHORSystem_get_universe(AleaTHORSystemObject* self, PyObject* args) {

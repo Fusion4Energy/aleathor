@@ -620,7 +620,7 @@ def plot_ray_slice(model: 'Model', axis: str = 'z', value: float = 0,
     u_min, u_max, v_min, v_max = bounds
     if nu < 1 or nv < 1 or u_max <= u_min or v_max <= v_min:
         raise ValueError("resolution must be positive and bounds must increase")
-    from .viewer.ray_slice import trace_ray_slice, validate_ray_slice
+    from .viewer.ray_slice import trace_ray_slice, trace_ray_slice_grid, validate_ray_slice
     from .viewer.plane import SlicePlane
 
     slice_plane = plane or SlicePlane.from_axis(axis, value)
@@ -631,30 +631,45 @@ def plot_ray_slice(model: 'Model', axis: str = 'z', value: float = 0,
             universe_depth=universe_depth)
         ray_slice = validation.render
     else:
-        ray_slice = trace_ray_slice(
-            model, slice_plane, bounds, n_rays=nv,
-            universe_depth=universe_depth)
+        if hasattr(getattr(model, "_sys", None), "trace_ray_slice_grid"):
+            grid = trace_ray_slice_grid(
+                model, slice_plane, bounds, nu=nu, nv=nv,
+                universe_depth=universe_depth)
+        else:
+            # Reference fallback for an older binary extension.
+            from .viewer.render import ray_slice_grid
+            grid = ray_slice_grid(trace_ray_slice(
+                model, slice_plane, bounds, n_rays=nv,
+                universe_depth=universe_depth), nu)
     labels = _ray_slice_axis_labels(slice_plane)
-    values = np.zeros((nv, nu), dtype=int)
-    cell_values = np.full((nv, nu), -1, dtype=int)
-    errors = (np.zeros((nv, nu), dtype=np.uint8)
-              if show_undefined_fill or validation is not None else None)
-    display_values = ray_slice.display_values(color_by)
-    du = (u_max - u_min) / nu
-    for row in range(ray_slice.row_count):
-        for index in range(*ray_slice.row_slice(row).indices(ray_slice.segment_count)):
-            if ray_slice.projected_cell_ids[index] < 0:
-                continue
-            left, right = ray_slice.u_enter[index], ray_slice.u_exit[index]
-            lo = max(0, int(np.ceil((left - u_min) / du - 0.5)))
-            hi = min(nu, int(np.ceil((right - u_min) / du - 0.5)))
-            if hi > lo:
-                cell_values[row, lo:hi] = ray_slice.projected_cell_ids[index]
-                if color_by != 'material' or ray_slice.projected_material_ids[index] != 0:
-                    values[row, lo:hi] = display_values[index]
-                if errors is not None and ray_slice.resolution_flags[index] & 0x1:
-                    errors[row, lo:hi] = GRID_ERROR_UNDEFINED_FILL
-        if validation is not None:
+    if validation is None:
+        values = np.asarray(grid[f"{color_by}_ids"]).reshape((nv, nu)).copy()
+        cell_values = np.asarray(grid["cell_ids"]).reshape((nv, nu))
+        if color_by == 'cell':
+            values[cell_values < 0] = 0
+        errors = (np.asarray(grid["errors"]).reshape((nv, nu))
+                  if show_undefined_fill else None)
+    else:
+        values = np.zeros((nv, nu), dtype=int)
+        cell_values = np.full((nv, nu), -1, dtype=int)
+        errors = np.zeros((nv, nu), dtype=np.uint8)
+        display_values = ray_slice.display_values(color_by)
+        du = (u_max - u_min) / nu
+        for row in range(ray_slice.row_count):
+            for index in range(*ray_slice.row_slice(row).indices(ray_slice.segment_count)):
+                if ray_slice.projected_cell_ids[index] < 0:
+                    continue
+                left, right = ray_slice.u_enter[index], ray_slice.u_exit[index]
+                lo = max(0, int(np.ceil((left - u_min) / du - 0.5)))
+                hi = min(nu, int(np.ceil((right - u_min) / du - 0.5)))
+                if hi > lo:
+                    cell_values[row, lo:hi] = ray_slice.projected_cell_ids[index]
+                    if color_by != 'material' or ray_slice.projected_material_ids[index] != 0:
+                        values[row, lo:hi] = display_values[index]
+                    if ray_slice.resolution_flags[index] & 0x1:
+                        errors[row, lo:hi] = GRID_ERROR_UNDEFINED_FILL
+    if validation is not None:
+        for row in range(ray_slice.row_count):
             for index in _ray_slice_validation_row(validation, row):
                 if not validation.flags[index] & RAY_SLICE_DIAG_FAST_DIRECTION_MISMATCH:
                     continue

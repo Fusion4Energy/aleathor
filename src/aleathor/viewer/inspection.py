@@ -46,4 +46,37 @@ class InspectionService:
             "cell": path[-1] if path else None,
             "path": path,
             "overlaps": overlaps,
+            "lattices": self._lattice_context(cells, point),
         }
+
+    def _lattice_context(self, cells, point):
+        """Describe concrete lattice placements traversed by an inspected point."""
+        # Model does not expose a ``geometry`` facade. This is the same
+        # prepared query path used by the existing Model geometry helpers.
+        prepare_query = getattr(self.model, "_ensure_query_caches", None)
+        system = getattr(self.model, "_sys", None)
+        resolve_path = getattr(system, "volume_path_at_point", None)
+        if resolve_path is None:
+            return []
+        try:
+            if prepare_query is not None:
+                prepare_query()
+            volume_path = resolve_path(*point)
+        except (RuntimeError, ValueError):
+            return []
+        if not volume_path:
+            return []
+        lattice_cells = {cell._index: cell for cell in cells if cell.is_lattice}
+        context = []
+        for step in volume_path.get("lattice_steps", ()):
+            lattice_cell = lattice_cells.get(step["lattice_cell_index"])
+            if lattice_cell is None:
+                continue
+            context.append({
+                "cell": lattice_cell.id,
+                "type": {1: "rectangular", 2: "hexagonal"}.get(
+                    lattice_cell.lattice_type, "lattice"),
+                "element": tuple(int(value) for value in step["ijk"]),
+                "fill_universe": int(step["fill_universe"]),
+            })
+        return context

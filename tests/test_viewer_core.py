@@ -197,6 +197,35 @@ def test_inspection_marks_multiple_cells_at_one_depth_as_an_overlap():
     assert "**Overlap:** depth 1: cells 2, 3" in selection_text(info)
 
 
+def test_inspection_reports_concrete_lattice_placement_context():
+    from types import SimpleNamespace
+
+    from aleathor.viewer import SlicePlane
+    from aleathor.viewer.inspection import InspectionService
+    from aleathor.viewer.panel.presentation import selection_text
+
+    lattice = SimpleNamespace(
+        _index=8, id=18, material=0, density=0.0, density_unit="g/cm3",
+        universe=0, fill=None, name=None, depth=0, is_lattice=True, lattice_type=1)
+    leaf = SimpleNamespace(
+        _index=9, id=8341, material=12, density=1.0, density_unit="g/cm3",
+        universe=4, fill=None, name=None, depth=1, is_lattice=False)
+    model = SimpleNamespace(
+        cell_path_at=lambda *_point: [lattice, leaf],
+        _ensure_query_caches=lambda: None,
+        _sys=SimpleNamespace(volume_path_at_point=lambda *_point: {
+            "lattice_steps": [{"lattice_cell_index": 8, "ijk": (12, -4, 0), "fill_universe": 4}],
+        }),
+    )
+
+    info = InspectionService(model).inspect(SlicePlane.from_axis("z", 0.0), 1.0, 2.0)
+
+    assert info["lattices"] == [{
+        "cell": 18, "type": "rectangular", "element": (12, -4, 0), "fill_universe": 4,
+    }]
+    assert "**Lattice:** C18 · rectangular · U4" in selection_text(info)
+
+
 def test_selection_text_shows_cell_properties_on_separate_rows():
     from aleathor.viewer.colors import ColorMapper
     from aleathor.viewer.panel.presentation import selection_text
