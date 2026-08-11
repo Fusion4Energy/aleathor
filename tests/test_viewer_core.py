@@ -583,6 +583,109 @@ def test_bokeh_plot_range_and_tap_events_call_session_once():
     assert calls == []
 
 
+def test_bokeh_plot_tap_captures_an_armed_three_point_plane_input():
+    from types import SimpleNamespace
+
+    from aleathor.viewer.panel.plot import BokehSlicePlot
+
+    calls = []
+    session = SimpleNamespace(
+        capture_plane_point=lambda u, v: calls.append((u, v)) or True,
+        inspect=lambda u, v: calls.append(("inspect", u, v)),
+    )
+    plot = BokehSlicePlot(session)
+
+    plot._tap(SimpleNamespace(x=5.0, y=6.0))
+
+    assert calls == [(5.0, 6.0)]
+
+
+def test_panel_three_point_plane_builds_plane_and_accepts_plot_points(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    session.plane_mode = "Plane from 3 points"
+    session.point1_x, session.point1_y, session.point1_z = (1.0, 2.0, 3.0)
+    session.point2_x, session.point2_y, session.point2_z = (3.0, 2.0, 3.0)
+    session.point3_x, session.point3_y, session.point3_z = (1.0, 5.0, 3.0)
+
+    plane = session.draft_plane()
+
+    assert plane.origin == (1.0, 2.0, 3.0)
+    assert plane.normal[2] > 0
+    # Point 1 -> Point 2 is the displayed horizontal (U) direction.
+    assert plane.to_world(1.0, 0.0) == (2.0, 2.0, 3.0)
+    session.pick_plane_point(2)
+    assert session.capture_plane_point(4.0, 5.0) is True
+    assert (session.point2_x, session.point2_y, session.point2_z) == (4.0, 5.0, 0.0)
+    assert session.picking_plane_point == 0
+
+
+def test_panel_two_point_plane_rotates_about_the_selected_axis(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    session.plane_mode = "Plane from 2 points"
+    session.rotation_axis = "z"
+    session.point1_x, session.point1_y, session.point1_z = (1.0, 2.0, 3.0)
+    session.point2_x, session.point2_y, session.point2_z = (1.0, 4.0, 9.0)
+
+    plane = session.draft_plane()
+
+    # The Z component of Point 2 is ignored for the rotation; P1 is the
+    # origin of the Z-axis rotation and P1 -> P2 supplies its 90° angle.
+    assert plane.origin == (1.0, 2.0, 3.0)
+    assert plane.to_world(1.0, 0.0) == (1.0, 3.0, 3.0)
+
+
+def test_panel_mcnp_basis_uses_direct_u_and_v_vectors(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    session.plane_mode = "MCNP basis"
+    session.origin_x, session.origin_y, session.origin_z = (4.0, 5.0, 6.0)
+    session.mcnp_u_x, session.mcnp_u_y, session.mcnp_u_z = (0.0, 1.0, 0.0)
+    session.mcnp_v_x, session.mcnp_v_y, session.mcnp_v_z = (0.0, 0.0, 1.0)
+
+    plane = session.draft_plane()
+
+    assert plane.to_world(1.0, 0.0) == (4.0, 6.0, 6.0)
+    assert plane.to_world(0.0, 1.0) == (4.0, 5.0, 7.0)
+
+
+def test_panel_three_point_plane_rejects_collinear_points(simple_model):
+    import pytest
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    session.plane_mode = "Plane from 3 points"
+    session.point1_x, session.point1_y, session.point1_z = (0.0, 0.0, 0.0)
+    session.point2_x, session.point2_y, session.point2_z = (1.0, 1.0, 1.0)
+    session.point3_x, session.point3_y, session.point3_z = (2.0, 2.0, 2.0)
+
+    with pytest.raises(ValueError, match="non-collinear"):
+        session.draft_plane()
+
+
+def test_panel_can_flip_a_custom_plane_normal(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    session.normal_x, session.normal_y, session.normal_z = (1.0, -2.0, 3.0)
+    origin = session.origin
+
+    session.flip_custom_plane_normal()
+
+    assert session.origin == origin
+    assert (session.normal_x, session.normal_y, session.normal_z) == (-1.0, 2.0, -3.0)
+
+
 def test_bokeh_plot_uses_responsive_equal_aspect_image_ranges(simple_model):
     from bokeh.models import DataRange1d, ResetTool, SingleIntervalTicker
 

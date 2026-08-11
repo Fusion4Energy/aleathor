@@ -309,6 +309,11 @@ state.frame = requestAnimationFrame(() => {
     def _tap(self, event):
         if self._closed:
             return
+        # A point-picker button temporarily gives the next tap to the Plane
+        # panel. All other taps retain their normal inspection behaviour.
+        capture_plane_point = getattr(self.session, "capture_plane_point", None)
+        if capture_plane_point is not None and capture_plane_point(event.x, event.y):
+            return
         self.session.inspect(event.x, event.y)
         self.sync_selection_markers((event.x, event.y))
 

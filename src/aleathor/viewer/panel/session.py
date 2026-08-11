@@ -25,7 +25,8 @@ from .config_io import load_view_config, save_view_config
 from .export import (export_png, export_selection_csv, filename_with_suffix,
                      png_resolution)
 from .filtering import apply_filter
-from .geometry import Bounds, axis_rotation_plane, constrain_aspect
+from .geometry import (Bounds, axis_rotation_angle_from_points,
+                       axis_rotation_plane, constrain_aspect)
 from .presentation import catalog_detail, selection_text, status_text
 
 
@@ -34,7 +35,7 @@ class SliceSession(param.Parameterized):
 
     plane_mode = param.Selector(
         default="Coordinate plane",
-        objects=["Coordinate plane", "Rotate about axis", "Custom plane"],
+        objects=["Coordinate plane", "Rotate about axis", "Plane from 2 points", "Plane from 3 points", "MCNP basis", "Custom plane"],
     )
     axis = param.Selector(default="z", objects=["x", "y", "z"])
     origin_x = param.Number(default=0.0)
@@ -48,6 +49,21 @@ class SliceSession(param.Parameterized):
     up_x = param.Number(default=0.0)
     up_y = param.Number(default=1.0)
     up_z = param.Number(default=0.0)
+    mcnp_u_x = param.Number(default=1.0)
+    mcnp_u_y = param.Number(default=0.0)
+    mcnp_u_z = param.Number(default=0.0)
+    mcnp_v_x = param.Number(default=0.0)
+    mcnp_v_y = param.Number(default=1.0)
+    mcnp_v_z = param.Number(default=0.0)
+    point1_x = param.Number(default=0.0)
+    point1_y = param.Number(default=0.0)
+    point1_z = param.Number(default=0.0)
+    point2_x = param.Number(default=1.0)
+    point2_y = param.Number(default=0.0)
+    point2_z = param.Number(default=0.0)
+    point3_x = param.Number(default=0.0)
+    point3_y = param.Number(default=1.0)
+    point3_z = param.Number(default=0.0)
     u_min = param.Number(default=-10.0)
     u_max = param.Number(default=10.0)
     v_min = param.Number(default=-10.0)
@@ -96,6 +112,7 @@ class SliceSession(param.Parameterized):
     is_rendering = param.Boolean(default=False, precedence=-1)
     can_go_back = param.Boolean(default=False, precedence=-1)
     can_go_forward = param.Boolean(default=False, precedence=-1)
+    picking_plane_point = param.Integer(default=0, bounds=(0, 3), precedence=-1)
 
     def __init__(self, viewer, **params):
         super().__init__(**params)
@@ -208,9 +225,58 @@ class SliceSession(param.Parameterized):
             return SlicePlane.from_axis(self.axis, self.origin[index])
         if self.plane_mode == "Rotate about axis":
             return axis_rotation_plane(self.origin, self.rotation_axis, self.rotation_angle)
+        if self.plane_mode == "Plane from 2 points":
+            return axis_rotation_plane(
+                self.plane_points[0], self.rotation_axis,
+                axis_rotation_angle_from_points(
+                    self.plane_points[0], self.plane_points[1], self.rotation_axis))
+        if self.plane_mode == "MCNP basis":
+            return _plane_from_mcnp_basis(
+                self.origin,
+                (self.mcnp_u_x, self.mcnp_u_y, self.mcnp_u_z),
+                (self.mcnp_v_x, self.mcnp_v_y, self.mcnp_v_z))
+        if self.plane_mode == "Plane from 3 points":
+            return _plane_from_three_points(self.plane_points)
         return SlicePlane.from_arbitrary(
             self.origin, (self.normal_x, self.normal_y, self.normal_z),
             (self.up_x, self.up_y, self.up_z))
+
+    @property
+    def plane_points(self) -> Tuple[Tuple[float, float, float], ...]:
+        """The three world-space points used by the three-point plane mode."""
+        return tuple(
+            tuple(float(getattr(self, "point{}_{}".format(index, axis)))
+                  for axis in ("x", "y", "z"))
+            for index in range(1, 4))
+
+    def pick_plane_point(self, index: int) -> None:
+        """Arm a three-point input so its next plot tap supplies a world point."""
+        if index not in (1, 2, 3):
+            raise ValueError("plane point index must be 1, 2, or 3")
+        self.picking_plane_point = index
+        self.status_text = "Click the slice to set point {}.".format(index)
+
+    def capture_plane_point(self, u: float, v: float) -> bool:
+        """Store an armed plot click as a world-space point, if one is armed."""
+        index = self.picking_plane_point
+        if not index:
+            return False
+        try:
+            point = self.viewer.plane.to_world(float(u), float(v))
+        except (TypeError, ValueError) as exc:
+            self.status_text = "Point selection failed: {}".format(exc)
+            return True
+        for axis, value in zip(("x", "y", "z"), point):
+            setattr(self, "point{}_{}".format(index, axis), value)
+        self.picking_plane_point = 0
+        self.status_text = "Point {} set to ({:.6g}, {:.6g}, {:.6g}).".format(index, *point)
+        return True
+
+    def flip_custom_plane_normal(self) -> None:
+        """Reverse the custom plane normal without moving its geometric plane."""
+        self.normal_x, self.normal_y, self.normal_z = (
+            -self.normal_x, -self.normal_y, -self.normal_z)
+        self.status_text = "Custom plane normal reversed; apply changes to render it."
 
     def apply(self, *, plane: bool = True, record_history: bool = True) -> None:
         """Commit the draft only after a successful render.
@@ -528,3 +594,41 @@ class SliceSession(param.Parameterized):
 def _axis_origin(plane: SlicePlane, bounds: Bounds) -> Tuple[float, float, float]:
     u, v = (bounds[0] + bounds[1]) / 2.0, (bounds[2] + bounds[3]) / 2.0
     return plane.to_world(u, v)
+
+
+def _plane_from_three_points(points: Tuple[Tuple[float, float, float], ...]) -> SlicePlane:
+    """Build an oriented slice plane through three non-collinear world points."""
+    first, second, third = points
+    first_to_second = tuple(second[i] - first[i] for i in range(3))
+    first_to_third = tuple(third[i] - first[i] for i in range(3))
+    normal = (
+        first_to_second[1] * first_to_third[2] - first_to_second[2] * first_to_third[1],
+        first_to_second[2] * first_to_third[0] - first_to_second[0] * first_to_third[2],
+        first_to_second[0] * first_to_third[1] - first_to_second[1] * first_to_third[0],
+    )
+    if sum(component * component for component in normal) <= 1e-30:
+        raise ValueError("the three plane points must be distinct and non-collinear")
+    # SlicePlane constructs U as up × normal. Choosing normal × (P2 - P1) as
+    # its input up vector therefore makes P1→P2 the displayed U (horizontal)
+    # direction; its V direction is derived from the third point.
+    up = (
+        normal[1] * first_to_second[2] - normal[2] * first_to_second[1],
+        normal[2] * first_to_second[0] - normal[0] * first_to_second[2],
+        normal[0] * first_to_second[1] - normal[1] * first_to_second[0],
+    )
+    return SlicePlane.from_arbitrary(first, normal, up)
+
+
+def _plane_from_mcnp_basis(origin, u, v) -> SlicePlane:
+    """Create a slice from direct MCNP-style in-plane U and V basis vectors."""
+    u, v = tuple(float(value) for value in u), tuple(float(value) for value in v)
+    normal = (
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    )
+    if sum(component * component for component in normal) <= 1e-30:
+        raise ValueError("MCNP U and V basis vectors must be non-zero and non-parallel")
+    # SlicePlane performs the same normalization and V orthogonalization that
+    # MCNP-style plotting expects, while preserving the supplied U direction.
+    return SlicePlane.from_arbitrary(origin, normal, v)

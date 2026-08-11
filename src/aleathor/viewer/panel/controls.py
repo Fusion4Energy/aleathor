@@ -110,10 +110,56 @@ class SliceControls:
             _vector_widgets(vm, "origin"), _vector_widgets(vm, "normal", "N"),
             _vector_widgets(vm, "up", "V"),
         )
+        flip_normal = pn.widgets.Button(name="Flip normal", width=140)
+        flip_normal.on_click(lambda _event: vm.flip_custom_plane_normal())
+        manual_fields.append(flip_normal)
+        mcnp_basis_fields = pn.Column(
+            pn.pane.Markdown(
+                "Enter the MCNP-style in-plane basis vectors directly. The viewer "
+                "derives the normal as **U × V**."),
+            _vector_widgets(vm, "origin"),
+            _vector_widgets(vm, "mcnp_u", "U (horizontal)"),
+            _vector_widgets(vm, "mcnp_v", "V (vertical)"),
+        )
+        two_point_fields = pn.Column(
+            pn.pane.Markdown(
+                "Point 1 is the origin of the selected rotation axis. Point 2 "
+                "sets the rotation angle around that axis."),
+            _select_widget(vm, "rotation_axis", "Rotation axis", self._watch),
+        )
+        point_fields = pn.Column(
+            pn.pane.Markdown(
+                "Enter three non-collinear world-space points, or use **Pick from plot** "
+                "and click the current slice. Point 1→Point 2 defines horizontal; "
+                "apply changes after all three points are set."),
+        )
+        pick_buttons = []
+        for index in range(1, 3):
+            button = pn.widgets.Button(name="Pick from plot", width=140)
+            button.on_click(lambda _event, point_index=index: vm.pick_plane_point(point_index))
+            pick_buttons.append((index, button))
+            two_point_fields.append(pn.Column(
+                _vector_widgets(vm, "point{}".format(index), "Point {}".format(index)), button))
+        for index in range(1, 4):
+            button = pn.widgets.Button(name="Pick from plot", width=140)
+            button.on_click(lambda _event, point_index=index: vm.pick_plane_point(point_index))
+            pick_buttons.append((index, button))
+            point_fields.append(pn.Column(
+                _vector_widgets(vm, "point{}".format(index), "Point {}".format(index)), button))
+
+        def update_pick_buttons(_event=None):
+            active = vm.picking_plane_point
+            for index, button in pick_buttons:
+                button.name = "Click the plot…" if active == index else "Pick from plot"
+                button.button_type = "primary" if active == index else "default"
+
         fields_by_mode = {
             "Coordinate plane": axis_fields,
             "Rotate about axis": vertical_fields,
             "Custom plane": manual_fields,
+            "MCNP basis": mcnp_basis_fields,
+            "Plane from 2 points": two_point_fields,
+            "Plane from 3 points": point_fields,
         }
 
         def update_plane_fields(_event=None):
@@ -123,10 +169,15 @@ class SliceControls:
 
         self._watch(vm, sync_manual_basis, "plane_mode")
         self._watch(vm, update_plane_fields, "plane_mode")
+        self._watch(vm, update_pick_buttons, "picking_plane_point")
         self._watch(vm, update_basis_summary, [
             "plane_mode", "origin_x", "origin_y", "origin_z", "rotation_axis", "rotation_angle",
-            "normal_x", "normal_y", "normal_z", "up_x", "up_y", "up_z"])
+            "normal_x", "normal_y", "normal_z", "up_x", "up_y", "up_z",
+            "mcnp_u_x", "mcnp_u_y", "mcnp_u_z", "mcnp_v_x", "mcnp_v_y", "mcnp_v_z",
+            "point1_x", "point1_y", "point1_z", "point2_x", "point2_y", "point2_z",
+            "point3_x", "point3_y", "point3_z"])
         update_basis_summary()
+        update_pick_buttons()
         update_plane_fields()
         return pn.Column(
             _select_widget(vm, "plane_mode", "Plane mode", self._watch), plane_fields)

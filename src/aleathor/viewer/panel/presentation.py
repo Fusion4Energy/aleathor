@@ -148,11 +148,11 @@ def status_text(result) -> str:
 def selection_text(info, color_mapper=None) -> str:
     cell = info.get("cell")
     if cell is None:
-        return "**Point:** `{}`  \n**Result:** void".format(info["point"])
+        return "**Point:** `{}`  \n**Result:** undefined".format(info["point"])
     path = " → ".join("C{}".format(entry["id"]) for entry in info.get("path", ()))
     density_unit = cell.get("density_unit", "g/cm3").replace("g/cm3", "g/cm³")
     rows = [
-        "**Point:** `{}`".format(info["point"]),
+        "**Point:** `({:.3f}, {:.3f}, {:.3f})`".format(info["point"][0], info["point"][1], info["point"][2]),
         "**Cell:** {} `{}`".format(_selection_swatch(color_mapper, "cell", cell["id"]), cell["id"]),
         "**Material:** {} `{}`".format(
             _selection_swatch(color_mapper, "material", cell["material"]), cell["material"]),
