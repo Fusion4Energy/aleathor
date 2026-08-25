@@ -41,7 +41,9 @@ static PyObject* AleaTHORSystem_export_mcnp(AleaTHORSystemObject* self, PyObject
     int result;
     sighandler_func old_sigint = install_sigint();
     Py_BEGIN_ALLOW_THREADS
-    result = mcnp_export_system(self->sys, filename);
+    result = self->mcnp_model
+        ? mcnp_export(self->mcnp_model, filename)
+        : mcnp_export_system(self->sys, filename);
     Py_END_ALLOW_THREADS
 
     /* Restore original config */
@@ -287,6 +289,10 @@ static PyObject* AleaTHORSystem_extract_universe(AleaTHORSystemObject* self, PyO
 
     new_obj->sys = new_sys;
     new_obj->owns_sys = 1;
+    if (copy_mcnp_importance_sidecar(self, new_obj) < 0) {
+        Py_DECREF(new_obj);
+        return NULL;
+    }
 
     return (PyObject*)new_obj;
 }
@@ -317,6 +323,10 @@ static PyObject* AleaTHORSystem_extract_region(AleaTHORSystemObject* self, PyObj
 
     new_obj->sys = new_sys;
     new_obj->owns_sys = 1;
+    if (copy_mcnp_importance_sidecar(self, new_obj) < 0) {
+        Py_DECREF(new_obj);
+        return NULL;
+    }
 
     return (PyObject*)new_obj;
 }

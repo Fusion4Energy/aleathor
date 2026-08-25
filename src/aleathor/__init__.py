@@ -70,6 +70,7 @@ from .model import (
     Material,
     Universe,
     ValidationResult,
+    RayCoverageResult,
 )
 
 from .io import (
@@ -110,7 +111,7 @@ from .viewer import (
     viewer,
 )
 
-def load(filename: str) -> Model:
+def load(filename: str, *, populate_regions: bool = True) -> Model:
     """Load a geometry file, auto-detecting format.
 
     Supported formats:
@@ -118,7 +119,10 @@ def load(filename: str) -> Model:
     - OpenMC XML files (.xml)
 
     Args:
-        filename: Path to geometry file
+        filename: Path to geometry file.
+        populate_regions: Build lightweight Python region wrappers for every
+            imported cell. Disable this for large, analysis-only models that
+            use the native system directly.
 
     Returns:
         Model with loaded geometry
@@ -132,10 +136,10 @@ def load(filename: str) -> Model:
     ext = path.suffix.lower()
 
     if ext == '.xml':
-        return read_openmc(filename)
+        return read_openmc(filename, populate_regions=populate_regions)
     else:
         # Default to MCNP
-        return read_mcnp(filename)
+        return read_mcnp(filename, populate_regions=populate_regions)
 
 # Logging integration (routes C library logs to Python logging module)
 try:
@@ -178,7 +182,9 @@ try:
         plot_ray_slice,
         plot_ray_slice_segments,
         plot_validation_overlay,
+        plot_validation_components,
         plot_validation_error_lines,
+        plot_transition_critical_findings,
         validation_error_lines,
         count_surfaces,
         count_cells,
@@ -235,6 +241,7 @@ __all__ = [
     'Material',
     'Universe',
     'ValidationResult',
+    'RayCoverageResult',
     'RaySliceValidationResult',
     # I/O
     'load',
@@ -271,7 +278,9 @@ __all__ = [
     'plot_ray_slice',
     'plot_ray_slice_segments',
     'plot_validation_overlay',
+    'plot_validation_components',
     'plot_validation_error_lines',
+    'plot_transition_critical_findings',
     'validation_error_lines',
     # Counting functions
     'count_surfaces',

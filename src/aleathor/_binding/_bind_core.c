@@ -14,7 +14,10 @@
  * ============================================================================ */
 
 static void AleaTHORSystem_dealloc(AleaTHORSystemObject* self) {
-    if (self->sys && self->owns_sys) {
+    int model_owns_sys = self->mcnp_model && self->mcnp_model->owns_sys;
+    if (self->mcnp_model)
+        mcnp_model_destroy(self->mcnp_model);
+    if (self->sys && self->owns_sys && !model_owns_sys) {
         alea_destroy(self->sys);
     }
     Py_TYPE(self)->tp_free((PyObject*)self);
@@ -26,6 +29,7 @@ static PyObject* AleaTHORSystem_new(PyTypeObject* type, PyObject* args, PyObject
     if (self) {
         self->sys = NULL;
         self->owns_sys = 1;
+        self->mcnp_model = NULL;
     }
     return (PyObject*)self;
 }
@@ -189,6 +193,12 @@ static PyObject* AleaTHORSystem_get_cell(AleaTHORSystemObject* self, PyObject* a
                 info.bbox.min_z, info.bbox.max_z);
     if (!dict) return NULL;
 
+    int cell_index = alea_cell_find(self->sys, cell_id);
+    if (add_importance_fields(self, dict, (size_t)cell_index) < 0) {
+        Py_DECREF(dict);
+        return NULL;
+    }
+
     if (add_lattice_fields(dict, &info) < 0) {
         Py_DECREF(dict);
         return NULL;
@@ -232,6 +242,11 @@ static PyObject* AleaTHORSystem_get_cell_by_index(AleaTHORSystemObject* self, Py
                 info.bbox.min_z, info.bbox.max_z);
     if (!dict) return NULL;
 
+    if (add_importance_fields(self, dict, index) < 0) {
+        Py_DECREF(dict);
+        return NULL;
+    }
+
     if (add_lattice_fields(dict, &info) < 0) {
         Py_DECREF(dict);
         return NULL;
@@ -271,6 +286,12 @@ static PyObject* AleaTHORSystem_get_cells(AleaTHORSystemObject* self, PyObject* 
             "root_node", (unsigned long)info.root);
 
         if (!cell_dict) {
+            Py_DECREF(list);
+            return NULL;
+        }
+
+        if (add_importance_fields(self, cell_dict, i) < 0) {
+            Py_DECREF(cell_dict);
             Py_DECREF(list);
             return NULL;
         }
@@ -375,7 +396,7 @@ static PyObject* AleaTHORSystem_query_acceleration_stats(AleaTHORSystemObject* s
     return Py_BuildValue(
         "{s:O,"
         "s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,"
-        "s:i,s:i,s:i,s:n,s:n}",
+        "s:i,s:i,s:i,s:n}",
         "built", s.built ? Py_True : Py_False,
         "hier_universe_count", (Py_ssize_t)s.hier_universe_count,
         "hier_blas_count", (Py_ssize_t)s.hier_blas_count,
@@ -392,8 +413,25 @@ static PyObject* AleaTHORSystem_query_acceleration_stats(AleaTHORSystemObject* s
         "hier_max_placement_depth", s.hier_max_placement_depth,
         "hier_max_universe_cells", s.hier_max_universe_cells,
         "hier_largest_universe_id", s.hier_largest_universe_id,
-        "memory_bytes", (Py_ssize_t)s.memory_bytes,
-        "point_queries", (Py_ssize_t)s.point_queries);
+        "memory_bytes", (Py_ssize_t)s.memory_bytes);
+}
+
+static PyObject* AleaTHORSystem_surface_reference_stats(AleaTHORSystemObject* self, PyObject* Py_UNUSED(ignored)) {
+    if (ensure_query_acceleration(self) < 0) return NULL;
+
+    alea_surface_reference_stats_t s;
+    if (alea_surface_reference_stats(self->sys, &s) < 0) {
+        PyErr_SetString(PyExc_RuntimeError, alea_error());
+        return NULL;
+    }
+
+    return Py_BuildValue(
+        "{s:O,s:n,s:n,s:n,s:n}",
+        "built", s.built ? Py_True : Py_False,
+        "surface_count", (Py_ssize_t)s.surface_count,
+        "reference_count", (Py_ssize_t)s.reference_count,
+        "max_references_per_surface", (Py_ssize_t)s.max_references_per_surface,
+        "memory_bytes", (Py_ssize_t)s.memory_bytes);
 }
 
 static PyObject* AleaTHORSystem_get_universe(AleaTHORSystemObject* self, PyObject* args) {

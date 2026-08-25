@@ -15,7 +15,7 @@ import numpy as np
 from .cache import GridCache
 from .colors import ColorMapper, LegendEntry, ensure_cell_fields
 from .plane import SlicePlane
-from .ray_slice import RaySliceResult, trace_ray_slice, validate_ray_slice
+from .ray_slice import RaySliceResult, trace_ray_slice, trace_ray_slice_grid, validate_ray_slice
 
 
 @dataclass(frozen=True)
@@ -38,6 +38,7 @@ class RenderRequest:
     label_by: str = "none"
     label_min_pixels: int = 100
     show_surface_labels: bool = False
+    surface_label_method: str = "curves"
     label_font_size: int = 10
     request_id: int = 0
 
@@ -62,6 +63,7 @@ class RenderResult:
     extent: Tuple[float, float, float, float]
     legend: List[LegendEntry]
     stats: RenderStats
+    color_by: str = "material"
     grid_ref: Optional[str] = None
     contour_segments: Optional[List[Tuple[Tuple[float, float], Tuple[float, float]]]] = None
     labels: Optional[List[Dict[str, Any]]] = None
@@ -109,7 +111,8 @@ class SliceRenderService:
         labels = _grid_labels(
             self.model, grid, request.label_by, request.label_min_pixels,
             request.show_surface_labels and request.show_contours,
-            _surface_label_boundary_by(request.line_by, request.color_by))
+            _surface_label_boundary_by(request.line_by, request.color_by),
+            request.surface_label_method)
         labels_s = perf_counter() - phase_started
         return RenderResult(
             request_id=request.request_id,
@@ -127,6 +130,7 @@ class SliceRenderService:
                 contour_segments=len(contour_segments),
                 contour_mode=contour_mode,
             ),
+            color_by=request.color_by,
             grid_ref=grid_ref,
             contour_segments=contour_segments,
             labels=labels,
@@ -151,6 +155,13 @@ class SliceRenderService:
                         ray_validation_intervals(validation))
             if request.ray_validation != "none":
                 raise ValueError("ray_validation must be 'none' or 'fast_bidirectional'")
+            if hasattr(getattr(self.model, "_sys", None), "trace_ray_slice_grid"):
+                return trace_ray_slice_grid(
+                    self.model, request.plane, request.bounds, nu=resolution[0], nv=ray_rows,
+                    universe_depth=request.universe_depth,
+                    max_segments=max(0, int(request.ray_max_segments))), []
+            # Retain the compact/Python rasterizer for extension-version
+            # compatibility and as a reference implementation during rollout.
             ray_result = trace_ray_slice(
                 self.model, request.plane, request.bounds, n_rays=ray_rows,
                 universe_depth=request.universe_depth,
@@ -461,21 +472,74 @@ def _grid_labels(
     min_pixels: int,
     show_surface_labels: bool = False,
     surface_boundary_by: Optional[str] = "cell",
+    surface_label_method: str = "curves",
 ) -> List[Dict[str, Any]]:
     label_by = _normalized_label_by(label_by)
     if label_by == "none" and not show_surface_labels:
         return []
     n_horiz, n_vert, h_min, h_max, v_min, v_max = _grid_geometry(grid)
     labels = []
+    surface_boxes = []
+
+    def cluster_surfaces(raw_labels):
+        """Keep coincident provenance participants as one readable label."""
+        clusters = {}
+        for label in raw_labels:
+            # Pixel coincidence alone does not prove a common physical
+            # crossing: dense, distinct curves can quantize to the same cell.
+            # Native provenance may supply an explicit causal-group key; only
+            # that key authorizes a stacked label.
+            group = label.get("coincident_group")
+            key = ("group", group) if group is not None else (
+                "label", int(label["id"]), int(label["px"]),
+                int(label["py"]))
+            clusters.setdefault(key, []).append(label)
+        clustered = []
+        for group in clusters.values():
+            group = sorted(group, key=lambda item: item["id"])
+            if len(group) == 1:
+                clustered.append(group[0])
+                continue
+            label = dict(group[0])
+            label["surface_ids"] = [item["id"] for item in group]
+            label["text"] = "\n".join(f"S{item['id']}" for item in group)
+            clustered.append(label)
+        return clustered
 
     def add(raw_labels, prefix: str, kind: str) -> None:
         for label in raw_labels:
-            x = h_min + (float(label["px"]) + 0.5) / n_horiz * (h_max - h_min)
-            y = v_min + (float(label["py"]) + 0.5) / n_vert * (v_max - v_min)
+            px, py = float(label["px"]), float(label["py"])
+            anchor_x = h_min + (px + 0.5) / n_horiz * (h_max - h_min)
+            anchor_y = v_min + (py + 0.5) / n_vert * (v_max - v_min)
             value = label["id"]
+            text = label.get("text", f"{prefix}{value}")
+            display_px, display_py = px, py
+            if kind == "surface":
+                # Conservative glyph estimate in image pixels. Native code owns
+                # contour correctness; this layer owns text-box separation.
+                half_w = max(18.0, 4.0 * max(map(len, text.splitlines())) + 6.0)
+                half_h = 9.0 * len(text.splitlines())
+                placed = False
+                for ox, oy in ((0, 0), (0, 18), (0, -18), (18, 0), (-18, 0),
+                               (0, 36), (0, -36)):
+                    tx, ty = px + ox, py + oy
+                    if all(abs(tx - bx) >= half_w + bw or abs(ty - by) >= half_h + bh
+                           for bx, by, bw, bh in surface_boxes):
+                        display_px, display_py = tx, ty
+                        surface_boxes.append((tx, ty, half_w, half_h))
+                        placed = True
+                        break
+                if not placed:
+                    # A bounded presentation policy is preferable to drawing
+                    # unreadable overprinted IDs. The native anchor remains
+                    # available through selection/hover paths.
+                    continue
+            x = h_min + (display_px + 0.5) / n_horiz * (h_max - h_min)
+            y = v_min + (display_py + 0.5) / n_vert * (v_max - v_min)
             labels.append({
-                "x": x, "y": y, "text": f"{prefix}{value}",
-                "id": value, "kind": kind,
+                "x": x, "y": y, "anchor_x": anchor_x, "anchor_y": anchor_y,
+                "leader": kind == "surface" and (display_px != px or display_py != py),
+                "text": text, "id": value, "kind": kind,
             })
     if label_by != "none":
         try:
@@ -485,7 +549,9 @@ def _grid_labels(
             pass
     if show_surface_labels and surface_boundary_by is not None:
         try:
-            add(model.slice.surface_labels(grid, margin=20, boundary_by=surface_boundary_by),
+            add(cluster_surfaces(model.slice.surface_labels(
+                    grid, margin=20, boundary_by=surface_boundary_by,
+                    method=surface_label_method)),
                 "S", "surface")
         except Exception:
             pass

@@ -170,11 +170,20 @@ def get_extension():
     """Create extension with paths resolved at setup time."""
     root = Path(__file__).parent.resolve()
     lib_path = str(root / "csrc" / "libalea" / "bin" / LIB_NAME)
-    include_dirs = [
-        "csrc/libalea/include", "csrc/libalea/src", "csrc/libalea/src/core",
-        numpy.get_include(),
-    ]
+    # The extension is an external libalea consumer: compile it exclusively
+    # against installed/public headers.  The static archive remains a build
+    # input, but headers below libalea/src are not part of this contract.
+    include_dirs = ["csrc/libalea/include", numpy.get_include()]
     library_dirs = ["csrc/libalea/bin"]
+    binding_dependencies = sorted(
+        str(path.relative_to(root))
+        for path in (root / "src/aleathor/_binding").glob("_bind_*.c")
+    )
+    binding_dependencies.extend(sorted(
+        str(path.relative_to(root))
+        for path in (root / "csrc/libalea/include").glob("*.h")
+    ))
+    binding_dependencies.append(str(Path(lib_path).relative_to(root)))
 
     # The full archive must be pulled in WHOLE so the linker overrides weak
     # stubs with the strong module implementations.
@@ -262,6 +271,7 @@ def get_extension():
     return Extension(
         name="_alea",
         sources=["src/aleathor/_binding/aleathor_binding.c"],
+        depends=binding_dependencies,
         include_dirs=include_dirs,
         library_dirs=library_dirs,
         libraries=libraries,

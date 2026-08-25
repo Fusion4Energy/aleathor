@@ -41,6 +41,18 @@ static PyObject* AleaTHORSystem_validate(AleaTHORSystemObject* self, PyObject* P
     return PyLong_FromLong(issues);
 }
 
+static PyObject* AleaTHORSystem_request_interrupt(
+        AleaTHORSystemObject* self, PyObject* Py_UNUSED(ignored)) {
+    if (!self->sys) {
+        PyErr_SetString(PyExc_RuntimeError, "System not initialized");
+        return NULL;
+    }
+    /* The native flag is process-wide; callers must only use this while the
+     * operation they intend to stop is the active cooperative operation. */
+    alea_interrupt();
+    Py_RETURN_NONE;
+}
+
 static PyObject* AleaTHORSystem_print_summary(AleaTHORSystemObject* self, PyObject* Py_UNUSED(ignored)) {
     if (!self->sys) {
         PyErr_SetString(PyExc_RuntimeError, "System not initialized");
@@ -94,6 +106,11 @@ static PyObject* AleaTHORSystem_clone(AleaTHORSystemObject* self, PyObject* Py_U
 
     obj->sys = cloned;
     obj->owns_sys = 1;
+    obj->mcnp_model = NULL;
+    if (copy_mcnp_importance_sidecar(self, obj) < 0) {
+        Py_DECREF(obj);
+        return NULL;
+    }
     return (PyObject*)obj;
 }
 

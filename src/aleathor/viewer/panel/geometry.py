@@ -14,7 +14,7 @@ small 3D vector operations use NumPy directly.
 
 from __future__ import annotations
 
-from math import cos, floor, radians, sin, sqrt
+from math import atan2, cos, degrees, floor, radians, sin, sqrt
 from typing import Tuple
 
 import numpy as np
@@ -60,6 +60,29 @@ def axis_rotation_plane(origin: Vec3, rotation_axis: str, angle: float) -> Slice
         tuple(float(value) for value in normal),
         tuple(float(value) for value in up),
     )
+
+
+def axis_rotation_angle_from_points(origin: Vec3, point: Vec3, rotation_axis: str) -> float:
+    """Return the angle from the standard axis reference to ``origin`` → ``point``.
+
+    The selected axis passes through ``origin``.  The point is projected onto
+    the plane perpendicular to that axis, so its component along the axis does
+    not affect the rotation.
+    """
+    axis = str(rotation_axis).lower()
+    vertical = {"x": (1.0, 0.0, 0.0), "y": (0.0, 1.0, 0.0), "z": (0.0, 0.0, 1.0)}
+    reference = {"x": (0.0, 1.0, 0.0), "y": (1.0, 0.0, 0.0), "z": (1.0, 0.0, 0.0)}
+    if axis not in vertical:
+        raise ValueError("rotation axis must be 'x', 'y', or 'z'")
+    direction = np.asarray(point, dtype=float) - np.asarray(origin, dtype=float)
+    up = np.asarray(vertical[axis], dtype=float)
+    direction -= np.dot(direction, up) * up
+    length = np.linalg.norm(direction)
+    if length <= 1e-15:
+        raise ValueError("the two points must not lie on the rotation axis")
+    right0 = np.asarray(reference[axis], dtype=float)
+    positive = np.cross(up, right0)
+    return degrees(atan2(float(np.dot(direction, positive)), float(np.dot(direction, right0))))
 
 
 def frame_size(bounds: Bounds, maximum: Tuple[int, int]) -> Tuple[int, int]:

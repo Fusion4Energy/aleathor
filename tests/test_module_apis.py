@@ -8,6 +8,8 @@ These test that the slicing DRY helper and plotting module-level functions
 work correctly.
 """
 
+from pathlib import Path
+
 import pytest
 
 
@@ -106,6 +108,126 @@ class TestSlicingFindSurfaceLabelPositions:
         with pytest.raises(ValueError, match="boundary_by"):
             simple_model.slice.surface_labels(grid, boundary_by="density")
 
+    def test_surface_hidden_at_its_preferred_point_is_still_labelled(self):
+        """The visible part of a curve is searched, not only its midpoint."""
+        import aleathor as ath
+
+        model = ath.Model("half visible circle")
+        sphere = ath.Sphere(0, 0, 0, radius=4.0)
+        plane = ath.XPlane(0.0)
+        model.add_cell(region=-sphere & -plane, material=1, density=1.0)
+        grid = model.slice.grid(
+            axis="z", value=0, bounds=(-8, 8, -8, 8), resolution=(200, 200))
+
+        labels = model.slice.surface_labels(grid, margin=5)
+
+        placed = {label["id"]: (label["px"], label["py"]) for label in labels}
+        assert set(placed) == {sphere.id, plane.id}
+        # The sphere is only a boundary where x < 0, so its label must be too.
+        assert placed[sphere.id][0] <= 100
+
+    def test_curve_visible_only_as_a_sliver_is_not_labelled(self):
+        """The length gate measures the displayed curve, not the whole conic."""
+        import aleathor as ath
+
+        def labelled(cut):
+            model = ath.Model("polar cap")
+            sphere = ath.Sphere(0, 0, 0, radius=8.0)
+            model.add_cell(region=-sphere & +ath.YPlane(cut),
+                           material=1, density=1.0)
+            grid = model.slice.grid(
+                axis="z", value=0, bounds=(-10, 10, -10, 10),
+                resolution=(200, 200))
+            ids = {label["id"] for label in model.slice.surface_labels(grid, margin=2)}
+            return sphere.id in ids
+
+        # The full circle is ~500 px around either way; only the arc the cap
+        # leaves on display differs: ~25 px at y=7.9, ~250 px at y=0.
+        assert not labelled(7.9)
+        assert labelled(0.0)
+
+    def test_boundary_method_labels_each_disconnected_arc(self):
+        import aleathor as ath
+
+        model = ath.Model("two caps")
+        world = ath.Sphere(0, 0, 0, radius=9.5)
+        sphere = ath.Sphere(0, 0, 0, radius=8.0)
+        upper = -sphere & +ath.YPlane(2.0)
+        lower = -sphere & -ath.YPlane(-2.0)
+        model.add_cell(region=upper, material=1, density=1.0)
+        model.add_cell(region=lower, material=1, density=1.0)
+        model.add_cell(region=-world & ~(upper | lower), material=1, density=1.0)
+        grid = model.slice.grid(
+            axis="z", value=0, bounds=(-10, 10, -10, 10), resolution=(200, 200))
+
+        curves = model.slice.surface_labels(grid, margin=2)
+        boundary = model.slice.surface_labels(grid, margin=2, method="boundary")
+
+        # The inner sphere bounds both caps, as two arcs split by the equator.
+        assert [label["id"] for label in curves].count(sphere.id) == 1
+        arcs = [label for label in boundary if label["id"] == sphere.id]
+        assert len(arcs) == 2
+        assert min(arc["py"] for arc in arcs) < 100 < max(arc["py"] for arc in arcs)
+        assert all(arc["edge_count"] > 30 for arc in arcs)
+
+        # A margin that clips the ends of an arc must not divide it: the arc is
+        # one boundary, and gets one label.
+        clipped = [label for label
+                   in model.slice.surface_labels(grid, margin=20, method="boundary")
+                   if label["id"] == sphere.id]
+        assert len(clipped) == 2
+
+    def test_boundary_method_requires_a_boundary_grid(self, simple_model, bounds_xy):
+        import pytest
+
+        grid = simple_model.slice.grid(
+            axis="z", value=0, bounds=bounds_xy, resolution=(50, 50))
+        with pytest.raises(ValueError, match="boundary_by"):
+            simple_model.slice.surface_labels(
+                grid, boundary_by=None, method="boundary")
+
+    def test_sparse_method_is_bounded_and_cached_on_the_grid(self, simple_model,
+                                                              bounds_xy):
+        grid = simple_model.slice.grid(
+            axis="z", value=0, bounds=bounds_xy, resolution=(100, 100))
+        labels = simple_model.slice.surface_labels(
+            grid, margin=2, method="sparse")
+
+        assert labels
+        assert all(label["edge_count"] > 0 for label in labels)
+        assert "_surface_label_cache" in grid
+        stats = simple_model._sys.sparse_surface_label_stats()
+        assert stats["candidate_edges"] <= 128
+        assert stats["forward_trace_calls"] == stats["candidate_edges"]
+        assert stats["reverse_trace_calls"] <= stats["forward_trace_calls"]
+        assert stats["labels"] == len(labels)
+
+        # Results are copied on return: presentation code cannot corrupt the
+        # expensive cached native attribution used by the next toggle.
+        expected_id = labels[0]["id"]
+        labels[0]["id"] = -999
+        cached = simple_model.slice.surface_labels(
+            grid, margin=2, method="sparse")
+        assert cached[0]["id"] == expected_id
+
+    def test_sparse_method_requires_a_boundary_grid(self, simple_model,
+                                                     bounds_xy):
+        import pytest
+
+        grid = simple_model.slice.grid(
+            axis="z", value=0, bounds=bounds_xy, resolution=(50, 50))
+        with pytest.raises(ValueError, match="boundary_by"):
+            simple_model.slice.surface_labels(
+                grid, boundary_by=None, method="sparse")
+
+    def test_method_validation(self, simple_model, bounds_xy):
+        import pytest
+
+        grid = simple_model.slice.grid(
+            axis="z", value=0, bounds=bounds_xy, resolution=(50, 50))
+        with pytest.raises(ValueError, match="method"):
+            simple_model.slice.surface_labels(grid, method="rays")
+
     def test_nonparametric_curve_families_receive_labels(self):
         import aleathor as ath
 
@@ -153,6 +275,75 @@ class TestSlicingCheckGridOverlaps:
         r1 = check_grid_overlaps(simple_model, grid)
         r2 = simple_model.slice.check_overlaps(grid)
         assert r1 == r2
+
+    def test_reports_provisional_pixels_as_inconclusive(self, simple_model):
+        from aleathor.slicing import check_grid_overlaps
+        grid = {
+            'cell_ids': [10, 11, 12],
+            'errors': [0, 2, 1],
+            'provisional_mask': [0, 1, 1],
+        }
+        assert check_grid_overlaps(simple_model, grid) == [0, -1, -1]
+
+    def test_tile_components_confirm_overlap_but_not_unspecified_exterior(self):
+        import aleathor as ath
+
+        model = ath.Model("nested overlap")
+        outer = ath.Sphere(0, 0, 0, radius=10.0)
+        inner = ath.Sphere(0, 0, 0, radius=3.0)
+        model.add_cell(region=-outer, material=1, density=1.0)
+        model.add_cell(region=-inner, material=2, density=2.0)
+        grid = model.slice.grid(
+            axis="z", value=0.0, bounds=(-12, 12, -12, 12),
+            resolution=(64, 64), error_mode="fast")
+        refined = model.slice.refine_tile_coverage(grid, tile_size=(16, 16))
+        report = model.slice.diagnostic_components(refined)
+
+        overlap = next(component for component in report["components"]
+                       if component["category"] == "overlap")
+        assert overlap["owner_cell_ids"] == [1, 2]
+        assert overlap["status"] == "confirmed_overlap"
+        assert overlap["evidence_level"] == "confirmed_extent"
+        exterior = next(component for component in report["components"]
+                        if component["category"] == "gap")
+        assert exterior["status"] == "inconclusive"
+        assert exterior["confirmation"]["reason"] == \
+            "required_domain_unspecified"
+
+
+class TestLocalCoverageLatticeOccurrences:
+    def test_transformed_lattice_overlaps_remain_separate(self):
+        import aleathor as ath
+
+        fixture = (Path(__file__).resolve().parents[1] / "csrc" / "libalea" /
+                   "tests" / "data" / "mcnp_transformed_lattice_overlap.mcnp")
+        model = ath.read_mcnp(fixture)
+        result = model.slice.local_coverage_components(
+            axis="z", value=0.0, bounds=(-7.0, 7.0, -1.0, 1.0),
+            resolution=(112, 32), max_pixels=112 * 32,
+            max_scratch_bytes=16 * 1024 * 1024,
+            required_domain=(-7.0, 7.0, -1.0, 1.0))
+        report = result["report"]
+        overlaps = [item for item in report["components"]
+                    if item["category"] == "overlap"]
+
+        assert len(overlaps) == 2
+        assert all(item["owner_cell_ids"] == [1, 2] for item in overlaps)
+        assert all(item["status"] == "confirmed_overlap" for item in overlaps)
+        assert report["native_stats"]["lattice_fallbacks"] == 0
+        assert report["native_stats"]["recursive_fallbacks"] == 0
+        first_cell_occurrences = []
+        parent_occurrences = []
+        for item in overlaps:
+            cards = item["explanation"]["cells"]
+            cell_1 = next(card for card in cards if card["cell_id"] == 1)
+            assert len(cell_1["occurrences"]) == 1
+            first_cell_occurrences.append(cell_1["occurrences"][0]["occurrence_key"])
+            parents = item["explanation"]["common_parent_occurrence_keys"]
+            assert len(parents) == 1
+            parent_occurrences.append(parents[0])
+        assert first_cell_occurrences[0] != first_cell_occurrences[1]
+        assert parent_occurrences[0] != parent_occurrences[1]
 
 
 class TestExtractSliceParams:

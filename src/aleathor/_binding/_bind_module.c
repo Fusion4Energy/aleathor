@@ -34,19 +34,24 @@ static PyObject* mod_load_mcnp(PyObject* self, PyObject* args) {
         return NULL;
     }
 
-    /* Take ownership of the system, then free the model shell */
-    alea_system_t* sys = model->sys;
-    model->owns_sys = 0;
-    mcnp_model_destroy(model);
+    /* Keep the MCNP sidecar alive: it owns IMP:N/P and other MCNP-only data. */
+    alea_system_t* sys = mcnp_model_system(model);
+
+    if (!sys) {
+        mcnp_model_destroy(model);
+        PyErr_SetString(PyExc_RuntimeError, "MCNP model did not contain a system");
+        return NULL;
+    }
 
     AleaTHORSystemObject* obj = (AleaTHORSystemObject*)AleaTHORSystemType.tp_alloc(&AleaTHORSystemType, 0);
     if (!obj) {
-        alea_destroy(sys);
+        mcnp_model_destroy(model);
         return NULL;
     }
 
     obj->sys = sys;
-    obj->owns_sys = 1;
+    obj->owns_sys = 0;
+    obj->mcnp_model = model;
     return (PyObject*)obj;
 }
 
@@ -70,10 +75,14 @@ static PyObject* mod_load_openmc(PyObject* self, PyObject* args) {
         return NULL;
     }
 
-    /* Take ownership of the system, then free the model shell */
-    alea_system_t* sys = model->sys;
-    model->owns_sys = 0;
+    /* Take ownership of the system, then free the detached model shell. */
+    alea_system_t* sys = openmc_model_take_system(model);
     openmc_model_destroy(model);
+
+    if (!sys) {
+        PyErr_SetString(PyExc_RuntimeError, "OpenMC model did not contain a system");
+        return NULL;
+    }
 
     AleaTHORSystemObject* obj = (AleaTHORSystemObject*)AleaTHORSystemType.tp_alloc(&AleaTHORSystemType, 0);
     if (!obj) {
@@ -83,6 +92,7 @@ static PyObject* mod_load_openmc(PyObject* self, PyObject* args) {
 
     obj->sys = sys;
     obj->owns_sys = 1;
+    obj->mcnp_model = NULL;
     return (PyObject*)obj;
 }
 
@@ -108,19 +118,24 @@ static PyObject* mod_load_mcnp_string(PyObject* self, PyObject* args) {
         return NULL;
     }
 
-    /* Take ownership of the system, then free the model shell */
-    alea_system_t* sys = model->sys;
-    model->owns_sys = 0;
-    mcnp_model_destroy(model);
+    /* Keep the MCNP sidecar alive: it owns IMP:N/P and other MCNP-only data. */
+    alea_system_t* sys = mcnp_model_system(model);
+
+    if (!sys) {
+        mcnp_model_destroy(model);
+        PyErr_SetString(PyExc_RuntimeError, "MCNP model did not contain a system");
+        return NULL;
+    }
 
     AleaTHORSystemObject* obj = (AleaTHORSystemObject*)AleaTHORSystemType.tp_alloc(&AleaTHORSystemType, 0);
     if (!obj) {
-        alea_destroy(sys);
+        mcnp_model_destroy(model);
         return NULL;
     }
 
     obj->sys = sys;
-    obj->owns_sys = 1;
+    obj->owns_sys = 0;
+    obj->mcnp_model = model;
     return (PyObject*)obj;
 }
 
@@ -146,10 +161,14 @@ static PyObject* mod_load_openmc_string(PyObject* self, PyObject* args) {
         return NULL;
     }
 
-    /* Take ownership of the system, then free the model shell */
-    alea_system_t* sys = model->sys;
-    model->owns_sys = 0;
+    /* Take ownership of the system, then free the detached model shell. */
+    alea_system_t* sys = openmc_model_take_system(model);
     openmc_model_destroy(model);
+
+    if (!sys) {
+        PyErr_SetString(PyExc_RuntimeError, "OpenMC model did not contain a system");
+        return NULL;
+    }
 
     AleaTHORSystemObject* obj = (AleaTHORSystemObject*)AleaTHORSystemType.tp_alloc(&AleaTHORSystemType, 0);
     if (!obj) {
@@ -159,6 +178,7 @@ static PyObject* mod_load_openmc_string(PyObject* self, PyObject* args) {
 
     obj->sys = sys;
     obj->owns_sys = 1;
+    obj->mcnp_model = NULL;
     return (PyObject*)obj;
 }
 

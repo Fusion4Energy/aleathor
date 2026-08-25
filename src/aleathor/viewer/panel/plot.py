@@ -16,7 +16,9 @@ registered here must be detached in ``close()``.
 from __future__ import annotations
 
 from .geometry import data_aspect
-from .presentation import axis_labels, contour_data, image_data, label_data, validation_data
+from .presentation import (axis_labels, contour_data, critical_finding_data,
+                           diagnostic_data, image_data, label_data,
+                           validation_data)
 
 
 class BokehSlicePlot:
@@ -27,16 +29,22 @@ class BokehSlicePlot:
         self.context = context
         self.figure = None
         self.ticker = None
-        self.source = self.contours = self.validation = None
-        self.labels = self.surface_labels = self.selection = None
+        self.source = self.contours = self.validation = self.diagnostics = self.provisional = None
+        self.critical_diagnostics = None
+        self.labels = self.surface_labels = self.surface_leaders = self.selection = None
         self.image_renderer = self.contour_renderer = self.validation_renderer = None
-        self.label_renderer = self.surface_label_renderer = None
+        self.diagnostic_renderer = self.provisional_renderer = None
+        self.critical_diagnostic_renderer = None
+        self.label_renderer = self.surface_label_renderer = self.surface_leader_renderer = None
         self._pane = None
         self._ranges_updating = False
         self._event_callbacks = []
         self._resize_callback = None
         self._tick_callback = None
         self._tick_callback_properties = []
+        self._diagnostic_selection_callback = None
+        self._critical_diagnostic_selection_callback = None
+        self._provisional_selection_callback = None
         self._closed = False
 
     @property
@@ -47,7 +55,7 @@ class BokehSlicePlot:
         import panel as pn
         from bokeh.events import RangesUpdate, Tap
         from bokeh.models import (BasicTickFormatter, BoxZoomTool, ColumnDataSource,
-                                  CustomJS, DataRange1d, SingleIntervalTicker,
+                                  CustomJS, DataRange1d, HoverTool, SingleIntervalTicker,
                                   WheelZoomTool)
         from bokeh.plotting import figure
 
@@ -55,8 +63,17 @@ class BokehSlicePlot:
         self.source = ColumnDataSource(image_data(result))
         self.contours = ColumnDataSource(contour_data(result))
         self.validation = ColumnDataSource(validation_data(result))
+        diagnostic = diagnostic_data(
+            self.session.diagnostic_report, self.session.diagnostic_grid,
+            deep_report=self.session.deep_diagnostic_report,
+            deep_grid=self.session.deep_diagnostic_grid)
+        self.diagnostics = ColumnDataSource(diagnostic["markers"])
+        self.provisional = ColumnDataSource(diagnostic["provisional"])
+        self.critical_diagnostics = ColumnDataSource(critical_finding_data(
+            self.session.transition_diagnostic_report))
         self.labels = ColumnDataSource(label_data(result))
         self.surface_labels = ColumnDataSource(label_data(result, kind="surface"))
+        self.surface_leaders = ColumnDataSource({"x0": [], "y0": [], "x1": [], "y1": []})
         self.selection = ColumnDataSource({"x": [], "y": []})
         x_range = DataRange1d(range_padding=0, only_visible=True)
         y_range = DataRange1d(range_padding=0, only_visible=True)
@@ -92,8 +109,40 @@ class BokehSlicePlot:
                                                     line_color="black", line_width=1.25, line_cap="square")
         self.validation_renderer = self.figure.quad(left="left", right="right", bottom="bottom", top="top", source=self.validation,
                                                      fill_color="#ff3d3d", fill_alpha=0.42, line_color="#ff3d3d", line_alpha=0.9)
+        self.provisional_renderer = self.figure.quad(
+            left="left", right="right", bottom="bottom", top="top", source=self.provisional,
+            fill_color="#607d8b", fill_alpha=0.18, line_color="#607d8b", line_alpha=0.55,
+            line_dash="dashed")
+        self.diagnostic_renderer = self.figure.scatter(
+            x="x", y="y", source=self.diagnostics, marker="diamond", size=12,
+            fill_color="color", line_color="white", line_width=1.5)
+        self.figure.add_tools(HoverTool(
+            renderers=[self.diagnostic_renderer],
+            tooltips=[("Bounded diagnostic", "@label")]))
+        self.critical_diagnostic_renderer = self.figure.scatter(
+            x="x", y="y", source=self.critical_diagnostics, marker="x", size=14,
+            line_color="color", line_width=3)
+        self.figure.add_tools(HoverTool(
+            renderers=[self.critical_diagnostic_renderer],
+            tooltips=[("Critical boundary", "@label")]))
+        self._diagnostic_selection_callback = self._diagnostic_selected
+        self.diagnostics.selected.on_change(
+            "indices", self._diagnostic_selection_callback)
+        self._critical_diagnostic_selection_callback = self._critical_diagnostic_selected
+        self.critical_diagnostics.selected.on_change(
+            "indices", self._critical_diagnostic_selection_callback)
+        self._provisional_selection_callback = self._provisional_selected
+        self.provisional.selected.on_change(
+            "indices", self._provisional_selection_callback)
         self.label_renderer = self.figure.text(x="x", y="y", text="text", source=self.labels, text_color="white", text_align="center", text_baseline="middle")
-        self.surface_label_renderer = self.figure.text(x="x", y="y", text="text", source=self.surface_labels, text_color="white", text_align="center", text_baseline="middle")
+        # Surface labels sit on the contours themselves, so they carry the same
+        # dark red plate as the matplotlib plots: it separates them from the
+        # geometry underneath and from the cell/material labels.
+        self.surface_label_renderer = self.figure.text(x="x", y="y", text="text", source=self.surface_labels, text_color="white", text_align="center", text_baseline="middle",
+                                                       background_fill_color="darkred", background_fill_alpha=0.6, padding=2, border_radius=3)
+        self.surface_leader_renderer = self.figure.segment(
+            x0="x0", y0="y0", x1="x1", y1="y1", source=self.surface_leaders,
+            line_color="darkred", line_width=1.25, line_alpha=0.9)
         # Some notebook/webview combinations do not invalidate a text glyph
         # when its initially empty source receives its first rows.  Start the
         # renderers hidden and make the empty -> populated transition explicit
@@ -266,12 +315,21 @@ state.frame = requestAnimationFrame(() => {
         self.validation.data = validation_data(result)
         labels = label_data(result)
         surface_labels = label_data(result, kind="surface")
+        if self.surface_leaders is not None:
+            self.surface_leaders.data = {
+                "x0": [x for x, leader in zip(surface_labels["anchor_x"], surface_labels["leader"]) if leader],
+                "y0": [y for y, leader in zip(surface_labels["anchor_y"], surface_labels["leader"]) if leader],
+                "x1": [x for x, leader in zip(surface_labels["x"], surface_labels["leader"]) if leader],
+                "y1": [y for y, leader in zip(surface_labels["y"], surface_labels["leader"]) if leader],
+            }
         self.labels.data, self.surface_labels.data = labels, surface_labels
         # Besides avoiding work for empty overlays, the visibility event
         # forces older Bokeh notebook frontends to redraw a text renderer whose
         # ColumnDataSource was empty when the document was first constructed.
         self.label_renderer.visible = bool(labels["text"])
         self.surface_label_renderer.visible = bool(surface_labels["text"])
+        if self.surface_leader_renderer is not None and self.surface_leaders is not None:
+            self.surface_leader_renderer.visible = bool(self.surface_leaders.data["x0"])
         self.label_renderer.glyph.text_font_size = "{}pt".format(result.label_font_size)
         self.surface_label_renderer.glyph.text_font_size = "{}pt".format(result.label_font_size)
         self.contour_renderer.visible = result.contour_mode == "vector"
@@ -280,6 +338,58 @@ state.frame = requestAnimationFrame(() => {
         # explicit ranges here: that would turn a browser resize into a
         # configuration mutation and defeat match_aspect.
         self.figure.xaxis.axis_label, self.figure.yaxis.axis_label = axis_labels(self.session.viewer.plane)
+
+    def apply_diagnostics(self, report, grid, deep_report=None, deep_grid=None,
+                          transition_report=None):
+        """Update bounded-diagnostic overlays without resampling the image."""
+        if self._closed or self.diagnostics is None:
+            return
+        self._deliver(lambda: self._apply_diagnostics(
+            report, grid, deep_report, deep_grid, transition_report))
+
+    def _apply_diagnostics(self, report, grid, deep_report, deep_grid,
+                           transition_report):
+        data = diagnostic_data(report, grid, deep_report=deep_report,
+                               deep_grid=deep_grid)
+        self.diagnostics.data = data["markers"]
+        self.provisional.data = data["provisional"]
+        self.critical_diagnostics.data = critical_finding_data(transition_report)
+
+    def _diagnostic_selected(self, _attribute, _old, indices):
+        """Map a Bokeh marker selection back to the bounded component list."""
+        if self._closed or not indices or self.diagnostics is None:
+            return
+        marker_index = int(indices[0])
+        component_indices = self.diagnostics.data.get("component_index", ())
+        if marker_index >= len(component_indices):
+            return
+        scopes = self.diagnostics.data.get("scope", ())
+        self.session.select_diagnostic_component(
+            int(component_indices[marker_index]),
+            deep=marker_index < len(scopes) and scopes[marker_index] == "deep")
+
+    def _critical_diagnostic_selected(self, _attribute, _old, indices):
+        if self._closed or not indices or self.critical_diagnostics is None:
+            return
+        marker_index = int(indices[0])
+        finding_indices = self.critical_diagnostics.data.get("finding_index", ())
+        if marker_index >= len(finding_indices):
+            return
+        self.session.select_critical_finding(int(finding_indices[marker_index]))
+
+    def _provisional_selected(self, _attribute, _old, indices):
+        if self._closed or not indices or self.provisional is None:
+            return
+        index = int(indices[0])
+        data = self.provisional.data
+        if index >= len(data.get("left", ())):
+            return
+        scopes = data.get("scope", ())
+        if index < len(scopes) and scopes[index] != "viewport":
+            return
+        self.session.select_diagnostic_region((
+            data["left"][index], data["right"][index],
+            data["bottom"][index], data["top"][index]))
 
     def clear_selection_markers(self):
         if self.selection is not None:
@@ -308,6 +418,11 @@ state.frame = requestAnimationFrame(() => {
 
     def _tap(self, event):
         if self._closed:
+            return
+        # A point-picker button temporarily gives the next tap to the Plane
+        # panel. All other taps retain their normal inspection behaviour.
+        capture_plane_point = getattr(self.session, "capture_plane_point", None)
+        if capture_plane_point is not None and capture_plane_point(event.x, event.y):
             return
         self.session.inspect(event.x, event.y)
         self.sync_selection_markers((event.x, event.y))
@@ -347,6 +462,19 @@ state.frame = requestAnimationFrame(() => {
         self._resize_callback = None
         self._tick_callback = None
         self._tick_callback_properties.clear()
+        if self.diagnostics is not None and self._diagnostic_selection_callback is not None:
+            self.diagnostics.selected.remove_on_change(
+                "indices", self._diagnostic_selection_callback)
+        self._diagnostic_selection_callback = None
+        if (self.critical_diagnostics is not None and
+                self._critical_diagnostic_selection_callback is not None):
+            self.critical_diagnostics.selected.remove_on_change(
+                "indices", self._critical_diagnostic_selection_callback)
+        self._critical_diagnostic_selection_callback = None
+        if self.provisional is not None and self._provisional_selection_callback is not None:
+            self.provisional.selected.remove_on_change(
+                "indices", self._provisional_selection_callback)
+        self._provisional_selection_callback = None
         self.session = None
         self.context = None
         self._pane = None

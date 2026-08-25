@@ -15,6 +15,7 @@ from typing import (
     Callable, Any, Dict, Set
 )
 from dataclasses import dataclass, field
+from collections.abc import MutableMapping
 import math
 
 if TYPE_CHECKING:
@@ -71,7 +72,7 @@ class Cell:
         fill: Universe ID filling this cell (None if not filled)
         region: Python Region object for Python-built cells; imported cells
             expose a printable C-backed region when available
-        importance: Particle importance (1.0 if not set)
+        importance: Mutable MCNP particle-importance mapping
         depth: Hierarchy depth (0 = root universe)
     """
     _model: 'Model'
@@ -195,13 +196,14 @@ class Cell:
         return self._model._regions.get(self.id)
 
     @property
-    def importance(self) -> float:
-        """Particle importance (defaults to 1.0 if not set)."""
-        return self._model._importances.get(self.id, 1.0)
+    def importance(self) -> 'ParticleImportance':
+        """Mutable MCNP importance mapping keyed by particle name.
 
-    @importance.setter
-    def importance(self, value: float) -> None:
-        self._model._importances[self.id] = value
+        The keys are ``'neutron'``, ``'photon'``, and ``'electron'`` and
+        each defaults to ``1.0``. For example,
+        ``cell.importance['photon'] = 0.5`` writes MCNP ``IMP:P``.
+        """
+        return ParticleImportance(self)
 
     @property
     def depth(self) -> int:
@@ -374,6 +376,35 @@ class Cell:
         return hash((id(self._model), self._index))
 
 
+class ParticleImportance(MutableMapping):
+    """Live mapping view over one cell's MCNP particle importances."""
+
+    _PARTICLES = ('neutron', 'photon', 'electron')
+
+    def __init__(self, cell: Cell):
+        self._cell = cell
+
+    def __getitem__(self, particle: str) -> float:
+        if particle not in self._PARTICLES:
+            raise KeyError(particle)
+        return float(self._cell._get_info().get('importance', {}).get(particle, 1.0))
+
+    def __setitem__(self, particle: str, value: float) -> None:
+        if particle not in self._PARTICLES:
+            raise KeyError(particle)
+        self._cell._model._set_cell_importance(self._cell.id, particle, value)
+        self._cell._invalidate_cache()
+
+    def __delitem__(self, particle: str) -> None:
+        raise TypeError("particle importances cannot be deleted; assign 1.0 instead")
+
+    def __iter__(self):
+        return iter(self._PARTICLES)
+
+    def __len__(self) -> int:
+        return len(self._PARTICLES)
+
+
 class CellCollection:
     """Collection of cells with filtering capabilities.
 
@@ -465,7 +496,8 @@ class CellCollection:
         conditions, or use :meth:`exclude` for the negated form.
 
         Supported fields: ``material``, ``universe``, ``fill``, ``density``,
-        ``importance``, ``name``, ``is_void``, ``is_filled``. Use the
+        ``importance:neutron``, ``importance:photon``,
+        ``importance:electron``, ``name``, ``is_void``, ``is_filled``. Use the
         ``field__op`` form for operators: ``__eq`` (default), ``__ne``,
         ``__gt``, ``__ge``, ``__lt``, ``__le``, ``__in`` (iterable),
         ``__between`` (``(lo, hi)`` inclusive), ``__startswith``,
@@ -515,7 +547,9 @@ class CellCollection:
         'universe':    lambda c: c.universe,
         'fill':        lambda c: c.fill,
         'density':     lambda c: c.density,
-        'importance':  lambda c: c.importance,
+        'importance:neutron': lambda c: c.importance['neutron'],
+        'importance:photon': lambda c: c.importance['photon'],
+        'importance:electron': lambda c: c.importance['electron'],
         'name':        lambda c: c.name,
         'is_void':     lambda c: c.is_void,
         'is_filled':   lambda c: c.is_filled,

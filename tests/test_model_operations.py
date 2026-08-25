@@ -8,6 +8,79 @@ import pytest
 import numpy as np
 
 
+MCNP_IMPORTANCE_MODEL = """Importance preservation probe
+1 1 -1.0 -1 imp:n=0.25 imp:p=0.75
+2 0 1 imp:n=0 imp:p=0.1
+
+1 so 5
+
+m1 1001.80c 1
+"""
+
+
+class TestMcnpImportance:
+    """MCNP-only neutron and photon importance metadata."""
+
+    def test_importance_is_loaded_and_available_to_plot_fields(self):
+        import aleathor as ath
+        from aleathor.plotting import _add_color_by_fields
+
+        model = ath.read_mcnp_string(MCNP_IMPORTANCE_MODEL)
+        assert not hasattr(model.get_cell(1), "photon_importance")
+
+        assert [dict(cell.importance) for cell in model.cells] == [
+            {"neutron": 0.25, "photon": 0.75, "electron": 1.0},
+            {"neutron": 0.0, "photon": 0.1, "electron": 1.0},
+        ]
+
+        grid = {"cell_ids": np.array([[1, 2]], dtype=np.intc)}
+        _add_color_by_fields(model, grid)
+        np.testing.assert_allclose(grid["importance_neutron"], [[0.25, 0.0]])
+        np.testing.assert_allclose(grid["importance_photon"], [[0.75, 0.1]])
+
+    def test_importance_survives_mcnp_export_roundtrip(self, tmp_path):
+        import aleathor as ath
+
+        model = ath.read_mcnp_string(MCNP_IMPORTANCE_MODEL)
+        output = tmp_path / "importance.i"
+        model.export_mcnp(output)
+        reloaded = ath.read_mcnp(output)
+
+        assert [dict(cell.importance) for cell in reloaded.cells] == [
+            {"neutron": 0.25, "photon": 0.75, "electron": 1.0},
+            {"neutron": 0.0, "photon": 0.1, "electron": 1.0},
+        ]
+
+    def test_programmatic_importance_uses_mcnp_sidecar(self):
+        import aleathor as ath
+
+        model = ath.Model()
+        cell = model.add_cell(
+            -ath.Sphere(0, 0, 0, radius=2), cell_id=10,
+            importance={"neutron": 0.4, "photon": 0.8})
+
+        assert dict(cell.importance) == pytest.approx(
+            {"neutron": 0.4, "photon": 0.8, "electron": 1.0})
+        assert model._sys.get_cell(10)["importance"] == pytest.approx(
+            {"neutron": 0.4, "photon": 0.8, "electron": 1.0})
+
+        cell.importance["neutron"] = 0.3
+        cell.importance["photon"] = 0.6
+        assert dict(cell.importance) == pytest.approx(
+            {"neutron": 0.3, "photon": 0.6, "electron": 1.0})
+
+    def test_importance_survives_derived_geometry(self):
+        import aleathor as ath
+
+        model = ath.read_mcnp_string(MCNP_IMPORTANCE_MODEL)
+        extracted = model.extract_region((-6, 6, -6, 6, -6, 6))
+
+        assert [dict(cell.importance) for cell in extracted.cells] == [
+            {"neutron": 0.25, "photon": 0.75, "electron": 1.0},
+            {"neutron": 0.0, "photon": 0.1, "electron": 1.0},
+        ]
+
+
 class TestCellFiltering:
     """Tests for cell filtering methods."""
 
@@ -181,6 +254,15 @@ class TestHierarchicalQueries:
         cell = simple_model.cell_at(0.0, 0.0, 0.0)
         assert cell is not None
 
+    def test_surface_reference_stats(self, simple_model):
+        stats = simple_model.backend.surface_reference_stats()
+
+        assert stats["built"] is True
+        assert stats["surface_count"] > 0
+        assert stats["reference_count"] >= stats["surface_count"]
+        assert stats["max_references_per_surface"] >= 1
+        assert stats["memory_bytes"] > 0
+
     def test_estimate_cell_volumes(self, simple_model):
         # Per-cell volumes are available for a fill-free geometry.
         result = simple_model.analysis.estimate_cell_volumes(n_rays=100)
@@ -218,6 +300,136 @@ class TestExtraction:
         assert 'Region' in new_model.title or '[' in new_model.title
 
 
+class TestComponentInsertion:
+    """Same-universe CSG overlay operations."""
+
+    def test_component_cells_carve_existing_cell(self):
+        import aleathor as ath
+
+        model = ath.Model()
+        world = ath.RPP(-10, 10, -10, 10, -10, 10)
+        model.add_cell(-world, cell_id=1, material=1, density=1.0,
+                       name="host")
+        port = ath.RPP(-2, 2, -1, 1, -1, 1)
+        core = ath.Sphere(0, 0, 0, radius=1)
+
+        report = model.insert_component([
+            {"region": -core, "cell_id": 2, "material": 2,
+             "density": 2.0, "name": "core"},
+            {"region": -port & +core, "cell_id": 3, "material": 3,
+             "density": 3.0, "name": "shell"},
+        ])
+
+        assert report["modified"] == 1
+        assert report["removed"] == 0
+        assert report["inserted_cell_ids"] == [2, 3]
+        assert model.cell_at(0, 0, 0).material == 2
+        assert model.cell_at(1.5, 0, 0).material == 3
+        assert model.cell_at(3, 0, 0).material == 1
+        assert model.get_cell(1).name == "host"
+
+    def test_component_can_remove_a_fully_replaced_cell(self):
+        import aleathor as ath
+
+        model = ath.Model()
+        old = ath.Sphere(0, 0, 0, radius=1)
+        model.add_cell(-old, cell_id=1, material=1, density=1.0,
+                       name="old")
+
+        report = model.insert_component([
+            {"region": -old, "cell_id": 2, "material": 2, "density": 2.0},
+        ])
+
+        assert report["removed"] == 1
+        assert report["removed_cell_ids"] == [1]
+        with pytest.raises(KeyError):
+            model.get_cell(1)
+        assert model.cell_at(0, 0, 0).material == 2
+
+    def test_component_rejects_conflicting_id_and_wrong_universe(self):
+        import aleathor as ath
+
+        model = ath.Model()
+        model.add_cell(-ath.Sphere(0, 0, 0, radius=2), cell_id=1,
+                       material=1, density=1.0)
+        region = -ath.Sphere(0, 0, 0, radius=1)
+
+        with pytest.raises(ValueError, match="already in use"):
+            model.insert_component([{"region": region, "cell_id": 1,
+                                     "material": 2, "density": 1.0}])
+        with pytest.raises(ValueError, match="target universe"):
+            model.insert_component([{"region": region, "universe": 1,
+                                     "material": 2, "density": 1.0}])
+
+    def test_component_reserves_explicit_ids_before_automatic_ids(self):
+        import aleathor as ath
+
+        model = ath.Model()
+        model.add_cell(-ath.Sphere(0, 0, 0, radius=10), cell_id=1,
+                       material=1)
+        left = ath.Sphere(-2, 0, 0, radius=1)
+        right = ath.Sphere(2, 0, 0, radius=1)
+
+        report = model.insert_component([
+            {"region": -left, "material": 2, "name": "automatic"},
+            {"region": -right, "cell_id": 2, "material": 3,
+             "name": "explicit"},
+        ])
+
+        assert report["inserted_cell_ids"] == [3, 2]
+        assert model.get_cell(3).name == "automatic"
+        assert model.get_cell(2).name == "explicit"
+
+    def test_component_validation_failure_leaves_cells_unchanged(self):
+        import aleathor as ath
+
+        model = ath.Model()
+        model.add_cell(-ath.Sphere(0, 0, 0, radius=10), cell_id=1,
+                       material=1)
+        initial_ids = [cell.id for cell in model.cells]
+
+        with pytest.raises(TypeError, match="must be numeric"):
+            model.insert_component([
+                {"region": -ath.Sphere(-2, 0, 0, radius=1),
+                 "cell_id": 2, "material": 2, "density": 1.0},
+                {"region": -ath.Sphere(2, 0, 0, radius=1),
+                 "cell_id": 3, "material": 3, "density": "invalid"},
+            ])
+
+        assert [cell.id for cell in model.cells] == initial_ids
+
+    def test_component_refreshes_surviving_python_region(self):
+        import aleathor as ath
+
+        model = ath.Model()
+        host = ath.Sphere(0, 0, 0, radius=4)
+        model.add_cell(-host, cell_id=1, material=1)
+        original_region = model.get_cell(1).region
+        component = ath.Sphere(0, 0, 0, radius=1)
+
+        model.insert_component([
+            {"region": -component, "cell_id": 2, "material": 2},
+        ])
+
+        carved_region = model.get_cell(1).region
+        assert carved_region is not original_region
+        assert (0, 0, 0) not in carved_region
+        assert (2, 0, 0) in carved_region
+
+    def test_component_reuses_imported_material(self):
+        import aleathor as ath
+
+        model = ath.read_mcnp("tests/data/reactor_core.inp")
+        component = ath.Sphere(0, 0, 0, radius=0.1)
+        model.insert_component([
+            {"region": -component, "cell_id": 999, "material": 1,
+             "density": 1.0},
+        ])
+
+        assert model.get_cell(999).material == 1
+        assert [material.id for material in model.materials].count(1) == 1
+
+
 class TestFlattenUniverse:
     """Tests for flatten_universe method."""
 
@@ -225,6 +437,19 @@ class TestFlattenUniverse:
         """flatten_universe should not raise for valid universe."""
         # Should not raise
         simple_model.repair.flatten_universe(0)
+
+
+class TestRepairSimplification:
+    """Tests for CSG simplification without universe flattening."""
+
+    def test_simplify_uses_explicit_simplification_entry_point(self, simple_model):
+        stats = simple_model.repair.simplify()
+
+        assert isinstance(stats, dict)
+        assert "nodes_before" in stats
+        assert "empty_cells_removed" in stats
+        assert callable(simple_model._sys.simplify_all_cells)
+        assert not hasattr(simple_model._sys, "flatten_all_cells")
 
 
 class TestVoidGenerationApi:
@@ -348,9 +573,9 @@ class TestCellMutation:
     def test_set_importance(self, simple_model):
         """Setting importance via Cell should update the cell."""
         cell = simple_model[1]
-        assert cell.importance == 1.0
-        cell.importance = 0.5
-        assert cell.importance == 0.5
+        assert cell.importance["neutron"] == 1.0
+        cell.importance["neutron"] = 0.5
+        assert cell.importance["neutron"] == 0.5
 
     def test_set_name(self, simple_model):
         """Setting name via Cell should update the cell."""
@@ -452,6 +677,19 @@ class TestLoadedModelMetadata:
         assert 1 in model.surfaces
         assert model.surfaces[1].id == 1
 
+    def test_analysis_only_load_skips_python_region_population(self):
+        """Large native analyses can opt out of one wrapper per cell."""
+        from pathlib import Path
+        import aleathor as ath
+
+        path = Path(__file__).parent / "data" / "sphere_simple.inp"
+        model = ath.load(path, populate_regions=False)
+
+        assert model._regions == {}
+        assert model._sys.cell_count > 0
+        coverage = model.analysis.coverage_at(0.0, 0.0, 0.0)
+        assert coverage["kind"] == "unique"
+
 
 class TestUniverseViews:
     """Universe views are derived from cell membership, not a side registry."""
@@ -548,7 +786,7 @@ class TestCellCollectionFilter:
         outer = ath.RPP(-10, 10, -10, 10, -10, 10)
         m.add_cell(region=-sphere, material=fuel, density=10.0, name="fuel")
         m.add_cell(region=-outer & +sphere, material=water, density=1.0,
-                   name="water", importance=0.5)
+                   name="water", importance={"neutron": 0.5})
         m.add_cell(region=+outer, material=0, density=0, name="graveyard")
         return m, fuel, water
 
@@ -567,13 +805,14 @@ class TestCellCollectionFilter:
 
     def test_filter_combine_and(self, model):
         m, fuel, water = model
-        assert m.cells.filter(material=water.id, importance=0.5).ids() == [2]
+        assert m.cells.filter(material=water.id, **{"importance:neutron": 0.5}).ids() == [2]
         # No cells match both
-        assert m.cells.filter(material=fuel.id, importance=0.5).ids() == []
+        assert m.cells.filter(material=fuel.id, **{"importance:neutron": 0.5}).ids() == []
 
     def test_filter_chain(self, model):
         m, fuel, water = model
-        assert m.cells.filter(material=water.id).filter(importance__lt=1.0).ids() == [2]
+        assert m.cells.filter(material=water.id).filter(
+            **{"importance:neutron__lt": 1.0}).ids() == [2]
 
     def test_filter_density_between(self, model):
         m, fuel, water = model

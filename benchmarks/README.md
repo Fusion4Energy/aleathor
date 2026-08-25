@@ -31,3 +31,33 @@ thresholds noisy. Commit or enforce a baseline only on a pinned performance
 runner. Cross-section plotting is intentionally excluded from this default
 suite because it requires a representative licensed ACE library; add a
 separate data-pinned benchmark when that dataset is available in CI.
+
+## Large-model geometry diagnostics
+
+Use the opt-in diagnostic benchmark for a representative MCNP deck. It reports
+load and grid stages separately, including peak RSS and diagnostic-array sizes.
+It does not use the viewer, so it is the reproducible starting point when a
+surface-label or error-overlay action is suspected of consuming too much memory.
+
+```bash
+PYTHONPATH=src python benchmarks/benchmark_geometry_diagnostics.py \
+  /path/to/model.i --axis z --value 60 \
+  --bounds -10 1700 -700 700 --resolution 1000 \
+  --modes none fast --include-surface-labels \
+  --output /tmp/geometry-diagnostics.json
+```
+
+For a large model, `--surface-label-method curves` still selects the bounded
+sparse path when a rendered boundary grid is available; the report's
+`surface_labels.cache_keys` makes that choice observable.
+
+The analytical slice validator is intentionally excluded by default because it
+constructs and samples analytical curves. Run it only as an explicit deep scan
+with bounded findings and crossings:
+
+```bash
+PYTHONPATH=src python benchmarks/benchmark_geometry_diagnostics.py \
+  /path/to/model.i --axis z --value 60 \
+  --bounds -10 1700 -700 700 --resolution 1000 \
+  --include-slice-validator --max-errors 12 --max-crossings 5000
+```

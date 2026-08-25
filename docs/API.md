@@ -253,18 +253,33 @@ model.analysis.validate_geometry(
     universe_depth: int = -1,
     strict: bool = True,
     allow_exterior_void: bool = False,
-    hierarchical: bool = False,
     max_errors: int = 10000,
     max_crossings: int = 0,
     sample_offset: float = 0.0,
     t_max: float = 0.0,
+    domain_bounds: tuple | None = None,
 ) -> ValidationResult
 ```
 
 Cast `ray_count` deterministic rays (seeded by `seed`) and validate every
 crossing. Results are reproducible for a fixed seed and ray count. Set
 `allow_exterior_void=True` for models without a graveyard so rays leaving the
-geometry are not reported as undefined space.
+geometry are not reported as undefined space. Validation always uses
+occurrence-aware hierarchy traversal.
+
+`domain_bounds` is a closed world-space AABB
+`(min_x, max_x, min_y, max_y, min_z, max_z)` inside which unowned space is
+reported as an `interior_gap` error. Without it, a void between cells cannot be
+distinguished from legitimate exterior space and goes unreported:
+
+```python
+# Two concentric cells with an unowned band between radius 2 and 4.
+model.analysis.validate_geometry(ray_count=200, allow_exterior_void=True)
+# -> <ValidationResult 0 errors (no errors)>
+model.analysis.validate_geometry(ray_count=200, allow_exterior_void=True,
+                                 domain_bounds=(-3, 3, -3, 3, -3, 3))
+# -> <ValidationResult 400 errors (interior_gap=400)>
+```
 
 ### model.analysis.validate_ray
 
@@ -316,7 +331,83 @@ events `curve_index` is `None` and `t` is the ray distance. `primitive_id` is
 `None` when not applicable.
 
 Error `type` values are: `undefined_after_crossing`, `overlap_after_crossing`,
-`non_adjacent_transition`, `missing_neighbor`, `ambiguous_boundary`.
+`non_adjacent_transition`, `missing_neighbor`, `ambiguous_boundary`,
+`interior_gap`.
+
+### model.analysis.ray_coverage
+
+```python
+model.analysis.ray_coverage(
+    origins, directions, t_max, *,
+    domain: tuple | None = None,
+    report_exterior: bool = False,
+    direction_tags=None,
+    transverse_coordinates=None,
+    max_rows=0, max_intervals=0, max_owners=0, max_output_bytes=0,
+    max_refinement_depth=0, refine_signals=0,
+    endpoint_displacement=0.0, crossing_density=0,
+    min_transverse_spacing=0.0,
+) -> RayCoverageResult
+```
+
+Classify complete ownership along a batch of rays. `origins` and `directions`
+are array-like of shape `(n_rays, 3)`; directions are normalized as in
+`model.trace_many`.
+
+This answers the question tracing cannot. `model.trace` resolves every interval
+to the one owner it selects, so it cannot show that two cells both claimed the
+space, or that none did. `ray_coverage` reports *every* concrete owner
+occurrence claiming each elementary interval, which is what makes gaps and
+overlaps visible.
+
+`domain` is `(t_min, t_max)` along each ray, marking where ownership is
+required. Without it every unowned interval is a `gap`. `report_exterior`
+emits `allowed_exterior` intervals rather than omitting them, and requires
+`domain`.
+
+`max_refinement_depth` enables deterministic midpoint refinement, which
+publishes extra rows between the requested ones — check
+`result.converged` before reporting a refined sample as complete.
+
+```python
+result = model.analysis.ray_coverage(
+    [[-10, 0, 0]], [[1, 0, 0]], 20.0, domain=(4.0, 16.0))
+
+for finding in result.findings():
+    print(finding["kind"], finding["t_enter"], finding["t_exit"],
+          [owner["cell_id"] for owner in finding["owners"]])
+# gap 6.0 8.0 []
+# gap 12.0 14.0 []
+```
+
+### RayCoverageResult
+
+A wrapper over the raw input-order CSR dict (`result.data`): `row_offsets`
+indexes rows into intervals, `owner_offsets` indexes intervals into owner
+records. Raw arrays are also reachable as attributes (`result.t_enter`, ...).
+
+| Member | Description |
+| --- | --- |
+| `row_count`, `interval_count`, `owner_count` | CSR dimensions. |
+| `kind_names()` | Classification name per interval. |
+| `row_slice(row)`, `owner_slice(interval)` | CSR spans. |
+| `owners(interval)` | Owner dicts claiming one interval. |
+| `findings(include_unresolved=True)` | Intervals that are not cleanly owned. |
+| `summary()` | `{kind_name: count}`. |
+| `converged` | `False` if refinement hit a depth/row/spacing limit. |
+| `bool(result)` | Whether any confirmed finding exists. |
+
+Interval `kind` values are `unique`, `gap`, `allowed_exterior`, `overlap`,
+`undefined_fill`, `unresolved`, and `truncated`. `unresolved` and `truncated`
+are not findings: coverage could not be established there, so they neither
+confirm an error nor permit a clean verdict. For a `truncated` interval the
+published owners are a retained prefix — use `owner_count_lower_bounds` for the
+minimum known number of claimants.
+
+Owner records carry `cell_id`, `material_id`, `universe_id`, `fill_universe`,
+`depth`, `occurrence_key`, `parent_occurrence_key`, and `resolution_flags`.
+Occurrence keys, not cell IDs, are owner identity: a cell placed twice by a
+lattice appears as two owners sharing one cell ID.
 
 ### Plotting validator results
 
@@ -484,6 +575,7 @@ model.slice.surface_labels(
     grid_result: dict,
     margin: int = 20,
     boundary_by: str | None = "cell",
+    method: str = "curves",
 ) -> List[dict]
 ```
 
@@ -491,6 +583,25 @@ Find label positions for surfaces on a slice plane. By default, candidates are
 filtered against visible cell boundaries, suppressing CSG-hidden surfaces. Use
 `boundary_by="material"` to match material contours or `None` for unfiltered
 analytical curves. Returns a list of `{'id', 'px', 'py'}`.
+
+`method` selects how a position is found:
+
+| `method` | How it works | Cost | Trade-offs |
+|---|---|---|---|
+| `"curves"` (default) | Intersects each surface with the slice plane analytically, then searches along the curve for a point that coincides with a rendered boundary. | Proportional to the number of curves in the viewport. | Needs an analytical curve for the surface; a surface split into several arcs is labelled once. |
+| `"sparse"` | Samples a bounded number of rendered transition edges and attributes each with an exact bidirectional short-edge trace. | Bounded by 128 provenance queries in the Python API. | Every emitted label is certified, but extremely dense views may omit lower-support contours. Requires `boundary_by`. |
+| `"boundary"` | Traces every transition in the rendered grid back to the surface that produced it, then labels each connected arc at the point nearest its centroid. | Roughly a third of the slice render itself. | Labels only genuine boundaries and works for any surface, but transitions into undefined space are coverage gaps, not boundaries, and stay unlabelled. Requires `boundary_by`. |
+
+Systems with more than 50,000 surface cards automatically use the bounded
+`"sparse"` backend whenever a rendered boundary field is available, including
+when the viewer control still says `"curves"` or `"boundary"`. This prevents a
+large-model label toggle from materializing tens of thousands of curves or a
+full viewport boundary map. Results are cached on the supplied grid, so repeat
+presentation toggles do not repeat provenance queries.
+
+`method="boundary"` adds `'edge_count'` to each label: the number of grid edges
+in the labelled arc. `method="sparse"` reports its sampled support estimate in
+the same field.
 
 ### Overlap Checking
 
@@ -691,6 +802,7 @@ plot_ray_slice_segments(
     overlap_color: str = "red",
     error_contour_style: str = "dashed",
     universe_depth: int = -1,
+    coverage_domain: tuple | None = None,
     show_legend: bool = False,
     ax=None,
 ) -> Axes
@@ -705,11 +817,19 @@ they are not the edges of every rendered segment rectangle. Use
 `contour_by="cell"` for cell boundaries or `contour_by="material"` for
 material boundaries.
 
-Both ray-slice plotting functions support `error_mode="bidirectional"`.
-It compares the native forward and reverse traces and outlines intervals whose
-resolved owners differ. `overlap_color` and `error_contour_style` control that
-diagnostic overlay. This is a ray-consistency diagnostic, not a conclusive
-geometry-error classification.
+Both ray-slice plotting functions accept `error_mode` values `"bidirectional"`,
+`"coverage"`, and `"both"`. `overlap_color` and `error_contour_style` control
+the diagnostic overlay in every case.
+
+`"bidirectional"` compares the native forward and reverse traces and outlines
+intervals whose resolved owners differ. This is a ray-consistency diagnostic,
+not a geometry-error classification: both directions can agree on the same
+incomplete ownership interpretation.
+
+`"coverage"` runs the complete-coverage sweep, which is the check that reports
+gaps and overlaps. It needs to know where ownership is required;
+`coverage_domain=(u_min, u_max)` states that, and defaults to the plotted U
+bounds. `"both"` runs the two checks together.
 
 Use `plot_ray_slice()` when you explicitly want an image-like raster array.
 Use `plot_ray_slice_segments()` when memory use matters or when the traced

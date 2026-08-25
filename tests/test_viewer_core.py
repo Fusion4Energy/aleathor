@@ -97,6 +97,52 @@ def test_grid_contour_segments_detect_boundaries():
     assert _grid_contour_segments(grid, "material") == []
 
 
+def test_surface_label_layout_clusters_explicit_coincident_participants():
+    from aleathor.viewer.render import _grid_labels
+
+    class Slice:
+        @staticmethod
+        def surface_labels(*args, **kwargs):
+            return [{"id": 100001, "px": 10, "py": 10,
+                     "coincident_group": "edge-10-10-0"},
+                    {"id": 100002, "px": 10, "py": 10,
+                     "coincident_group": "edge-10-10-0"}]
+
+    class Model:
+        slice = Slice()
+
+    grid = {"nx": 40, "ny": 40, "x_min": 0.0, "x_max": 40.0,
+            "y_min": 0.0, "y_max": 40.0}
+    labels = _grid_labels(Model(), grid, "none", 0, True, "cell", "curves")
+
+    assert len(labels) == 1
+    assert labels[0]["x"] == labels[0]["anchor_x"]
+    assert labels[0]["y"] == labels[0]["anchor_y"]
+    assert labels[0]["leader"] is False
+    assert labels[0]["text"] == "S100001\nS100002"
+
+
+def test_surface_label_layout_does_not_cluster_pixel_coincidence():
+    from aleathor.viewer.render import _grid_labels
+
+    class Slice:
+        @staticmethod
+        def surface_labels(*args, **kwargs):
+            return [{"id": 101, "px": 10, "py": 10},
+                    {"id": 102, "px": 10, "py": 10}]
+
+    class Model:
+        slice = Slice()
+
+    grid = {"nx": 40, "ny": 40, "x_min": 0.0, "x_max": 40.0,
+            "y_min": 0.0, "y_max": 40.0}
+    labels = _grid_labels(Model(), grid, "none", 0, True, "cell", "curves")
+
+    assert len(labels) == 2
+    assert {label["text"] for label in labels} == {"S101", "S102"}
+    assert any(label["leader"] for label in labels)
+
+
 def test_auto_contours_remain_vector_above_the_old_edge_limit():
     import numpy as np
 
@@ -197,17 +243,50 @@ def test_inspection_marks_multiple_cells_at_one_depth_as_an_overlap():
     assert "**Overlap:** depth 1: cells 2, 3" in selection_text(info)
 
 
+def test_inspection_reports_concrete_lattice_placement_context():
+    from types import SimpleNamespace
+
+    from aleathor.viewer import SlicePlane
+    from aleathor.viewer.inspection import InspectionService
+    from aleathor.viewer.panel.presentation import selection_text
+
+    lattice = SimpleNamespace(
+        _index=8, id=18, material=0, density=0.0, density_unit="g/cm3",
+        universe=0, fill=None, name=None, depth=0, is_lattice=True, lattice_type=1)
+    leaf = SimpleNamespace(
+        _index=9, id=8341, material=12, density=1.0, density_unit="g/cm3",
+        universe=4, fill=None, name=None, depth=1, is_lattice=False)
+    model = SimpleNamespace(
+        cell_path_at=lambda *_point: [lattice, leaf],
+        _ensure_query_caches=lambda: None,
+        _sys=SimpleNamespace(volume_path_at_point=lambda *_point: {
+            "lattice_steps": [{"lattice_cell_index": 8, "ijk": (12, -4, 0), "fill_universe": 4}],
+        }),
+    )
+
+    info = InspectionService(model).inspect(SlicePlane.from_axis("z", 0.0), 1.0, 2.0)
+
+    assert info["lattices"] == [{
+        "cell": 18, "type": "rectangular", "element": (12, -4, 0), "fill_universe": 4,
+    }]
+    assert "**Lattice:** C18 · rectangular · U4" in selection_text(info)
+
+
 def test_selection_text_shows_cell_properties_on_separate_rows():
+    from aleathor.viewer.colors import ColorMapper
     from aleathor.viewer.panel.presentation import selection_text
 
     text = selection_text({
         "point": (1.0, 2.0, 3.0),
         "cell": {"id": 4, "material": 5, "density": 0.75, "universe": 6, "name": "fuel"},
         "path": [{"depth": 0, "id": 4}],
-    })
+    }, ColorMapper())
 
     assert "**Density:** `0.75 g/cm³`" in text
-    assert "**Universe:** `6`" in text
+    assert "**Universe:** <span" in text
+    assert "`6`" in text
+    assert "**Cell:** <span" in text
+    assert "**Material:** <span" in text
     assert "  \n**Material:**" in text
     assert "**Path:** C4" in text
 
@@ -229,7 +308,8 @@ def test_view_config_round_trip_captures_every_render_field(simple_model):
         max_pixels=1234, color_by="density", line_by="fill", universe_depth=3,
         render_method="ray", ray_rows=9, ray_max_segments=7,
         ray_validation="fast_bidirectional", error_mode="fast", label_by="material",
-        label_min_pixels=23, show_surface_labels=True, label_font_size=12)
+        label_min_pixels=23, show_surface_labels=True,
+        surface_label_method="boundary", label_font_size=12)
     config = ViewConfig.from_viewer(
         viewer, filter=FilterConfig("Material", "Exclude", (4, 8)))
     document = config.to_dict()
@@ -254,6 +334,7 @@ def test_view_config_round_trip_captures_every_render_field(simple_model):
     assert request.label_by == restored.label_by
     assert request.label_min_pixels == restored.label_min_pixels
     assert request.show_surface_labels == restored.show_surface_labels
+    assert request.surface_label_method == restored.surface_label_method == "boundary"
     assert request.label_font_size == restored.label_font_size
 
 
@@ -425,6 +506,283 @@ def test_panel_view_helpers_prepare_bokeh_data():
     assert data["dh"] == [2.0]
 
 
+def test_panel_diagnostic_data_marks_witnesses_and_coalesces_provisional_tiles():
+    import numpy as np
+
+    from aleathor.viewer.panel.presentation import diagnostic_data
+
+    grid = {
+        "normal": (0.0, 0.0, 1.0),
+        "x_min": 0.0, "x_max": 4.0, "y_min": 0.0, "y_max": 4.0,
+        "nx": 4, "ny": 4,
+        "provisional_mask": np.array([
+            1, 1, 0, 0,
+            1, 1, 0, 0,
+            0, 0, 0, 0,
+            0, 0, 0, 0,
+        ], dtype=np.uint8),
+    }
+    report = {"components": [{
+        "category": "overlap", "evidence_level": "confirmed_extent",
+        "representative": {"pixel": (2, 1)},
+    }, {
+        "category": "gap", "evidence_level": "inconclusive",
+        "representative": {"pixel": (3, 3)},
+    }]}
+
+    data = diagnostic_data(report, grid, tile_size=(2, 2))
+
+    assert data["markers"]["x"] == [2.5, 3.5]
+    assert data["markers"]["y"] == [1.5, 3.5]
+    assert data["markers"]["color"] == ["#ff3d3d", "#ffd54f"]
+    assert data["provisional"] == {
+        "left": [0.0], "right": [2.0], "bottom": [0.0], "top": [2.0],
+        "scope": ["viewport"],
+    }
+    assert data["markers"]["component_index"] == [0, 1]
+
+
+def test_panel_diagnostic_component_text_reports_only_bounded_evidence():
+    from aleathor.viewer.panel.presentation import diagnostic_component_text
+
+    text = diagnostic_component_text({
+        "category": "overlap", "subtype": None, "owner_cell_ids": [72, 93],
+        "pixel_count": 12, "status": "confirmed_overlap",
+        "representative": {"point": (1.25, -2.5, 60.0)},
+        "confirmation": {"minimum_confirmed_scale": 0.05},
+        "explanation": {"cells": [{
+            "cell_id": 72, "material_id": 4, "universe_id": 0,
+            "inline_comment": "sector boundary",
+            "csg_expression": "-89 101", "csg_expression_truncated": False,
+            "occurrences": [{"occurrence_key": 0x123, "parent_occurrence_key": 0x45}],
+        }], "shared_surface_ids": [89], "common_parent_occurrence_keys": [0x45]},
+    })
+
+    assert "confirmed overlap" in text
+    assert "C72, C93" in text
+    assert "(1.25, -2.5, 60)" in text
+    assert "0.05" in text
+    assert "C72 · M4 · U0 · sector boundary" in text
+    assert "O123/P45" in text
+    assert "CSG:" in text
+    assert "-89 101" in text
+    assert "Shared surfaces:** S89" in text
+    assert "Shared placement parent:** P45" in text
+
+
+def test_panel_critical_findings_are_boundary_markers_with_exact_details():
+    from aleathor.viewer.panel.presentation import (
+        critical_finding_data, critical_finding_text)
+
+    finding = {
+        "category": "transition", "subtype": "non_adjacent_transition",
+        "evidence_level": "adjacency_plus_coverage", "complete": True,
+        "universe_id": 167, "current_cell_id": 139259,
+        "after_cell_id": 140583, "source_surface_id": 140476,
+        "primary_surface_id": 140476, "connecting_surface_id": -1,
+        "uv": (-209.215343151, 742.422296618),
+        "world_point": (-209.215343151, 742.422296618, -319.937974152),
+        "source_occurrence_key": 0x123, "source_universe_occurrence_key": 0x45,
+        "owner_cell_ids": [140583], "candidate_cell_ids": [139259, 140583],
+    }
+    repeated = dict(finding, uv=(-209.216, 742.423), point_index=2)
+    data = critical_finding_data({"critical_findings": [finding, repeated]})
+
+    assert data["x"] == [-209.215343151, -209.216]
+    assert data["y"] == [742.422296618, 742.423]
+    assert data["finding_index"] == [0, 1]
+    assert data["color"] == ["#29b6f6", "#29b6f6"]
+    assert data["support_count"] == [2, 2]
+    assert "U167 · C139259 → C140583 · S140476" in data["label"][0]
+    assert "2 exact witnesses" in data["label"][0]
+
+    text = critical_finding_text(finding)
+    assert "non adjacent transition" in text
+    assert "Universe:** U167" in text
+    assert "Transition:** C139259 → C140583" in text
+    assert "S140476 / S140476" in text
+    assert "adjacency_plus_coverage" in text
+    assert "Occurrence:** O123 / UO45" in text
+
+
+def test_session_selects_a_critical_finding_without_inventing_component_area(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(16, 16)))
+    finding = {
+        "category": "overlap", "subtype": "overlap",
+        "evidence_level": "sampled_point", "complete": True,
+        "universe_id": 0, "current_cell_id": 1, "after_cell_id": -1,
+        "source_surface_id": 7, "primary_surface_id": 7,
+        "uv": (0.0, 0.0), "world_point": (0.0, 0.0, 0.0),
+        "tile_index": 0,
+    }
+    session.transition_diagnostic_report = {
+        "critical_findings": [finding, dict(finding, uv=(0.1, 0.1))],
+        "critical_tiles": [{"sources": [
+            {"kind": "transition_component", "index": 3}]}],
+    }
+
+    session.select_critical_finding(0)
+
+    assert session.diagnostic_selected_critical_index == 0
+    assert session.diagnostic_selected_component_index == -1
+    assert session.diagnostic_selected_bounds is None
+    assert "overlap · overlap" in session.diagnostic_detail_text
+    assert "Repeated exact-identity witnesses:** 2" in session.diagnostic_detail_text
+    assert "Critical tile sources:** transition component 3" in session.diagnostic_detail_text
+
+
+def test_session_rechecks_selected_critical_finding_in_its_local_universe():
+    import aleathor as ath
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    model = ath.Model()
+    primary = ath.Plane(1.0, 0.0, 0.0, 0.0, surface_id=901)
+    duplicate = ath.Plane(1.0, 0.0, 0.0, 0.0, surface_id=902)
+    model.add_cell(region=-primary, cell_id=91)
+    model.add_cell(region=+duplicate, cell_id=92)
+    retained = model.analysis.check_transition(
+        universe=0, current_cell=91, surface=901,
+        point=(0.0, 0.0, 0.0), direction=(1.0, 0.0, 0.0))
+    retained.update(
+        source_surface_id=901, uv=(0.0, 0.0),
+        world_point=(0.0, 0.0, 0.0))
+    session = SliceSession(SliceViewer(model, pixel_size=(16, 16)))
+    session.transition_diagnostic_report = {"critical_findings": [retained]}
+    session.select_critical_finding(0)
+
+    session.rerun_selected_critical_finding()
+
+    confirmation = session.diagnostic_critical_confirmation
+    assert confirmation["kind"] == "non_adjacent_transition"
+    assert confirmation["after_cell_id"] == 92
+    assert confirmation["complete"] is True
+    assert "Focused recheck:" in session.diagnostic_detail_text
+    assert "Matches retained classification:** yes" in session.diagnostic_detail_text
+    assert "Focused transition check: non_adjacent_transition" in session.status_text
+
+
+def test_bounded_viewer_diagnostics_require_an_explicit_gap_domain():
+    import aleathor as ath
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    model = ath.Model("gap domain")
+    sphere = ath.Sphere(0, 0, 0, radius=5.0)
+    model.add_cell(region=-sphere, material=1, density=1.0)
+    session = SliceSession(SliceViewer(model, pixel_size=(32, 32)))
+    session.apply(record_history=False)
+
+    session.run_bounded_diagnostics()
+    initial_gaps = [item for item in session.diagnostic_report["components"]
+                    if item["category"] == "gap"]
+    assert initial_gaps
+    assert all(item["evidence_level"] == "inconclusive" for item in initial_gaps)
+
+    session.diagnostic_required_domain = "Displayed viewport is required"
+    session.run_bounded_diagnostics()
+    declared_gaps = [item for item in session.diagnostic_report["components"]
+                      if item["category"] == "gap"]
+    assert any(item["evidence_level"].startswith("confirmed") for item in declared_gaps)
+
+    session.diagnostic_required_domain = "Custom U/V domain is required"
+    session.diagnostic_domain_u_min, session.diagnostic_domain_u_max = (-9.0, 9.0)
+    session.diagnostic_domain_v_min, session.diagnostic_domain_v_max = (-8.0, 8.0)
+    assert session._diagnostic_required_domain(session.committed_config) == (-9.0, 9.0, -8.0, 8.0)
+
+
+def test_bounded_viewer_diagnostics_cap_the_fast_grid(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(1000, 1000)))
+    assert session._diagnostic_resolution((1000, 1000)) == (256, 256)
+    session.diagnostic_max_pixels = 100
+    resolution = session._diagnostic_resolution((1000, 500))
+    assert resolution[0] * resolution[1] <= 100
+    assert resolution[0] / resolution[1] == 2.0
+
+
+def test_bounded_viewer_deep_scan_retains_the_viewport_result():
+    import aleathor as ath
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    model = ath.Model("deep scan")
+    outer = ath.Sphere(0, 0, 0, radius=5.0)
+    inner = ath.Sphere(0, 0, 0, radius=2.0)
+    model.add_cell(region=-outer, material=1, density=1.0)
+    model.add_cell(region=-inner, material=2, density=1.0)
+    session = SliceSession(SliceViewer(model, pixel_size=(32, 32)))
+    session.apply(record_history=False)
+    session.run_bounded_diagnostics()
+    viewport_report = session.diagnostic_report
+    overlap_index = next(index for index, item in enumerate(viewport_report["components"])
+                         if item["category"] == "overlap")
+
+    session.select_diagnostic_component(overlap_index)
+    session.start_deep_scan_selected_component()
+
+    assert session.diagnostic_report is viewport_report
+    assert session.deep_diagnostic_report is not None
+    assert session.deep_diagnostic_grid is not None
+    assert "Deep scan:" in session.status_text
+
+
+def test_bounded_viewer_exact_local_coverage_has_no_tile_omissions():
+    import aleathor as ath
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    model = ath.Model("exact local")
+    outer = ath.Sphere(0, 0, 0, radius=5.0)
+    inner = ath.Sphere(0, 0, 0, radius=2.0)
+    model.add_cell(region=-outer, material=1, density=1.0)
+    model.add_cell(region=-inner, material=2, density=1.0)
+    session = SliceSession(SliceViewer(model, pixel_size=(32, 32)))
+    session.apply(record_history=False)
+    session.run_bounded_diagnostics()
+    overlap_index = next(index for index, item in enumerate(session.diagnostic_report["components"])
+                         if item["category"] == "overlap")
+    session.select_diagnostic_component(overlap_index)
+    session.diagnostic_deep_mode = "Exact local coverage"
+
+    session.start_deep_scan_selected_component()
+
+    assert session.deep_diagnostic_report is not None
+    assert session.deep_diagnostic_report["incomplete"] is False
+    assert "diagnostics_incomplete" not in session.deep_diagnostic_grid
+    confirmed = next(item for item in session.deep_diagnostic_report["components"]
+                     if item["evidence_level"].startswith("confirmed"))
+    assert confirmed["explanation"] is not None
+    cards = confirmed["explanation"]["cells"]
+    assert {card["cell_id"] for card in cards} == {1, 2}
+    assert all(len(card["surface_ids"]) == 1 for card in cards)
+    assert len({surface_id for card in cards for surface_id in card["surface_ids"]}) == 2
+
+
+def test_bounded_viewer_can_deep_scan_a_selected_provisional_region(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(32, 32)))
+    session.apply(record_history=False)
+    session.run_bounded_diagnostics()
+    session.select_diagnostic_region((-2.0, 2.0, -2.0, 2.0))
+    session.diagnostic_deep_mode = "Exact local coverage"
+
+    session.start_deep_scan_selected_component()
+
+    assert session.diagnostic_selected_bounds == (-2.0, 2.0, -2.0, 2.0)
+    assert session.deep_diagnostic_report is not None
+
+
 def test_panel_view_updates_stable_bokeh_sources_for_a_new_render():
     from types import SimpleNamespace
 
@@ -548,6 +906,109 @@ def test_bokeh_plot_range_and_tap_events_call_session_once():
     plot._tap(SimpleNamespace(x=7.0, y=8.0))
 
     assert calls == []
+
+
+def test_bokeh_plot_tap_captures_an_armed_three_point_plane_input():
+    from types import SimpleNamespace
+
+    from aleathor.viewer.panel.plot import BokehSlicePlot
+
+    calls = []
+    session = SimpleNamespace(
+        capture_plane_point=lambda u, v: calls.append((u, v)) or True,
+        inspect=lambda u, v: calls.append(("inspect", u, v)),
+    )
+    plot = BokehSlicePlot(session)
+
+    plot._tap(SimpleNamespace(x=5.0, y=6.0))
+
+    assert calls == [(5.0, 6.0)]
+
+
+def test_panel_three_point_plane_builds_plane_and_accepts_plot_points(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    session.plane_mode = "Plane from 3 points"
+    session.point1_x, session.point1_y, session.point1_z = (1.0, 2.0, 3.0)
+    session.point2_x, session.point2_y, session.point2_z = (3.0, 2.0, 3.0)
+    session.point3_x, session.point3_y, session.point3_z = (1.0, 5.0, 3.0)
+
+    plane = session.draft_plane()
+
+    assert plane.origin == (1.0, 2.0, 3.0)
+    assert plane.normal[2] > 0
+    # Point 1 -> Point 2 is the displayed horizontal (U) direction.
+    assert plane.to_world(1.0, 0.0) == (2.0, 2.0, 3.0)
+    session.pick_plane_point(2)
+    assert session.capture_plane_point(4.0, 5.0) is True
+    assert (session.point2_x, session.point2_y, session.point2_z) == (4.0, 5.0, 0.0)
+    assert session.picking_plane_point == 0
+
+
+def test_panel_two_point_plane_rotates_about_the_selected_axis(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    session.plane_mode = "Plane from 2 points"
+    session.rotation_axis = "z"
+    session.point1_x, session.point1_y, session.point1_z = (1.0, 2.0, 3.0)
+    session.point2_x, session.point2_y, session.point2_z = (1.0, 4.0, 9.0)
+
+    plane = session.draft_plane()
+
+    # The Z component of Point 2 is ignored for the rotation; P1 is the
+    # origin of the Z-axis rotation and P1 -> P2 supplies its 90° angle.
+    assert plane.origin == (1.0, 2.0, 3.0)
+    assert plane.to_world(1.0, 0.0) == (1.0, 3.0, 3.0)
+
+
+def test_panel_mcnp_basis_uses_direct_u_and_v_vectors(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    session.plane_mode = "MCNP basis"
+    session.origin_x, session.origin_y, session.origin_z = (4.0, 5.0, 6.0)
+    session.mcnp_u_x, session.mcnp_u_y, session.mcnp_u_z = (0.0, 1.0, 0.0)
+    session.mcnp_v_x, session.mcnp_v_y, session.mcnp_v_z = (0.0, 0.0, 1.0)
+
+    plane = session.draft_plane()
+
+    assert plane.to_world(1.0, 0.0) == (4.0, 6.0, 6.0)
+    assert plane.to_world(0.0, 1.0) == (4.0, 5.0, 7.0)
+
+
+def test_panel_three_point_plane_rejects_collinear_points(simple_model):
+    import pytest
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    session.plane_mode = "Plane from 3 points"
+    session.point1_x, session.point1_y, session.point1_z = (0.0, 0.0, 0.0)
+    session.point2_x, session.point2_y, session.point2_z = (1.0, 1.0, 1.0)
+    session.point3_x, session.point3_y, session.point3_z = (2.0, 2.0, 2.0)
+
+    with pytest.raises(ValueError, match="non-collinear"):
+        session.draft_plane()
+
+
+def test_panel_can_flip_a_custom_plane_normal(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    session.normal_x, session.normal_y, session.normal_z = (1.0, -2.0, 3.0)
+    origin = session.origin
+
+    session.flip_custom_plane_normal()
+
+    assert session.origin == origin
+    assert (session.normal_x, session.normal_y, session.normal_z) == (-1.0, 2.0, -3.0)
 
 
 def test_bokeh_plot_uses_responsive_equal_aspect_image_ranges(simple_model):
@@ -1079,11 +1540,14 @@ def test_selection_region_has_stable_height_and_internal_scrolling(simple_model)
     layout = component.__panel__()
     view = component._bokeh_view
     selection = view.selection_bar
-    content = selection.objects[1]
+    selection_column, legend_column = selection.objects
+    content = selection_column.objects[1]
 
     assert selection.height == SELECTION_BAR_HEIGHT
     assert content.height == SELECTION_CONTENT_HEIGHT
     assert "aleathor-panel-selection-content" in content.css_classes
+    assert "aleathor-panel-selection-column" in selection_column.css_classes
+    assert "aleathor-panel-color-legend" in legend_column.css_classes
     assert selection not in view.rail.objects
     assert selection not in view.stage.objects
     assert layout.objects[-1] is selection
@@ -1292,6 +1756,59 @@ def test_density_colors_are_continuous_and_exclude_void_pixels():
     assert tuple(image[0, 0]) == (0, 0, 0, 0)
     assert not np.array_equal(image[0, 1], image[0, 2])
     assert [entry.value for entry in legend] == [1.0, 2.0]
+
+
+def test_color_legend_view_pages_categorical_ids_and_uses_shared_continuous_gradient():
+    from types import SimpleNamespace
+
+    from aleathor.viewer.colors import CONTINUOUS_COLOR_STOPS, LegendEntry
+    from aleathor.viewer.panel.presentation import color_legend_view
+
+    categorical = SimpleNamespace(
+        color_by="cell",
+        legend=[LegendEntry(value=value, label=str(value), color=(1, 2, 3, 255)) for value in range(52)],
+    )
+    second_page = color_legend_view(categorical, page=1, page_size=50)
+    assert second_page["kind"] == "categorical"
+    assert second_page["total"] == 52
+    assert "C50" in second_page["html"]
+    assert "C49" not in second_page["html"]
+
+    match = color_legend_view(categorical, search="51")
+    assert match["total"] == 1
+    assert "C51" in match["html"]
+
+    continuous = SimpleNamespace(
+        color_by="density",
+        legend=[LegendEntry(value=1.0, label="1", color=(0, 0, 0, 255)),
+                LegendEntry(value=2.0, label="2", color=(0, 0, 0, 255))],
+    )
+    colorbar = color_legend_view(continuous)
+    assert colorbar["kind"] == "continuous"
+    assert "rgb({},{},{})".format(*CONTINUOUS_COLOR_STOPS[0]) in colorbar["html"]
+    assert "rgb({},{},{})".format(*CONTINUOUS_COLOR_STOPS[-1]) in colorbar["html"]
+
+
+def test_panel_filter_restricts_categorical_legend_to_displayed_values():
+    import numpy as np
+
+    from aleathor.viewer.colors import LegendEntry
+    from aleathor.viewer.config import FilterConfig
+    from aleathor.viewer.panel.filtering import apply_filter
+    from aleathor.viewer.render import RenderResult, RenderStats
+
+    result = RenderResult(
+        request_id=1, image_rgba=np.full((1, 3, 4), 255, dtype=np.uint8),
+        extent=(0.0, 3.0, 0.0, 1.0),
+        legend=[LegendEntry(value=value, label=str(value), color=(value, 0, 0, 255)) for value in (1, 2, 3)],
+        stats=RenderStats(elapsed_s=0.0, resolution=(3, 1), cells_sampled=3), color_by="material",
+    )
+    grid = {"material_ids": np.array([1, 2, 3], dtype=np.intc)}
+    filtered = apply_filter(result, FilterConfig("Material", "Include", (2,)), grid)
+
+    assert [entry.value for entry in filtered.legend] == [2]
+    assert filtered.image_rgba[0, 0, 3] == 0
+    assert filtered.image_rgba[0, 1, 3] == 255
 
 
 def test_viewer_collect_mode_and_marker_clear(simple_model):

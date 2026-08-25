@@ -587,6 +587,33 @@ class TestPlotRaySliceSegments:
         assert ax is not None
         plt.close('all')
 
+    @pytest.mark.parametrize("error_mode", ["coverage", "both"])
+    def test_coverage_error_modes(self, simple_model, bounds_xy, error_mode):
+        import matplotlib.pyplot as plt
+        from aleathor.plotting import plot_ray_slice, plot_ray_slice_segments
+
+        segments = plot_ray_slice_segments(
+            simple_model, axis="z", value=0, bounds=bounds_xy, n_rays=16,
+            error_mode=error_mode)
+        raster = plot_ray_slice(
+            simple_model, axis="z", value=0, bounds=bounds_xy,
+            resolution=(16, 16), error_mode=error_mode)
+
+        assert segments is not None and raster is not None
+        plt.close('all')
+
+    def test_coverage_error_mode_accepts_explicit_domain(self, simple_model, bounds_xy):
+        import matplotlib.pyplot as plt
+        from aleathor.plotting import plot_ray_slice
+
+        ax = plot_ray_slice(
+            simple_model, axis="z", value=0, bounds=bounds_xy,
+            resolution=(16, 16), error_mode="coverage",
+            coverage_domain=(-5.0, 5.0))
+
+        assert ax is not None
+        plt.close('all')
+
     def test_invalid_error_mode_raises(self, simple_model, bounds_xy):
         from aleathor.plotting import plot_ray_slice_segments
 

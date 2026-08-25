@@ -82,6 +82,138 @@ static PyObject* AleaTHORSystem_find_all_cells(AleaTHORSystemObject* self, PyObj
     return list;
 }
 
+/* Complete diagnostic ownership query. Unlike find_all_cells(), this always
+ * uses the recursive coverage resolver and retains occurrence-parent links. */
+static PyObject* coverage_hit_dict(const alea_cell_hit_t* hit,
+                                   uint64_t occurrence_key,
+                                   uint64_t parent_key) {
+    return Py_BuildValue(
+        "{s:i,s:i,s:i,s:i,s:i,s:i,s:d,s:d,s:d,s:i,s:K,s:K}",
+        "cell_id", hit->cell_id, "cell_index", hit->cell_index,
+        "material_id", hit->material_id, "universe_id", hit->universe_id,
+        "fill_universe", hit->fill_universe, "depth", hit->depth,
+        "local_x", hit->local_x, "local_y", hit->local_y,
+        "local_z", hit->local_z,
+        "resolution_flags", (int)hit->resolution_flags,
+        "occurrence_key", (unsigned long long)occurrence_key,
+        "parent_occurrence_key", (unsigned long long)parent_key);
+}
+
+static const char* point_coverage_kind_name(alea_point_coverage_kind_t kind) {
+    switch (kind) {
+        case ALEA_POINT_COVERAGE_UNIQUE: return "unique";
+        case ALEA_POINT_COVERAGE_GAP: return "gap";
+        case ALEA_POINT_COVERAGE_OVERLAP: return "overlap";
+        case ALEA_POINT_COVERAGE_UNDEFINED_FILL: return "undefined_fill";
+        case ALEA_POINT_COVERAGE_UNRESOLVED: return "unresolved";
+    }
+    return "unresolved";
+}
+
+static PyObject* AleaTHORSystem_find_all_cells_coverage(
+    AleaTHORSystemObject* self, PyObject* args, PyObject* kwds) {
+    double x, y, z;
+    Py_ssize_t max_hits = 256;
+    int universe_id = 0;
+    int universe_depth = -1;
+    static char* kwlist[] = {
+        "x", "y", "z", "max_hits", "universe_id", "universe_depth", NULL
+    };
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "ddd|nii", kwlist,
+                                     &x, &y, &z, &max_hits,
+                                     &universe_id, &universe_depth))
+        return NULL;
+    if (!self->sys) {
+        PyErr_SetString(PyExc_RuntimeError, "System not initialized");
+        return NULL;
+    }
+    if (max_hits <= 0 || max_hits > 16384) {
+        PyErr_SetString(PyExc_ValueError, "max_hits must be between 1 and 16384");
+        return NULL;
+    }
+    if (ensure_query_acceleration(self) < 0) return NULL;
+
+    const size_t capacity = (size_t)max_hits;
+    alea_cell_hit_t* hits = PyMem_Malloc(capacity * sizeof(*hits));
+    uint64_t* occurrence_keys = PyMem_Malloc(capacity * sizeof(*occurrence_keys));
+    uint64_t* parent_keys = PyMem_Malloc(capacity * sizeof(*parent_keys));
+    uint8_t* owner_mask = PyMem_Calloc(capacity, sizeof(*owner_mask));
+    if (!hits || !occurrence_keys || !parent_keys || !owner_mask) {
+        PyMem_Free(hits); PyMem_Free(occurrence_keys); PyMem_Free(parent_keys);
+        PyMem_Free(owner_mask);
+        return PyErr_NoMemory();
+    }
+    int nhits = alea_find_all_cells_in_universe_coverage_chain(
+        self->sys, universe_id, x, y, z,
+        hits, occurrence_keys, parent_keys, capacity);
+    if (nhits < 0) {
+        PyMem_Free(hits); PyMem_Free(occurrence_keys); PyMem_Free(parent_keys);
+        PyMem_Free(owner_mask);
+        PyErr_SetString(PyExc_RuntimeError, alea_error());
+        return NULL;
+    }
+    PyObject* list = PyList_New(nhits);
+    PyObject* owners = PyList_New(0);
+    if (!list || !owners) {
+        Py_XDECREF(list); Py_XDECREF(owners);
+        PyMem_Free(hits); PyMem_Free(occurrence_keys); PyMem_Free(parent_keys);
+        PyMem_Free(owner_mask);
+        return NULL;
+    }
+    for (int i = 0; i < nhits; i++) {
+        PyObject* hit = coverage_hit_dict(&hits[i], occurrence_keys[i], parent_keys[i]);
+        if (!hit) {
+            Py_DECREF(list); Py_DECREF(owners);
+            PyMem_Free(hits); PyMem_Free(occurrence_keys); PyMem_Free(parent_keys);
+            PyMem_Free(owner_mask);
+            return NULL;
+        }
+        PyList_SET_ITEM(list, i, hit);
+    }
+
+    const int truncated = nhits >= max_hits;
+    alea_point_coverage_classification_t classification = {
+        .kind = ALEA_POINT_COVERAGE_UNRESOLVED,
+        .target_depth = universe_depth,
+        .owner_count = 0
+    };
+    if (!truncated && alea_classify_point_coverage_chain(
+            hits, occurrence_keys, parent_keys, (size_t)nhits,
+            universe_depth, owner_mask, &classification) != 0) {
+        Py_DECREF(list); Py_DECREF(owners);
+        PyMem_Free(hits); PyMem_Free(occurrence_keys); PyMem_Free(parent_keys);
+        PyMem_Free(owner_mask);
+        PyErr_SetString(PyExc_RuntimeError, "point coverage classification failed");
+        return NULL;
+    }
+    if (!truncated) {
+        for (int i = 0; i < nhits; i++) {
+            if (!owner_mask[i]) continue;
+            PyObject* owner = coverage_hit_dict(
+                &hits[i], occurrence_keys[i], parent_keys[i]);
+            if (!owner || PyList_Append(owners, owner) != 0) {
+                Py_XDECREF(owner); Py_DECREF(list); Py_DECREF(owners);
+                PyMem_Free(hits); PyMem_Free(occurrence_keys);
+                PyMem_Free(parent_keys); PyMem_Free(owner_mask);
+                return NULL;
+            }
+            Py_DECREF(owner);
+        }
+    }
+    const char* kind = truncated ? "truncated"
+        : point_coverage_kind_name(classification.kind);
+    PyMem_Free(hits); PyMem_Free(occurrence_keys); PyMem_Free(parent_keys);
+    PyMem_Free(owner_mask);
+    return Py_BuildValue(
+        "{s:N,s:N,s:s,s:i,s:i,s:O,s:i,s:n,s:n}",
+        "hits", list, "owners", owners, "kind", kind,
+        "universe_id", universe_id,
+        "target_depth", classification.target_depth,
+        "truncated", truncated ? Py_True : Py_False,
+        "hit_count", nhits, "max_hits", max_hits,
+        "owner_count", (Py_ssize_t)classification.owner_count);
+}
+
 /* ============================================================================
  * AleaTHORSystem Methods - Set Fill
  * ============================================================================ */
@@ -152,6 +284,36 @@ static PyObject* AleaTHORSystem_cell_set_density(AleaTHORSystemObject* self, PyO
 
     if (alea_cell_set_density(self->sys, cell_index, density) < 0) {
         PyErr_Format(PyExc_IndexError, "Cell index %d out of range", cell_index);
+        return NULL;
+    }
+    Py_RETURN_NONE;
+}
+
+static PyObject* AleaTHORSystem_cell_set_importance(
+    AleaTHORSystemObject* self, PyObject* args) {
+    int cell_index;
+    const char* particle;
+    double importance;
+    if (!PyArg_ParseTuple(args, "isd", &cell_index, &particle, &importance)) return NULL;
+    mcnp_model_t* model = ensure_mcnp_sidecar(self);
+    mcnp_cell_params_t* params = model
+        ? mcnp_cell_params(model, (size_t)cell_index) : NULL;
+    if (!params || !isfinite(importance)) {
+        PyErr_SetString(PyExc_ValueError, "invalid cell index or particle importance");
+        return NULL;
+    }
+    if (strcmp(particle, "neutron") == 0) {
+        params->imp_n = importance;
+        params->has_imp_n = 1;
+    } else if (strcmp(particle, "photon") == 0) {
+        params->imp_p = importance;
+        params->has_imp_p = 1;
+    } else if (strcmp(particle, "electron") == 0) {
+        params->imp_e = importance;
+        params->has_imp_e = 1;
+    } else {
+        PyErr_SetString(PyExc_ValueError,
+                        "particle must be 'neutron', 'photon', or 'electron'");
         return NULL;
     }
     Py_RETURN_NONE;
@@ -396,7 +558,7 @@ static PyObject* AleaTHORSystem_tighten_all_bboxes(AleaTHORSystemObject* self, P
  * AleaTHORSystem Methods - CSG Simplification
  * ============================================================================ */
 
-static PyObject* AleaTHORSystem_flatten_all_cells(AleaTHORSystemObject* self, PyObject* Py_UNUSED(ignored)) {
+static PyObject* AleaTHORSystem_simplify_all_cells(AleaTHORSystemObject* self, PyObject* Py_UNUSED(ignored)) {
     if (!self->sys) {
         PyErr_SetString(PyExc_RuntimeError, "System not initialized");
         return NULL;
@@ -407,7 +569,7 @@ static PyObject* AleaTHORSystem_flatten_all_cells(AleaTHORSystemObject* self, Py
 
     sighandler_func old_sigint = install_sigint();
     Py_BEGIN_ALLOW_THREADS
-    alea_flatten_all_cells(self->sys, &stats);
+    alea_simplify_and_prune_cells(self->sys, &stats);
     Py_END_ALLOW_THREADS
     if (restore_sigint(old_sigint)) return NULL;
 
@@ -428,6 +590,35 @@ static PyObject* AleaTHORSystem_flatten_all_cells(AleaTHORSystemObject* self, Py
         "union_common_factors",     (Py_ssize_t)stats.union_common_factors,
         "union_branches_subsumed",  (Py_ssize_t)stats.union_branches_subsumed
     );
+}
+
+static PyObject* AleaTHORSystem_carve_universe(AleaTHORSystemObject* self,
+                                                 PyObject* args,
+                                                 PyObject* kwds) {
+    int universe_id;
+    unsigned int carve_root;
+    int simplify = 1;
+    int cell_limit = -1;
+    static char* kwlist[] = {"universe_id", "carve_root", "simplify", "cell_limit", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "iI|pi", kwlist,
+                                     &universe_id, &carve_root, &simplify,
+                                     &cell_limit)) {
+        return NULL;
+    }
+    if (!self->sys) {
+        PyErr_SetString(PyExc_RuntimeError, "System not initialized");
+        return NULL;
+    }
+
+    int modified = 0, removed = 0;
+    if (alea_carve_universe(self->sys, universe_id,
+                            (alea_node_id_t)carve_root, simplify, cell_limit,
+                            &modified, &removed) < 0) {
+        PyErr_SetString(PyExc_RuntimeError, alea_error());
+        return NULL;
+    }
+    return Py_BuildValue("{s:i,s:i}", "modified", modified,
+                         "removed", removed);
 }
 
 /* ============================================================================
@@ -707,4 +898,69 @@ static PyObject* AleaTHORSystem_node_tree(AleaTHORSystemObject* self, PyObject* 
         return NULL;
     }
     return build_node_tree(self->sys, (alea_node_id_t)node_id);
+}
+
+/* A bounded CSG-leaf receipt for interactive explanations. */
+static PyObject* AleaTHORSystem_cell_surface_ids(
+    AleaTHORSystemObject* self, PyObject* args, PyObject* kwds) {
+    Py_ssize_t cell_index, max_surfaces = 32, max_nodes = 256;
+    static char* kwlist[] = {"cell_index", "max_surfaces", "max_nodes", NULL};
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "n|nn", kwlist,
+                                     &cell_index, &max_surfaces, &max_nodes)) return NULL;
+    if (!self->sys) { PyErr_SetString(PyExc_RuntimeError, "System not initialized"); return NULL; }
+    if (cell_index < 0 || max_surfaces <= 0 || max_nodes <= 0 ||
+        max_surfaces > 4096 || max_nodes > 65536) {
+        PyErr_SetString(PyExc_ValueError, "invalid bounded cell-surface limits");
+        return NULL;
+    }
+    alea_cell_info_t info;
+    if (alea_cell_get_info(self->sys, (size_t)cell_index, &info) < 0) {
+        PyErr_Format(PyExc_IndexError, "Cell index %zd out of range", cell_index);
+        return NULL;
+    }
+    PyObject* result = PyDict_New();
+    PyObject* ids = PyList_New(0);
+    if (!result || !ids) { Py_XDECREF(result); Py_XDECREF(ids); return NULL; }
+    alea_node_id_t* stack = PyMem_Malloc((size_t)max_nodes * sizeof(*stack));
+    int* seen = PyMem_Malloc((size_t)max_surfaces * sizeof(*seen));
+    if (!stack || !seen) {
+        PyMem_Free(stack); PyMem_Free(seen); Py_DECREF(ids); Py_DECREF(result);
+        return PyErr_NoMemory();
+    }
+    Py_ssize_t top = 0, count = 0, visited = 0;
+    int truncated = 0;
+    if (info.root != ALEA_NODE_ID_INVALID) stack[top++] = info.root;
+    while (top > 0) {
+        if (visited >= max_nodes) { truncated = 1; break; }
+        alea_node_id_t node = stack[--top];
+        visited++;
+        alea_operation_t operation = alea_node_operation(self->sys, node);
+        if (operation == ALEA_OP_PRIMITIVE) {
+            int surface_id = alea_node_surface_id(self->sys, node);
+            int duplicate = 0;
+            for (Py_ssize_t i = 0; i < count; i++)
+                if (seen[i] == surface_id) { duplicate = 1; break; }
+            if (!duplicate) {
+                if (count >= max_surfaces) { truncated = 1; break; }
+                seen[count++] = surface_id;
+                PyObject* value = PyLong_FromLong(surface_id);
+                if (!value || PyList_Append(ids, value) < 0) {
+                    Py_XDECREF(value); PyMem_Free(stack); PyMem_Free(seen);
+                    Py_DECREF(ids); Py_DECREF(result); return NULL;
+                }
+                Py_DECREF(value);
+            }
+            continue;
+        }
+        int children = operation == ALEA_OP_COMPLEMENT ? 1 : 2;
+        if (top + children > max_nodes) { truncated = 1; break; }
+        stack[top++] = alea_node_left(self->sys, node);
+        if (children == 2) stack[top++] = alea_node_right(self->sys, node);
+    }
+    PyMem_Free(stack); PyMem_Free(seen);
+    PyDict_SetItemString(result, "surface_ids", ids);
+    PyDict_SetItemString(result, "visited_nodes", PyLong_FromSsize_t(visited));
+    PyDict_SetItemString(result, "truncated", PyBool_FromLong(truncated));
+    Py_DECREF(ids);
+    return result;
 }

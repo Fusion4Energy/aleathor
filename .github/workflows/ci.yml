@@ -14,6 +14,37 @@ env:
   MPLBACKEND: Agg
 
 jobs:
+  public-api-boundary:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - name: Enforce libalea public API boundary
+        shell: bash
+        run: |
+          set -euo pipefail
+          if rg -n '#include\s*[<"](core|util|raycast|slice|mcnp|openmc)/' src/aleathor/_binding; then
+            echo "Binding source must not include libalea internal headers." >&2
+            exit 1
+          fi
+          if rg -n 'extern\s+.*\balea_[A-Za-z0-9_]+\s*\(' src/aleathor/_binding; then
+            echo "Binding source must not forward-declare libalea symbols." >&2
+            exit 1
+          fi
+          if rg -n -- '->(segments|hits)' src/aleathor/_binding; then
+            echo "Binding source must not dereference opaque raycast results." >&2
+            exit 1
+          fi
+          if rg -n -- 'model->(sys|owns_sys)' src/aleathor/_binding; then
+            echo "Binding source must use model ownership accessors." >&2
+            exit 1
+          fi
+          if rg -n 'csrc/libalea/src' setup.py; then
+            echo "The extension must compile with only libalea public headers." >&2
+            exit 1
+          fi
+
   test-linux:
     runs-on: ubuntu-latest
     strategy:

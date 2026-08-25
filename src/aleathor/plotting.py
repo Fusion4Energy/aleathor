@@ -170,8 +170,9 @@ _COLOR_BY_ALIASES = {
     'fill': 'fill',
     'fill_universe': 'fill',
     'fill_universe_id': 'fill',
-    'importance': 'importance',
-    'importances': 'importance',
+    'importance:neutron': 'importance:neutron',
+    'importance:photon': 'importance:photon',
+    'importance:electron': 'importance:electron',
 }
 
 _COLOR_BY_GRID_KEYS = {
@@ -180,7 +181,9 @@ _COLOR_BY_GRID_KEYS = {
     'density': 'densities',
     'universe': 'universe_ids',
     'fill': 'fill_universe_ids',
-    'importance': 'importances',
+    'importance:neutron': 'importance_neutron',
+    'importance:photon': 'importance_photon',
+    'importance:electron': 'importance_electron',
 }
 
 _COLOR_BY_LABELS = {
@@ -189,10 +192,15 @@ _COLOR_BY_LABELS = {
     'density': 'Density',
     'universe': 'Universe ID',
     'fill': 'Fill Universe ID',
-    'importance': 'Importance',
+    'importance:neutron': 'Neutron Importance',
+    'importance:photon': 'Photon Importance',
+    'importance:electron': 'Electron Importance',
 }
 
-_CONTINUOUS_COLOR_FIELDS = {'density', 'importance'}
+_CONTINUOUS_COLOR_FIELDS = {
+    'density', 'importance:neutron', 'importance:photon',
+    'importance:electron',
+}
 _CATEGORICAL_COLOR_FIELDS = {'cell', 'material', 'universe', 'fill'}
 
 
@@ -223,7 +231,10 @@ def _add_color_by_fields(model: 'Model', grid_result: Dict[str, Any]) -> None:
     densities = np.zeros(unique.size, dtype=float)
     universe_ids = np.full(unique.size, -1, dtype=np.intc)
     fill_universe_ids = np.zeros(unique.size, dtype=np.intc)
-    importances = np.zeros(unique.size, dtype=float)
+    importances = {
+        particle: np.zeros(unique.size, dtype=float)
+        for particle in ('neutron', 'photon', 'electron')
+    }
 
     for index, cell_id in enumerate(unique):
         if cell_id < 0:
@@ -235,12 +246,15 @@ def _add_color_by_fields(model: 'Model', grid_result: Dict[str, Any]) -> None:
         densities[index] = getattr(cell, 'density', 0.0)
         universe_ids[index] = getattr(cell, 'universe', -1)
         fill_universe_ids[index] = getattr(cell, 'fill', 0) or 0
-        importances[index] = getattr(cell, 'importance', 1.0)
+        importance = cell.importance
+        for particle, values in importances.items():
+            values[index] = importance[particle]
 
     grid_result.setdefault('densities', densities[inverse])
     grid_result.setdefault('universe_ids', universe_ids[inverse])
     grid_result.setdefault('fill_universe_ids', fill_universe_ids[inverse])
-    grid_result.setdefault('importances', importances[inverse])
+    for particle, values in importances.items():
+        grid_result.setdefault(f'importance_{particle}', values[inverse])
 
 
 def _categorical_image_data(masked_data):
@@ -578,6 +592,7 @@ def plot_ray_slice(model: 'Model', axis: str = 'z', value: float = 0,
                    show_undefined_fill: bool = False,
                    undefined_fill_color: str = 'magenta',
                    universe_depth: int = -1,
+                   coverage_domain: Optional[Tuple[float, float]] = None,
                    plane: Optional['SlicePlane'] = None,
                    ax=None) -> 'Axes':
     """Plot a 2D slice reconstructed from native compact ray segments.
@@ -594,10 +609,16 @@ def plot_ray_slice(model: 'Model', axis: str = 'z', value: float = 0,
         color_by: ``'cell'`` or ``'material'``.
         error_mode: ``'none'`` disables ray diagnostics. ``'bidirectional'``
             compares the native forward and reverse traces and outlines
-            intervals with different resolved owners.
-        overlap_color: Color for bidirectional disagreement contours.
-        error_contour_style: Line style for bidirectional disagreement
-            contours.
+            intervals with different resolved owners; that is a trace-consistency
+            signal, not a geometry verdict, because both directions can agree on
+            the same incomplete ownership. ``'coverage'`` runs the
+            complete-coverage sweep, which is the check that reports gaps and
+            overlaps. ``'both'`` runs each of them.
+        coverage_domain: ``(u_min, u_max)`` range in which ownership is
+            required for ``error_mode`` values that include coverage. Defaults
+            to the plotted U bounds.
+        overlap_color: Color for diagnostic interval contours.
+        error_contour_style: Line style for diagnostic interval contours.
         plane: Optional arbitrary :class:`SlicePlane`. Its coordinate labels
             are ``U`` and ``V``.
         show_undefined_fill: Outline undefined-fill regions (segments whose
@@ -612,57 +633,81 @@ def plot_ray_slice(model: 'Model', axis: str = 'z', value: float = 0,
         raise ImportError("matplotlib and numpy are required for plotting")
     if color_by not in ('material', 'cell'):
         raise ValueError("color_by must be 'material' or 'cell'")
-    if error_mode not in ('none', 'bidirectional'):
-        raise ValueError("error_mode must be 'none' or 'bidirectional'")
+    if error_mode not in ('none', 'bidirectional', 'coverage', 'both'):
+        raise ValueError("error_mode must be 'none', 'bidirectional', 'coverage', or 'both'")
     if plane is None and axis not in ('x', 'y', 'z'):
         raise ValueError("axis must be 'x', 'y', or 'z'")
     nu, nv = (resolution, resolution) if isinstance(resolution, int) else resolution
     u_min, u_max, v_min, v_max = bounds
     if nu < 1 or nv < 1 or u_max <= u_min or v_max <= v_min:
         raise ValueError("resolution must be positive and bounds must increase")
-    from .viewer.ray_slice import trace_ray_slice, validate_ray_slice
+    from .viewer.ray_slice import trace_ray_slice, trace_ray_slice_grid, validate_ray_slice
     from .viewer.plane import SlicePlane
 
     slice_plane = plane or SlicePlane.from_axis(axis, value)
     validation = None
-    if error_mode == 'bidirectional':
+    if error_mode != 'none':
         validation = validate_ray_slice(
             model, slice_plane, bounds, n_rays=nv,
-            universe_depth=universe_depth)
+            universe_depth=universe_depth,
+            **_ray_slice_validation_kwargs(error_mode, coverage_domain, bounds))
         ray_slice = validation.render
     else:
-        ray_slice = trace_ray_slice(
-            model, slice_plane, bounds, n_rays=nv,
-            universe_depth=universe_depth)
+        if hasattr(getattr(model, "_sys", None), "trace_ray_slice_grid"):
+            grid = trace_ray_slice_grid(
+                model, slice_plane, bounds, nu=nu, nv=nv,
+                universe_depth=universe_depth)
+        else:
+            # Reference fallback for an older binary extension.
+            from .viewer.render import ray_slice_grid
+            grid = ray_slice_grid(trace_ray_slice(
+                model, slice_plane, bounds, n_rays=nv,
+                universe_depth=universe_depth), nu)
     labels = _ray_slice_axis_labels(slice_plane)
-    values = np.zeros((nv, nu), dtype=int)
-    cell_values = np.full((nv, nu), -1, dtype=int)
-    errors = (np.zeros((nv, nu), dtype=np.uint8)
-              if show_undefined_fill or validation is not None else None)
-    display_values = ray_slice.display_values(color_by)
-    du = (u_max - u_min) / nu
-    for row in range(ray_slice.row_count):
-        for index in range(*ray_slice.row_slice(row).indices(ray_slice.segment_count)):
-            if ray_slice.projected_cell_ids[index] < 0:
-                continue
-            left, right = ray_slice.u_enter[index], ray_slice.u_exit[index]
-            lo = max(0, int(np.ceil((left - u_min) / du - 0.5)))
-            hi = min(nu, int(np.ceil((right - u_min) / du - 0.5)))
-            if hi > lo:
-                cell_values[row, lo:hi] = ray_slice.projected_cell_ids[index]
-                if color_by != 'material' or ray_slice.projected_material_ids[index] != 0:
-                    values[row, lo:hi] = display_values[index]
-                if errors is not None and ray_slice.resolution_flags[index] & 0x1:
-                    errors[row, lo:hi] = GRID_ERROR_UNDEFINED_FILL
-        if validation is not None:
-            for index in _ray_slice_validation_row(validation, row):
-                if not validation.flags[index] & RAY_SLICE_DIAG_FAST_DIRECTION_MISMATCH:
+    if validation is None:
+        values = np.asarray(grid[f"{color_by}_ids"]).reshape((nv, nu)).copy()
+        cell_values = np.asarray(grid["cell_ids"]).reshape((nv, nu))
+        if color_by == 'cell':
+            values[cell_values < 0] = 0
+        errors = (np.asarray(grid["errors"]).reshape((nv, nu))
+                  if show_undefined_fill else None)
+    else:
+        values = np.zeros((nv, nu), dtype=int)
+        cell_values = np.full((nv, nu), -1, dtype=int)
+        errors = np.zeros((nv, nu), dtype=np.uint8)
+        display_values = ray_slice.display_values(color_by)
+        du = (u_max - u_min) / nu
+        for row in range(ray_slice.row_count):
+            for index in range(*ray_slice.row_slice(row).indices(ray_slice.segment_count)):
+                if ray_slice.projected_cell_ids[index] < 0:
+                    continue
+                left, right = ray_slice.u_enter[index], ray_slice.u_exit[index]
+                lo = max(0, int(np.ceil((left - u_min) / du - 0.5)))
+                hi = min(nu, int(np.ceil((right - u_min) / du - 0.5)))
+                if hi > lo:
+                    cell_values[row, lo:hi] = ray_slice.projected_cell_ids[index]
+                    if color_by != 'material' or ray_slice.projected_material_ids[index] != 0:
+                        values[row, lo:hi] = display_values[index]
+                    if ray_slice.resolution_flags[index] & 0x1:
+                        errors[row, lo:hi] = GRID_ERROR_UNDEFINED_FILL
+    if validation is not None:
+        flag_mask = _ray_slice_error_flag_mask(error_mode)
+        dv = (v_max - v_min) / nv
+        for row, indices in _ray_slice_validation_rows(validation, nv, v_min, dv):
+            for index in indices:
+                flags = int(validation.flags[index])
+                if not flags & flag_mask:
                     continue
                 left, right = validation.u_enter[index], validation.u_exit[index]
                 lo = max(0, int(np.ceil((left - u_min) / du - 0.5)))
                 hi = min(nu, int(np.ceil((right - u_min) / du - 0.5)))
                 if hi > lo:
-                    errors[row, lo:hi] = GRID_ERROR_OVERLAP
+                    # A gap is unowned space, which the shared grid contract
+                    # reports as UNDEFINED rather than as an overlap.
+                    errors[row, lo:hi] = (
+                        GRID_ERROR_UNDEFINED
+                        if flags & RAY_SLICE_DIAG_COVERAGE_GAP & flag_mask
+                        else GRID_ERROR_OVERLAP)
     data = np.ma.masked_equal(values, 0)
     image, categories = _categorical_image_data(data)
     from matplotlib.colors import BoundaryNorm, ListedColormap
@@ -697,6 +742,7 @@ def plot_ray_slice_segments(model: 'Model', axis: str = 'z', value: float = 0,
                             error_mode: str = 'none', overlap_color: str = 'red',
                             error_contour_style: str = 'dashed',
                             universe_depth: int = -1,
+                            coverage_domain: Optional[Tuple[float, float]] = None,
                             show_legend: bool = False,
                             plane: Optional['SlicePlane'] = None,
                             ax=None) -> 'Axes':
@@ -721,13 +767,18 @@ def plot_ray_slice_segments(model: 'Model', axis: str = 'z', value: float = 0,
             ``'material'``. ``None`` preserves the default ``'cell'``.
         error_mode: ``'none'`` disables ray diagnostics. ``'bidirectional'``
             outlines intervals where native forward and reverse traces select
-            different owners.
-        overlap_color: Color for bidirectional disagreement outlines.
-        error_contour_style: Line style for bidirectional disagreement
-            outlines.
+            different owners, which is a trace-consistency signal rather than a
+            geometry verdict. ``'coverage'`` runs the complete-coverage sweep,
+            which is the check that reports gaps and overlaps. ``'both'`` runs
+            each of them.
+        overlap_color: Color for diagnostic interval outlines.
+        error_contour_style: Line style for diagnostic interval outlines.
         universe_depth: Hierarchy depth to display. ``-1`` selects the leaf;
             ``0`` selects the root cell; positive values select that depth,
             falling back to the deepest available path entry.
+        coverage_domain: ``(u_min, u_max)`` range in which ownership is
+            required for ``error_mode`` values that include coverage. Defaults
+            to the plotted U bounds.
         show_legend: Show categorical cell/material legend.
         plane: Optional arbitrary :class:`SlicePlane`. When provided, it
             supersedes ``axis`` and ``value`` and uses ``U``/``V`` labels.
@@ -741,8 +792,8 @@ def plot_ray_slice_segments(model: 'Model', axis: str = 'z', value: float = 0,
         contour_by = 'cell'
     if contour_by not in ('material', 'cell'):
         raise ValueError("contour_by must be 'material', 'cell', or None")
-    if error_mode not in ('none', 'bidirectional'):
-        raise ValueError("error_mode must be 'none' or 'bidirectional'")
+    if error_mode not in ('none', 'bidirectional', 'coverage', 'both'):
+        raise ValueError("error_mode must be 'none', 'bidirectional', 'coverage', or 'both'")
     if plane is None and axis not in ('x', 'y', 'z'):
         raise ValueError("axis must be 'x', 'y', or 'z'")
     if n_rays < 1:
@@ -756,10 +807,11 @@ def plot_ray_slice_segments(model: 'Model', axis: str = 'z', value: float = 0,
 
     slice_plane = plane or SlicePlane.from_axis(axis, value)
     validation = None
-    if error_mode == 'bidirectional':
+    if error_mode != 'none':
         validation = validate_ray_slice(
             model, slice_plane, bounds, n_rays=n_rays,
-            universe_depth=universe_depth)
+            universe_depth=universe_depth,
+            **_ray_slice_validation_kwargs(error_mode, coverage_domain, bounds))
         ray_slice = validation.render
     else:
         ray_slice = trace_ray_slice(
@@ -843,7 +895,7 @@ def plot_ray_slice_segments(model: 'Model', axis: str = 'z', value: float = 0,
         if validation is not None:
             _draw_ray_slice_validation_outlines(
                 ax, validation, v_min, dv, overlap_color, contour_width,
-                error_contour_style)
+                error_contour_style, _ray_slice_error_flag_mask(error_mode))
 
     ax.set_xlim(u_min, u_max)
     ax.set_ylim(v_min, v_max)
@@ -855,20 +907,42 @@ def plot_ray_slice_segments(model: 'Model', axis: str = 'z', value: float = 0,
 
 
 def _ray_slice_validation_row(validation, row: int) -> range:
-    """Return indices for one native bidirectional-validation row."""
+    """Return interval indices for one published validation row."""
     return range(int(validation.row_offsets[row]), int(validation.row_offsets[row + 1]))
+
+
+def _ray_slice_validation_rows(validation, n_rows: int, v_min: float, dv: float):
+    """Yield ``(display_row, interval_indices)`` for every published row.
+
+    Adaptive refinement publishes extra rows between the requested ones, so a
+    published row index is not a display row index. Refined rows are placed by
+    their transverse coordinate instead.
+    """
+    coordinates = (validation.row_transverse_coordinates
+                   if getattr(validation, "is_adaptive", False) else None)
+    for row in range(validation.row_count):
+        if coordinates is None:
+            display_row = row
+        else:
+            display_row = int((float(coordinates[row]) - v_min) / dv)
+        if 0 <= display_row < n_rows:
+            yield display_row, _ray_slice_validation_row(validation, row)
 
 
 def _draw_ray_slice_validation_outlines(ax, validation, v_min: float, dv: float,
                                         color: str, width: float,
-                                        linestyle: str) -> None:
-    """Outline native forward/reverse ownership-disagreement intervals."""
+                                        linestyle: str,
+                                        flag_mask: Optional[int] = None) -> None:
+    """Outline validation intervals whose flags intersect ``flag_mask``."""
+    if flag_mask is None:
+        flag_mask = RAY_SLICE_DIAG_FAST_DIRECTION_MISMATCH
     lines = []
-    for row in range(validation.row_count):
+    for row, indices in _ray_slice_validation_rows(
+            validation, validation.render.row_count, v_min, dv):
         bottom = v_min + row * dv
         top = bottom + dv
-        for index in _ray_slice_validation_row(validation, row):
-            if not validation.flags[index] & RAY_SLICE_DIAG_FAST_DIRECTION_MISMATCH:
+        for index in indices:
+            if not validation.flags[index] & flag_mask:
                 continue
             left, right = validation.u_enter[index], validation.u_exit[index]
             lines.extend((((left, bottom), (right, bottom)),
@@ -879,6 +953,34 @@ def _draw_ray_slice_validation_outlines(ax, validation, v_min: float, dv: float,
         from matplotlib.collections import LineCollection
         ax.add_collection(LineCollection(
             lines, colors=color, linewidths=width, linestyles=linestyle))
+
+
+def _ray_slice_validation_kwargs(error_mode: str, coverage_domain, bounds):
+    """Translate a plotting ``error_mode`` into validate_ray_slice arguments."""
+    if error_mode not in ('bidirectional', 'coverage', 'both'):
+        raise ValueError("error_mode must be 'none', 'bidirectional', 'coverage', or 'both'")
+    wants_coverage = error_mode in ('coverage', 'both')
+    kwargs = {'bidirectional': error_mode in ('bidirectional', 'both'),
+              'coverage': wants_coverage}
+    if wants_coverage:
+        # The viewport is an observation window, not a validation domain, so
+        # the domain is stated explicitly. Defaulting it to the plotted U range
+        # is this layer's choice: it is what "show me gaps in this view" means.
+        u_min, u_max = bounds[0], bounds[1]
+        kwargs['coverage_domain'] = (
+            (float(u_min), float(u_max)) if coverage_domain is None
+            else (float(coverage_domain[0]), float(coverage_domain[1])))
+    return kwargs
+
+
+def _ray_slice_error_flag_mask(error_mode: str) -> int:
+    """Interval flags that a given ``error_mode`` should outline."""
+    mask = 0
+    if error_mode in ('bidirectional', 'both'):
+        mask |= RAY_SLICE_DIAG_FAST_DIRECTION_MISMATCH
+    if error_mode in ('coverage', 'both'):
+        mask |= RAY_SLICE_DIAG_COVERAGE_FINDINGS
+    return mask
 
 
 def _ray_slice_axis_labels(plane: 'SlicePlane') -> Tuple[str, str]:
@@ -1240,7 +1342,8 @@ def plot_slice_filled(grid_result: Dict[str, Any],
         cmap: Colormap name for geometry fill
         color_by: Field used for geometry coloring. Supported values are
             ``'cell'``, ``'material'``, ``'density'``, ``'universe'``,
-            ``'fill'``, and ``'importance'``.
+            ``'fill'``, ``'importance:neutron'``, ``'importance:photon'``,
+            and ``'importance:electron'``.
         show_colorbar: Show a scalar colorbar for continuous fields or overlay
             data. Not valid for categorical fields; use ``show_legend``.
         colorbar_orientation: ``'horizontal'`` or ``'vertical'``.
@@ -1440,6 +1543,13 @@ def plot_slice_filled(grid_result: Dict[str, Any],
     errors = None
     if 'errors' in grid_result:
         errors = np.asarray(grid_result['errors']).reshape(n_vert, n_horiz)
+        if 'provisional_mask' in grid_result:
+            # A bounded refinement deliberately leaves these pixels
+            # inconclusive.  In particular, do not draw a gap/overlap contour
+            # from the fast-grid value: an unexamined candidate may own it.
+            provisional = np.asarray(grid_result['provisional_mask'],
+                                     dtype=bool).reshape(n_vert, n_horiz)
+            errors = np.where(provisional, GRID_ERROR_OK, errors)
         if not show_undefined_fill:
             # Undefined-fill pixels keep their container color; without the
             # overlay they are treated as ordinary resolved pixels.
@@ -1759,6 +1869,51 @@ def plot_validation_overlay(ax, result, *, axis=None, value=None, origin=None,
     return ax
 
 
+def plot_validation_components(ax, result, *, axis=None, value=None, origin=None,
+                               normal=None, up=None, max_components=None,
+                               include_inconclusive=True, size=55, legend=False):
+    """Overlay one marker per causal validation component.
+
+    Unlike :func:`plot_validation_overlay`, this draws compact component
+    representatives rather than every raw boundary sample. ``max_components``
+    applies only to what is rendered; use ``result.component_report()`` to
+    inspect the corresponding omitted-component count.
+    """
+    if not HAS_MATPLOTLIB:
+        raise ImportError("matplotlib is required for plotting")
+    if not hasattr(result, "components"):
+        raise TypeError("result must be a ValidationResult")
+    o, u_axis, v_axis = _validation_plane_basis(axis, value, origin, normal, up)
+    grouped: Dict[str, list] = {}
+    for component in result.components(max_components=max_components):
+        if component.get("category") == "inconclusive" and not include_inconclusive:
+            continue
+        representative = component.get("representative", {})
+        point = representative.get("sample_point") or representative.get("crossing_point")
+        if point is None:
+            continue
+        p = np.asarray(point, dtype=float) - o
+        category = component.get("category", "inconclusive")
+        grouped.setdefault(category, []).append((float(np.dot(p, u_axis)),
+                                                 float(np.dot(p, v_axis))))
+    styles = {
+        "overlap": dict(marker="o", color="darkorange", facecolors="none", label="overlap"),
+        "gap": dict(marker="x", color="crimson", label="gap"),
+        "inconclusive": dict(marker="s", color="gray", alpha=0.5,
+                              facecolors="none", label="inconclusive"),
+    }
+    drawn = False
+    for category, points in grouped.items():
+        style = dict(styles.get(category, dict(marker=".", color="black", label=category)))
+        label = style.pop("label", category)
+        ax.scatter([point[0] for point in points], [point[1] for point in points],
+                   s=size, label=label, zorder=6, **style)
+        drawn = True
+    if legend and drawn:
+        ax.legend(loc="upper right", fontsize=8)
+    return ax
+
+
 # Map validator error types to the two error-line kinds understood by
 # _draw_error_lines ('overlap' -> overlap_color, anything else -> undefined).
 # Ambiguous boundaries are warnings, not definite errors, so they are excluded
@@ -2013,6 +2168,54 @@ def plot_validation_error_lines(ax, result, *, axis=None, value=None,
     return ax
 
 
+def plot_transition_critical_findings(
+        ax, result, *, transition_color="red", inconclusive_color="orange",
+        marker="x", marker_size=48.0, line_width=1.0,
+        show_probe_extent=True, label=True):
+    """Draw compact critical-slice findings as boundary markers.
+
+    ``result`` is returned by
+    :meth:`Model.analysis.screen_slice_transitions`. Findings are markers (and
+    optionally short probe extents), never filled regions: a critical probe is
+    evidence at a boundary point, not an inferred error area.
+    """
+    if not HAS_MATPLOTLIB:
+        raise ImportError("matplotlib is required for plotting")
+    findings = result.get("critical_findings", ())
+    labelled = set()
+    for finding in findings:
+        uv = finding.get("uv")
+        if uv is None or len(uv) != 2:
+            continue
+        category = finding.get("category")
+        is_inconclusive = category == "inconclusive" or not finding.get(
+            "complete", False)
+        color = inconclusive_color if is_inconclusive else transition_color
+        legend_label = None
+        if label:
+            legend_label = "Inconclusive critical probe" if is_inconclusive \
+                else "Critical transition defect"
+            if legend_label in labelled:
+                legend_label = None
+            else:
+                labelled.add(legend_label)
+        ax.scatter([uv[0]], [uv[1]], marker=marker, s=marker_size,
+                   color=color, linewidths=line_width, zorder=8,
+                   label=legend_label)
+        if show_probe_extent:
+            radius = float(finding.get("probe_radius", 0.0))
+            if radius > 0.0:
+                # The native receipt currently publishes a world direction,
+                # while UV axes need not be world X/Y. A small isotropic ring
+                # communicates probe scale without inventing an orientation.
+                from matplotlib.patches import Circle
+                ax.add_patch(Circle(
+                    (uv[0], uv[1]), radius=radius, fill=False,
+                    edgecolor=color, linewidth=line_width, alpha=0.7,
+                    zorder=7))
+    return ax
+
+
 # =============================================================================
 # Error constants
 # =============================================================================
@@ -2030,8 +2233,15 @@ GRID_ERROR_UNDEFINED_FILL = 3  # Deepest cell is a container with no fill
                                # content here (MCNP undefined region); the
                                # pixel shows the container cell
 
-# Compact ray-slice validation flag returned by the native Python binding.
-RAY_SLICE_DIAG_FAST_DIRECTION_MISMATCH = 1
+# Compact ray-slice validation flags returned by the native Python binding.
+# Mirrors aleathor.viewer.ray_slice, which owns the authoritative definitions.
+RAY_SLICE_DIAG_FAST_DIRECTION_MISMATCH = 1 << 0
+RAY_SLICE_DIAG_COVERAGE_GAP = 1 << 1
+RAY_SLICE_DIAG_COVERAGE_OVERLAP = 1 << 2
+RAY_SLICE_DIAG_COVERAGE_UNDEFINED_FILL = 1 << 3
+RAY_SLICE_DIAG_COVERAGE_FINDINGS = (RAY_SLICE_DIAG_COVERAGE_GAP |
+                                    RAY_SLICE_DIAG_COVERAGE_OVERLAP |
+                                    RAY_SLICE_DIAG_COVERAGE_UNDEFINED_FILL)
 
 # =============================================================================
 # Curve filtering - only show true cell boundaries
@@ -2398,6 +2608,7 @@ def plot(model: 'Model',
          show_cell_labels: bool = False,
          show_material_labels: bool = False,
          show_surface_labels: bool = False,
+         surface_label_method: str = 'curves',
          label_min_pixels: int = 100,
          label_margin: int = 20,
          **kwargs):
@@ -2421,9 +2632,9 @@ def plot(model: 'Model',
         show_colors: If True, draw colored regions. If False, draw contours only.
         color_by: Field used for geometry coloring. Supported values are
             ``'cell'``, ``'material'``, ``'density'``, ``'universe'``,
-            ``'fill'``, and ``'importance'``. Defaults to ``'cell'``. Cell,
-            material, density, universe, fill, and importance values are for
-            the sampled cell selected by ``universe_depth``.
+            ``'fill'``, ``'importance:neutron'``, ``'importance:photon'``,
+            and ``'importance:electron'``. Defaults to ``'cell'``. These
+            values are for the sampled cell selected by ``universe_depth``.
         show_colorbar: Show a scalar colorbar for continuous fields or overlay
             data. Not valid for categorical fields; use ``show_legend``.
         colorbar_orientation: ``'horizontal'`` or ``'vertical'``.
@@ -2681,11 +2892,58 @@ def plot(model: 'Model',
             h_min, h_max = grid['u_min'], grid['u_max']
             v_min, v_max = grid['v_min'], grid['v_max']
 
+        surface_boxes = []
+
+        def _cluster_surface_labels(labels):
+            clusters = {}
+            for label in labels:
+                # Do not infer coincident causal provenance from a shared
+                # raster pixel.  Only the native explicit group marker may
+                # produce a stacked surface label.
+                group_key = label.get('coincident_group')
+                key = ('group', group_key) if group_key is not None else (
+                    'label', int(label['id']), int(label['px']),
+                    int(label['py']))
+                clusters.setdefault(key, []).append(label)
+            clustered = []
+            for group in clusters.values():
+                group = sorted(group, key=lambda item: item['id'])
+                if len(group) == 1:
+                    clustered.append(group[0])
+                    continue
+                label = dict(group[0])
+                label['text'] = '\n'.join(f"S{item['id']}" for item in group)
+                clustered.append(label)
+            return clustered
+
         def _draw(labels, prefix, color, id_key='id'):
             for lbl in labels:
-                wx = h_min + (lbl['px'] + 0.5) / n_h * (h_max - h_min)
-                wy = v_min + (lbl['py'] + 0.5) / n_v * (v_max - v_min)
-                ax.text(wx, wy, f"{prefix}{lbl[id_key]}",
+                px, py = float(lbl['px']), float(lbl['py'])
+                text = lbl.get('text', f"{prefix}{lbl[id_key]}")
+                display_px, display_py = px, py
+                if prefix == 'S':
+                    half_w = max(18.0, 4.0 * max(map(len, text.splitlines())) + 6.0)
+                    half_h = 9.0 * len(text.splitlines())
+                    placed = False
+                    for ox, oy in ((0, 0), (0, 18), (0, -18), (18, 0), (-18, 0),
+                                   (0, 36), (0, -36)):
+                        tx, ty = px + ox, py + oy
+                        if all(abs(tx - bx) >= half_w + bw or abs(ty - by) >= half_h + bh
+                               for bx, by, bw, bh in surface_boxes):
+                            display_px, display_py = tx, ty
+                            surface_boxes.append((tx, ty, half_w, half_h))
+                            placed = True
+                            break
+                    if not placed:
+                        continue
+                anchor_x = h_min + (px + 0.5) / n_h * (h_max - h_min)
+                anchor_y = v_min + (py + 0.5) / n_v * (v_max - v_min)
+                wx = h_min + (display_px + 0.5) / n_h * (h_max - h_min)
+                wy = v_min + (display_py + 0.5) / n_v * (v_max - v_min)
+                if prefix == 'S' and (display_px != px or display_py != py):
+                    ax.plot((anchor_x, wx), (anchor_y, wy), color=color,
+                            linewidth=1.0, alpha=0.9, zorder=4)
+                ax.text(wx, wy, text,
                         ha='center', va='center', fontsize=8,
                         color='white', fontweight='bold',
                         bbox=dict(boxstyle='round,pad=0.2',
@@ -2698,9 +2956,10 @@ def plot(model: 'Model',
             _draw(model.slice.labels(grid, min_pixels=label_min_pixels,
                                      label_by='material'), 'M', 'black')
         if show_surface_labels:
-            _draw(model.slice.surface_labels(
+            _draw(_cluster_surface_labels(model.slice.surface_labels(
                       grid, margin=label_margin,
-                      boundary_by='cell' if contour_by is None else contour_by),
+                      boundary_by='cell' if contour_by is None else contour_by,
+                      method=surface_label_method)),
                   'S', 'darkred')
 
     if save:

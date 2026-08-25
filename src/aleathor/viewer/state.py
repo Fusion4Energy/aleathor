@@ -34,6 +34,7 @@ class ViewerState:
     label_by: str = "none"
     label_min_pixels: int = 100
     show_surface_labels: bool = False
+    surface_label_method: str = "curves"
     label_font_size: int = 10
     selection: Optional[Dict[str, Any]] = None
     selected_cell_id: Optional[int] = None

@@ -350,7 +350,7 @@ The binding includes headers for all library modules:
 
 Key binding sections (organized by C API area):
 - **Cell info**: `get_cell`, `get_cell_by_index`, `get_cells` — includes lattice fields (`lat_type`, `lat_pitch`, `lat_fill`, etc.) when `lat_type != 0`
-- **CSG simplification**: `flatten_all_cells` — full simplification pass returning stats dict
+- **CSG simplification**: `simplify_all_cells` — simplifies CSG trees and removes proven-empty cells
 - **Primitive data**: `node_primitive_data` — returns type-specific dict for all 21 primitive types
 - **BBox tightening**: `tighten_cell_bbox`, `tighten_all_bboxes`, `tighten_cell_bbox_numerical` — interval-arithmetic and numerical fallback
 - **Mesh module**: `mesh_export` (one-shot export to file), `mesh_sample` (sample and return data)

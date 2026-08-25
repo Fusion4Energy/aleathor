@@ -25,7 +25,8 @@ except ImportError:
     _alea = None
 
 
-def read_mcnp(filename: Union[str, Path]) -> Model:
+def read_mcnp(filename: Union[str, Path], *,
+              populate_regions: bool = True) -> Model:
     """Read MCNP input file and create a Model.
 
     Args:
@@ -51,12 +52,14 @@ def read_mcnp(filename: Union[str, Path]) -> Model:
     # Build model from loaded system
     model = Model(title=path.stem)
     model._sys = sys
-    _populate_regions(model, sys)
+    if populate_regions:
+        _populate_regions(model, sys)
 
     return model
 
 
-def read_openmc(filename: Union[str, Path]) -> Model:
+def read_openmc(filename: Union[str, Path], *,
+                populate_regions: bool = True) -> Model:
     """Read OpenMC XML geometry file and create a Model.
 
     Args:
@@ -82,7 +85,8 @@ def read_openmc(filename: Union[str, Path]) -> Model:
     # Build model from loaded system
     model = Model(title=path.stem)
     model._sys = sys
-    _populate_regions(model, sys)
+    if populate_regions:
+        _populate_regions(model, sys)
 
     return model
 

@@ -38,6 +38,7 @@ class SliceViewer:
         label_by: str = "none",
         label_min_pixels: int = 100,
         show_surface_labels: bool = False,
+        surface_label_method: str = "curves",
         label_font_size: int = 10,
     ):
         self.model = model
@@ -58,6 +59,7 @@ class SliceViewer:
             label_by=label_by,
             label_min_pixels=label_min_pixels,
             show_surface_labels=show_surface_labels,
+            surface_label_method=surface_label_method,
             label_font_size=label_font_size,
         )
         self.render_service = SliceRenderService(model)

@@ -8,7 +8,7 @@ Model, Cell, Material, and Universe classes for geometry definition.
 
 from __future__ import annotations
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple, Set, Union, TYPE_CHECKING, overload
+from typing import Any, Dict, List, Optional, Tuple, Set, Union, TYPE_CHECKING, overload, Mapping, Sequence
 from pathlib import Path
 import math
 
@@ -273,7 +273,7 @@ class _CellData:
         universe: Universe this cell belongs to.
         fill: Universe to fill this cell with.
         fill_transform: Transform to apply to fill.
-        importance: Importance for particle transport.
+        importance: MCNP particle-importance mapping.
     """
     id: int
     region: 'Region'
@@ -284,7 +284,7 @@ class _CellData:
     universe: int = 0
     fill: Optional[int] = None
     fill_transform: Optional[int] = None
-    importance: float = 1.0
+    importance: Dict[str, float] = field(default_factory=dict)
 
     def __post_init__(self):
         if self.id <= 0:
@@ -442,11 +442,595 @@ class SliceApi:
         from .slicing import find_label_positions
         return find_label_positions(self._model, grid_result, min_pixels, label_by)
 
-    def surface_labels(self, grid_result, margin=20, boundary_by='cell'):
-        """Find optimal surface label positions for a slice grid."""
+    def refine_tile_coverage(self, grid_result: Dict[str, Any], *,
+                             tile_size: Tuple[int, int] = (16, 16),
+                             max_candidates: int = 4096,
+                             max_evaluated_candidates: int = 256,
+                             max_exact_fallback_pixels: int = 0,
+                             chain_candidates: bool = False,
+                             path_conditioned: bool = True,
+                             use_path_2d_index: bool = False,
+                             max_tiles: int = 256,
+                             interior_sentinels: int = 32) -> Dict[str, Any]:
+        """Boundedly refine fast-grid coverage using spatial tile candidates.
+
+        The selected tiles cover rendered transitions, existing error/undefined
+        pixels, and a deterministic set of interior sentinels. ``max_tiles``
+        bounds the work. If either this selection or the native exact-fallback
+        budget is exhausted, ``diagnostics_incomplete=True`` and unrefined
+        pixels are provisional—not clean geometry verdicts.
+        """
+        required = ("coverage", "errors", "secondary_cell_ids", "origin",
+                    "normal", "up")
+        missing = [key for key in required if key not in grid_result]
+        if missing:
+            raise ValueError(
+                "grid_result must come from grid(error_mode='fast' or 'full'); "
+                f"missing {', '.join(missing)}")
+        if len(tile_size) != 2 or tile_size[0] <= 0 or tile_size[1] <= 0:
+            raise ValueError("tile_size must contain two positive integers")
+        if (max_candidates <= 0 or max_evaluated_candidates < 0 or
+                max_exact_fallback_pixels < 0 or
+                max_tiles <= 0 or interior_sentinels < 0):
+            raise ValueError("candidate and fallback limits must be non-negative")
+
+        normal = tuple(grid_result["normal"])
+        if "u_min" in grid_result:
+            u_min, u_max = grid_result["u_min"], grid_result["u_max"]
+            v_min, v_max = grid_result["v_min"], grid_result["v_max"]
+            nu, nv = grid_result["nu"], grid_result["nv"]
+        elif normal == (0.0, 0.0, 1.0):
+            u_min, u_max = grid_result["x_min"], grid_result["x_max"]
+            v_min, v_max = grid_result["y_min"], grid_result["y_max"]
+            nu, nv = grid_result["nx"], grid_result["ny"]
+        elif normal == (0.0, -1.0, 0.0):
+            u_min, u_max = grid_result["x_min"], grid_result["x_max"]
+            v_min, v_max = grid_result["z_min"], grid_result["z_max"]
+            nu, nv = grid_result["nx"], grid_result["nz"]
+        elif normal == (1.0, 0.0, 0.0):
+            u_min, u_max = grid_result["y_min"], grid_result["y_max"]
+            v_min, v_max = grid_result["z_min"], grid_result["z_max"]
+            nu, nv = grid_result["ny"], grid_result["nz"]
+        else:
+            raise ValueError("grid_result is missing slice-coordinate bounds")
+
+        import numpy as np
+        tile_w, tile_h = tile_size
+        tile_cols = (int(nu) + tile_w - 1) // tile_w
+        tile_rows = (int(nv) + tile_h - 1) // tile_h
+        cell_ids = np.asarray(grid_result["cell_ids"]).reshape((nv, nu))
+        coverage = np.asarray(grid_result["coverage"]).reshape((nv, nu))
+        errors = np.asarray(grid_result["errors"]).reshape((nv, nu))
+        transitions = np.zeros((nv, nu), dtype=bool)
+        transitions[:, 1:] |= cell_ids[:, 1:] != cell_ids[:, :-1]
+        transitions[:, :-1] |= cell_ids[:, 1:] != cell_ids[:, :-1]
+        transitions[1:, :] |= cell_ids[1:, :] != cell_ids[:-1, :]
+        transitions[:-1, :] |= cell_ids[1:, :] != cell_ids[:-1, :]
+
+        ranked_tiles = []
+        center_x = 0.5 * (tile_cols - 1)
+        center_y = 0.5 * (tile_rows - 1)
+        for ty in range(tile_rows):
+            y0, y1 = ty * tile_h, min((ty + 1) * tile_h, nv)
+            for tx in range(tile_cols):
+                x0, x1 = tx * tile_w, min((tx + 1) * tile_w, nu)
+                region_errors = errors[y0:y1, x0:x1]
+                region_coverage = coverage[y0:y1, x0:x1]
+                error_pixels = int(np.count_nonzero(region_errors))
+                nonunique_pixels = int(np.count_nonzero(region_coverage != 1))
+                transition_pixels = int(np.count_nonzero(
+                    transitions[y0:y1, x0:x1]))
+                if np.any(region_errors) or np.any(region_coverage != 1):
+                    priority = 0
+                    evidence = error_pixels + nonunique_pixels
+                elif transition_pixels:
+                    priority = 1
+                    evidence = transition_pixels
+                else:
+                    continue
+                # Within a class, process dense evidence first.  This is a
+                # cheap proxy for local candidate complexity: it spends the
+                # bounded budget where the selected grid disagrees most,
+                # without an all-tile spatial pre-pass.
+                ranked_tiles.append((priority, -evidence,
+                                     (tx - center_x) ** 2 + (ty - center_y) ** 2,
+                                     ty * tile_cols + tx))
+
+        ranked_tiles.sort()
+        evidence_tiles = []
+        seen_evidence_tiles = set()
+        for _, _, _, index in ranked_tiles:
+            if index not in seen_evidence_tiles:
+                seen_evidence_tiles.add(index)
+                evidence_tiles.append(index)
+        visible_evidence_tile_count = len(evidence_tiles)
+        # Add evenly distributed sentinels after visible evidence.  They make
+        # a contained same-owner overlap discoverable without scanning every
+        # visually uniform tile.  Stratification is genuinely two-dimensional:
+        # selecting evenly spaced *linear* tile indices would mostly sample a
+        # diagonal on a rectangular tile grid.
+        tile_count = tile_cols * tile_rows
+        sentinel_tiles = []
+        if interior_sentinels and tile_count:
+            sentinel_count = min(interior_sentinels, tile_count)
+            sentinel_rows = min(
+                tile_rows,
+                max(1, int(round((sentinel_count * tile_rows /
+                                  max(tile_cols, 1)) ** 0.5))))
+            sentinel_cols = min(tile_cols,
+                                max(1, (sentinel_count + sentinel_rows - 1) //
+                                    sentinel_rows))
+            sentinel_order = 0
+            for sy in range(sentinel_rows):
+                ty = min(tile_rows - 1,
+                         int((sy + 0.5) * tile_rows / sentinel_rows))
+                for sx in range(sentinel_cols):
+                    if sentinel_order >= sentinel_count:
+                        break
+                    # Offset successive rows through the strata.  This avoids
+                    # aligned samples while remaining deterministic.
+                    shifted_sx = (sx + sy) % sentinel_cols
+                    tx = min(tile_cols - 1,
+                             int((shifted_sx + 0.5) * tile_cols /
+                                 sentinel_cols))
+                    sentinel_tiles.append(ty * tile_cols + tx)
+                    sentinel_order += 1
+        sentinel_tiles = list(dict.fromkeys(sentinel_tiles))
+        unique_tiles = []
+        seen_tiles = set()
+        for index in evidence_tiles + sentinel_tiles:
+            if index not in seen_tiles:
+                seen_tiles.add(index)
+                unique_tiles.append(index)
+
+        # Visible transitions can occupy a dense ring around a model and starve
+        # the only probes that can reveal a contained same-owner overlap. Keep
+        # up to one quarter of a nontrivial budget for the configured 2D
+        # sentinel pattern, then backfill with evidence if a stratum overlaps
+        # a chosen evidence tile.
+        sentinel_slots = min(interior_sentinels, max_tiles // 4)
+        selected_tiles = list(evidence_tiles[:max_tiles - sentinel_slots])
+        selected_set = set(selected_tiles)
+        selected_sentinel_tiles = 0
+        for index in sentinel_tiles:
+            if len(selected_tiles) >= max_tiles:
+                break
+            if index in selected_set:
+                continue
+            selected_tiles.append(index)
+            selected_set.add(index)
+            selected_sentinel_tiles += 1
+        for index in evidence_tiles + sentinel_tiles:
+            if len(selected_tiles) >= max_tiles:
+                break
+            if index in selected_set:
+                continue
+            selected_tiles.append(index)
+            selected_set.add(index)
+        tile_mask = np.zeros(tile_count, dtype=np.uint8)
+        tile_mask[selected_tiles] = 1
+
+        if path_conditioned:
+            refined = self._model._sys.refine_grid_coverage_paths(
+                grid_result["origin"], grid_result["normal"], grid_result["up"],
+                u_min, u_max, v_min, v_max, nu, nv,
+                grid_result["cell_ids"], grid_result["coverage"],
+                grid_result["errors"], grid_result["secondary_cell_ids"],
+                universe_depth=grid_result.get("universe_depth", -1),
+                tile_w=tile_w, tile_h=tile_h,
+                max_candidates=max_candidates,
+                max_exact_fallback_pixels=max_exact_fallback_pixels,
+                use_path_2d_index=use_path_2d_index,
+                tile_mask=tile_mask,
+            )
+            refinement_engine = "path"
+        else:
+            refined = self._model._sys.refine_grid_coverage_tiles(
+                grid_result["origin"], grid_result["normal"], grid_result["up"],
+                u_min, u_max, v_min, v_max, nu, nv,
+                grid_result["coverage"], grid_result["errors"],
+                grid_result["secondary_cell_ids"],
+                universe_depth=grid_result.get("universe_depth", -1),
+                tile_w=tile_w, tile_h=tile_h,
+                max_candidates=max_candidates,
+                max_evaluated_candidates=max_evaluated_candidates,
+                max_exact_fallback_pixels=max_exact_fallback_pixels,
+                chain_candidates=chain_candidates,
+                tile_mask=tile_mask,
+            )
+            refinement_engine = "tile"
+        selection_incomplete = len(selected_tiles) < len(unique_tiles)
+        provisional_mask = np.asarray(refined["provisional_mask"]).reshape((nv, nu))
+        # Native refinement marks tiles skipped by its exact-fallback budget.
+        # Mark candidates omitted by the presentation/work budget here too:
+        # neither class may be presented as a unique owner or a geometry gap.
+        for index in unique_tiles[max_tiles:]:
+            ty, tx = divmod(index, tile_cols)
+            provisional_mask[ty * tile_h:min((ty + 1) * tile_h, nv),
+                             tx * tile_w:min((tx + 1) * tile_w, nu)] = 1
+        result = dict(grid_result)
+        result.update(coverage=refined["coverage"], errors=refined["errors"],
+                      secondary_cell_ids=refined["secondary_cell_ids"],
+                      provisional_mask=refined["provisional_mask"],
+                      tile_refinement={**refined["stats"],
+                                       "engine": refinement_engine,
+                                       "path_count": refined.get("path_count", 0)},
+                      tile_selection={
+                          "candidate_tiles": len(unique_tiles),
+                          "visible_evidence_tiles": visible_evidence_tile_count,
+                          "selected_tiles": len(selected_tiles),
+                          "selected_sentinel_tiles": selected_sentinel_tiles,
+                          "omitted_tiles": len(unique_tiles) - len(selected_tiles),
+                          "interior_sentinels": interior_sentinels,
+                          "strategy": "evidence_density_with_reserved_stratified_sentinels",
+                          "incomplete": selection_incomplete,
+                      },
+                      diagnostics_incomplete=(refined["incomplete"] or
+                                              selection_incomplete))
+        return result
+
+    def diagnostic_components(self, grid_result: Dict[str, Any], *,
+                              max_components: int = 32,
+                              scales: Optional[Tuple[float, ...]] = None,
+                              required_domain: Optional[
+                                  Tuple[float, float, float, float]] = None
+                              ) -> Dict[str, Any]:
+        """Cluster and confirm bounded grid-diagnostic evidence.
+
+        Only non-provisional overlap/gap pixels are eligible. Connected pixels
+        with the same rendered ownership signature form one component; at most
+        ``max_components`` representatives are then passed to the complete
+        ownership witness query. Gap confirmation additionally requires an
+        explicit plane-space ``required_domain=(u_min, u_max, v_min, v_max)``;
+        without it an unowned pixel may merely be allowed exterior. Components
+        that fail either rule remain inconclusive rather than geometry verdicts.
+        """
+        if not isinstance(max_components, int) or max_components < 0:
+            raise ValueError("max_components must be a non-negative integer")
+        if required_domain is not None:
+            if len(required_domain) != 4:
+                raise ValueError("required_domain must contain u_min, u_max, v_min, v_max")
+            required_domain = tuple(float(value) for value in required_domain)
+            if (required_domain[0] > required_domain[1] or
+                    required_domain[2] > required_domain[3]):
+                raise ValueError("required_domain limits must be ordered")
+        required = ("cell_ids", "coverage", "errors", "secondary_cell_ids",
+                    "origin", "normal", "up")
+        missing = [key for key in required if key not in grid_result]
+        if missing:
+            raise ValueError("grid_result is missing " + ", ".join(missing))
+
+        import numpy as np
+        normal = tuple(grid_result["normal"])
+        if "u_min" in grid_result:
+            u_min, u_max = grid_result["u_min"], grid_result["u_max"]
+            v_min, v_max = grid_result["v_min"], grid_result["v_max"]
+            nu, nv = int(grid_result["nu"]), int(grid_result["nv"])
+        elif normal == (0.0, 0.0, 1.0):
+            u_min, u_max = grid_result["x_min"], grid_result["x_max"]
+            v_min, v_max = grid_result["y_min"], grid_result["y_max"]
+            nu, nv = int(grid_result["nx"]), int(grid_result["ny"])
+        elif normal == (0.0, -1.0, 0.0):
+            u_min, u_max = grid_result["x_min"], grid_result["x_max"]
+            v_min, v_max = grid_result["z_min"], grid_result["z_max"]
+            nu, nv = int(grid_result["nx"]), int(grid_result["nz"])
+        elif normal == (1.0, 0.0, 0.0):
+            u_min, u_max = grid_result["y_min"], grid_result["y_max"]
+            v_min, v_max = grid_result["z_min"], grid_result["z_max"]
+            nu, nv = int(grid_result["ny"]), int(grid_result["nz"])
+        else:
+            raise ValueError("grid_result is missing slice-coordinate bounds")
+
+        primary = np.asarray(grid_result["cell_ids"]).reshape((nv, nu))
+        coverage = np.asarray(grid_result["coverage"]).reshape((nv, nu))
+        errors = np.asarray(grid_result["errors"]).reshape((nv, nu))
+        secondary = np.asarray(grid_result["secondary_cell_ids"]).reshape((nv, nu))
+        provisional = np.asarray(grid_result.get(
+            "provisional_mask", np.zeros(nu * nv, dtype=np.uint8))).reshape((nv, nu))
+
+        # Native grid error codes are intentionally kept ABI-compatible here.
+        # Coverage is also considered so a caller that supplied a compatible
+        # grid without an error byte still receives conservative evidence.
+        def signature(py: int, px: int):
+            if provisional[py, px]:
+                return None
+            error = int(errors[py, px])
+            if error == 1 or int(coverage[py, px]) == 2:
+                return ("overlap", None, int(primary[py, px]),
+                        int(secondary[py, px]))
+            if error == 3:
+                return ("gap", "undefined_fill", int(primary[py, px]), -1)
+            if error == 2 or int(coverage[py, px]) == 0:
+                return ("gap", "unowned", int(primary[py, px]), -1)
+            return None
+
+        evidence = ((errors != 0) | (coverage != 1)) & (provisional == 0)
+        visited = np.zeros((nv, nu), dtype=bool)
+        raw_components = []
+        for py, px in np.argwhere(evidence):
+            py, px = int(py), int(px)
+            if visited[py, px]:
+                continue
+            component_signature = signature(py, px)
+            if component_signature is None:
+                continue
+            stack = [(py, px)]
+            visited[py, px] = True
+            count = 0
+            min_x = max_x = px
+            min_y = max_y = py
+            # The first pixel is a valid interior pixel-center witness.  This
+            # keeps clustering memory bounded even for a pathological full-grid
+            # diagnostic region; confirmation remains conservative.
+            representative_pixel = (px, py)
+            while stack:
+                cy, cx = stack.pop()
+                count += 1
+                min_x, max_x = min(min_x, cx), max(max_x, cx)
+                min_y, max_y = min(min_y, cy), max(max_y, cy)
+                for ny, nx in ((cy, cx - 1), (cy, cx + 1),
+                               (cy - 1, cx), (cy + 1, cx)):
+                    if (nx < 0 or nx >= nu or ny < 0 or ny >= nv or
+                            visited[ny, nx] or signature(ny, nx) !=
+                            component_signature):
+                        continue
+                    visited[ny, nx] = True
+                    stack.append((ny, nx))
+            raw_components.append({
+                "category": component_signature[0],
+                "subtype": component_signature[1],
+                "owner_cell_ids": sorted({cell_id for cell_id in
+                                            component_signature[2:]
+                                            if cell_id >= 0}),
+                "pixel_count": count,
+                "pixel_bounds": (min_x, max_x, min_y, max_y),
+                "representative_pixel": representative_pixel,
+            })
+
+        # Larger connected support is stronger and should consume the bounded
+        # confirmation budget first; ties are spatially deterministic.
+        raw_components.sort(key=lambda item: ({"overlap": 0, "gap": 1}
+                                                .get(item["category"], 2),
+                                                -item["pixel_count"],
+                                                item["pixel_bounds"],
+                                                item["category"],
+                                                item["subtype"] or ""))
+
+        n = tuple(float(value) for value in normal)
+        n_length = math.sqrt(sum(value * value for value in n))
+        if n_length == 0.0:
+            raise ValueError("slice normal must be non-zero")
+        n = tuple(value / n_length for value in n)
+        up = tuple(float(value) for value in grid_result["up"])
+        dot = sum(up[axis] * n[axis] for axis in range(3))
+        v_axis = tuple(up[axis] - dot * n[axis] for axis in range(3))
+        v_length = math.sqrt(sum(value * value for value in v_axis))
+        if v_length == 0.0:
+            raise ValueError("slice up vector must not be parallel to its normal")
+        v_axis = tuple(value / v_length for value in v_axis)
+        u_axis = (v_axis[1] * n[2] - v_axis[2] * n[1],
+                  v_axis[2] * n[0] - v_axis[0] * n[2],
+                  v_axis[0] * n[1] - v_axis[1] * n[0])
+        origin = tuple(float(value) for value in grid_result["origin"])
+        du = (float(u_max) - float(u_min)) / nu
+        dv = (float(v_max) - float(v_min)) / nv
+        if scales is None:
+            local = 0.05 * min(abs(du), abs(dv))
+            scales = (local, 2.0 * local, 5.0 * local)
+        clean_scales = tuple(float(scale) for scale in scales if float(scale) > 0.0)
+        if not clean_scales:
+            raise ValueError("scales must contain at least one positive value")
+
+        published = []
+        for component in raw_components[:max_components]:
+            px, py = component["representative_pixel"]
+            u = float(u_min) + (px + 0.5) * du
+            v = float(v_min) + (py + 0.5) * dv
+            point = tuple(origin[axis] + u * u_axis[axis] + v * v_axis[axis]
+                          for axis in range(3))
+            outside_required_domain = (
+                required_domain is not None and
+                not (required_domain[0] <= u <= required_domain[1] and
+                     required_domain[2] <= v <= required_domain[3]))
+            if (component["category"] == "gap" and
+                    (required_domain is None or outside_required_domain)):
+                confirmation = {
+                    "status": "inconclusive",
+                    "evidence_level": "inconclusive",
+                    "reason": ("required_domain_unspecified" if
+                               required_domain is None else
+                               "outside_required_domain"),
+                    "center": None,
+                    "probes": [],
+                    "minimum_confirmed_scale": None,
+                    "basis": {"u": u_axis, "v": v_axis},
+                }
+            else:
+                confirmation = self._model.analysis.confirm_witness(
+                    point, u=u_axis, v=v_axis, scales=clean_scales,
+                    universe_depth=grid_result.get("universe_depth", -1))
+            item = dict(component)
+            item.update(representative={"pixel": (px, py), "point": point},
+                        confirmation=confirmation,
+                        evidence_level=confirmation["evidence_level"],
+                        status=confirmation["status"])
+            if confirmation["evidence_level"].startswith("confirmed"):
+                try:
+                    item["explanation"] = self._model.analysis.explain_component(
+                        item, confirmation=confirmation,
+                        universe_depth=grid_result.get("universe_depth", -1))
+                except (KeyError, RuntimeError, ValueError):
+                    # Explanation enriches an already-confirmed finding; a
+                    # missing source card must not suppress its diagnostic.
+                    item["explanation"] = None
+            published.append(item)
+        return {
+            "components": published,
+            "component_count": len(raw_components),
+            "published_component_count": len(published),
+            "omitted_component_count": len(raw_components) - len(published),
+            "provisional_pixels": int(np.count_nonzero(provisional)),
+            "incomplete": bool(grid_result.get("diagnostics_incomplete", False)),
+            "confirmation_scales": clean_scales,
+            "required_domain": required_domain,
+        }
+
+    def local_coverage_components(
+            self, *, axis: Optional[str] = None, value: Optional[float] = None,
+            origin: Optional[Tuple[float, float, float]] = None,
+            normal: Optional[Tuple[float, float, float]] = None,
+            up: Optional[Tuple[float, float, float]] = None,
+            bounds: Optional[Tuple[float, float, float, float]] = None,
+            resolution: Tuple[int, int] = (256, 256), universe_depth: int = -1,
+            max_pixels: Optional[int] = None,
+            max_scratch_bytes: Optional[int] = None,
+            max_workers: int = 1,
+            max_components: int = 32,
+            required_domain: Optional[Tuple[float, float, float, float]] = None,
+            scales: Optional[Tuple[float, ...]] = None) -> Dict[str, Any]:
+        """Return compact exact-local geometry findings without a raster payload.
+
+        This is intended for a user-selected bounded region. The native query
+        owns and frees its pixel scratch space before returning components, so
+        callers never retain cell IDs, coverage bytes, or analytical lines for
+        the local scan. ``max_pixels`` and ``max_scratch_bytes`` are hard
+        native pre-allocation budgets; ``None`` leaves each limit unlimited.
+        """
+        if bounds is None:
+            raise ValueError("bounds is required")
+        if not isinstance(max_components, int) or max_components < 0:
+            raise ValueError("max_components must be a non-negative integer")
+        if required_domain is not None:
+            if len(required_domain) != 4:
+                raise ValueError("required_domain must contain four values")
+            required_domain = tuple(float(item) for item in required_domain)
+        axis, value = self._axis_value(axis, value)
+        if int(axis is not None) + int(origin is not None or normal is not None) != 1:
+            raise ValueError("Specify either axis+value or origin+normal")
+        if axis == "z":
+            query_origin, query_normal, query_up = ((0.0, 0.0, float(value)),
+                                                     (0.0, 0.0, 1.0), (0.0, 1.0, 0.0))
+        elif axis == "y":
+            query_origin, query_normal, query_up = ((0.0, float(value), 0.0),
+                                                     (0.0, -1.0, 0.0), (0.0, 0.0, 1.0))
+        elif axis == "x":
+            query_origin, query_normal, query_up = ((float(value), 0.0, 0.0),
+                                                     (1.0, 0.0, 0.0), (0.0, 0.0, 1.0))
+        else:
+            if origin is None or normal is None:
+                raise ValueError("origin and normal are required for an arbitrary slice")
+            query_origin, query_normal = tuple(origin), tuple(normal)
+            query_up = (0.0, 0.0, 1.0) if up is None else tuple(up)
+
+        nu, nv = (int(item) for item in resolution)
+        u_min, u_max, v_min, v_max = (float(item) for item in bounds)
+        model = self._model
+        model._ensure_query_caches()
+        native = model._sys.find_local_coverage_components(
+            query_origin, query_normal, query_up, u_min, u_max, v_min, v_max,
+            nu, nv, universe_depth=universe_depth,
+            max_pixels=0 if max_pixels is None else int(max_pixels),
+            max_scratch_bytes=(0 if max_scratch_bytes is None
+                               else int(max_scratch_bytes)),
+            max_workers=int(max_workers))
+
+        n = tuple(float(item) for item in query_normal)
+        n_length = math.sqrt(sum(item * item for item in n))
+        if n_length == 0.0:
+            raise ValueError("slice normal must be non-zero")
+        n = tuple(item / n_length for item in n)
+        up_vector = tuple(float(item) for item in query_up)
+        dot = sum(up_vector[index] * n[index] for index in range(3))
+        v_axis = tuple(up_vector[index] - dot * n[index] for index in range(3))
+        v_length = math.sqrt(sum(item * item for item in v_axis))
+        if v_length == 0.0:
+            raise ValueError("slice up vector must not be parallel to its normal")
+        v_axis = tuple(item / v_length for item in v_axis)
+        u_axis = (v_axis[1] * n[2] - v_axis[2] * n[1],
+                  v_axis[2] * n[0] - v_axis[0] * n[2],
+                  v_axis[0] * n[1] - v_axis[1] * n[0])
+        du, dv = (u_max - u_min) / nu, (v_max - v_min) / nv
+        if scales is None:
+            local = 0.05 * min(abs(du), abs(dv))
+            scales = (local, 2.0 * local, 5.0 * local)
+        clean_scales = tuple(float(item) for item in scales if float(item) > 0.0)
+        if not clean_scales:
+            raise ValueError("scales must contain at least one positive value")
+
+        raw_components = []
+        for component in native["components"]:
+            kind = component["kind"]
+            min_i, min_j, max_i, max_j = component["bounds"]
+            category = "gap" if kind == "undefined" else "overlap"
+            representative = tuple(int(item) for item in component["representative_pixel"])
+            raw_components.append({
+                "category": category,
+                "subtype": ("unowned" if category == "gap" else kind),
+                "owner_cell_ids": sorted({int(component["primary_cell_id"]),
+                                             int(component["secondary_cell_id"])} - {-1}),
+                "pixel_count": int(component["pixel_count"]),
+                "pixel_bounds": (int(min_i), int(max_i), int(min_j), int(max_j)),
+                "representative_pixel": representative,
+            })
+        raw_components.sort(key=lambda item: ({"overlap": 0, "gap": 1}[item["category"]],
+                                                -item["pixel_count"], item["pixel_bounds"]))
+        published = []
+        for component in raw_components[:max_components]:
+            px, py = component["representative_pixel"]
+            u, v = u_min + (px + 0.5) * du, v_min + (py + 0.5) * dv
+            point = tuple(query_origin[index] + u * u_axis[index] + v * v_axis[index]
+                          for index in range(3))
+            outside = (required_domain is not None and not
+                       (required_domain[0] <= u <= required_domain[1] and
+                        required_domain[2] <= v <= required_domain[3]))
+            if component["category"] == "gap" and (required_domain is None or outside):
+                confirmation = {"status": "inconclusive", "evidence_level": "inconclusive",
+                                "reason": ("required_domain_unspecified" if required_domain is None
+                                           else "outside_required_domain"), "center": None,
+                                "probes": [], "minimum_confirmed_scale": None,
+                                "basis": {"u": u_axis, "v": v_axis}}
+            else:
+                confirmation = model.analysis.confirm_witness(
+                    point, u=u_axis, v=v_axis, scales=clean_scales,
+                    universe_depth=universe_depth)
+            item = dict(component)
+            item.update(representative={"pixel": (px, py), "point": point},
+                        confirmation=confirmation,
+                        evidence_level=confirmation["evidence_level"],
+                        status=confirmation["status"])
+            if confirmation["evidence_level"].startswith("confirmed"):
+                try:
+                    item["explanation"] = model.analysis.explain_component(
+                        item, confirmation=confirmation,
+                        universe_depth=universe_depth)
+                except (KeyError, RuntimeError, ValueError):
+                    item["explanation"] = None
+            published.append(item)
+        grid = {"u_min": u_min, "u_max": u_max, "v_min": v_min, "v_max": v_max,
+                "nu": nu, "nv": nv, "origin": query_origin, "normal": query_normal,
+                "up": query_up, "universe_depth": universe_depth}
+        return {"report": {"components": published, "component_count": len(raw_components),
+                             "published_component_count": len(published),
+                             "omitted_component_count": len(raw_components) - len(published),
+                             "provisional_pixels": 0, "incomplete": False,
+                             "confirmation_scales": clean_scales,
+                             "required_domain": required_domain,
+                             "native_stats": native["point_coverage"],
+                             "scratch_bytes": native["scratch_bytes"],
+                             "worker_limit": native["worker_limit"]},
+                "grid": grid}
+
+    def surface_labels(self, grid_result, margin=20, boundary_by='cell',
+                       method='curves'):
+        """Find optimal surface label positions for a slice grid.
+
+        ``method='boundary'`` derives the labels from traced boundary
+        provenance instead of analytical curves; see
+        :func:`aleathor.slicing.find_surface_label_positions`.
+        """
         from .slicing import find_surface_label_positions
         return find_surface_label_positions(
-            self._model, grid_result, margin, boundary_by)
+            self._model, grid_result, margin, boundary_by, method)
 
     def check_overlaps(self, grid_result, universe_depth=-1):
         """Run comprehensive overlap detection on a slice grid."""
@@ -534,7 +1118,7 @@ class RepairApi:
 
     def simplify(self) -> Dict[str, Any]:
         self._model._ensure_sys()
-        return self._model._sys.flatten_all_cells()
+        return self._model._sys.simplify_all_cells()
 
     def split_union_cells(self):
         self._model._ensure_sys()
@@ -640,6 +1224,7 @@ class ValidationResult:
         "non_adjacent_transition",
         "missing_neighbor",
         "ambiguous_boundary",
+        "interior_gap",
     )
 
     def __init__(self, data: Dict[str, Any]):
@@ -654,6 +1239,11 @@ class ValidationResult:
     def truncated(self) -> bool:
         """True if collection stopped at ``max_errors`` before completion."""
         return bool(self.data.get("truncated", False))
+
+    @property
+    def incomplete(self) -> bool:
+        """True when a collection or analytical sampling budget limited evidence."""
+        return self.truncated or bool(self.data.get("sample_limited_curves", 0))
 
     @property
     def stats(self) -> Dict[str, Any]:
@@ -683,6 +1273,137 @@ class ValidationResult:
             out.setdefault(err.get("type", "unknown"), []).append(err)
         return out
 
+    @staticmethod
+    def _component_classification(error: Dict[str, Any]) -> Tuple[str, Optional[str], str]:
+        """Map one raw validator event to stable component semantics.
+
+        A boundary sample is evidence, not by itself a finite-extent verdict.
+        Adjacency disagreements remain topology evidence until a local
+        ownership query confirms a gap or overlap away from the boundary.
+        """
+        event_type = error.get("type", "unknown")
+        if event_type == "overlap_after_crossing":
+            return "overlap", None, "boundary_sample"
+        if event_type in ("undefined_after_crossing", "interior_gap"):
+            return "gap", "unowned", "boundary_sample"
+        if event_type == "ambiguous_boundary":
+            subtype = ("viewport_edge" if "viewport_edge" in
+                       error.get("flag_names", ()) else "boundary")
+            return "inconclusive", subtype, "inconclusive"
+        return "inconclusive", event_type, "topology_evidence"
+
+    @staticmethod
+    def _component_signature(error: Dict[str, Any]) -> Tuple[Any, ...]:
+        category, subtype, _ = ValidationResult._component_classification(error)
+        event_type = error.get("type", "unknown")
+        owners = tuple(sorted(cell_id for cell_id in (
+            error.get("previous_cell_id", -1),
+            error.get("found_cell_id", -1),
+            error.get("secondary_cell_id", -1),
+        ) if isinstance(cell_id, int) and cell_id >= 0))
+        expected = (error.get("expected_neighbor_cell_id", -1)
+                    if event_type in ("non_adjacent_transition", "missing_neighbor")
+                    else -1)
+        return category, subtype, error.get("primitive_id"), owners, expected
+
+    @staticmethod
+    def _component_sort_key(component: Dict[str, Any]) -> Tuple[Any, ...]:
+        """Stable presentation order: verdict evidence before topology noise."""
+        evidence_rank = {
+            "confirmed_extent": 0,
+            "confirmed_point": 1,
+            "boundary_sample": 2,
+            "topology_evidence": 3,
+            "inconclusive": 4,
+        }.get(component["evidence_level"], 5)
+        category_rank = {"gap": 0, "overlap": 0, "inconclusive": 1}.get(
+            component["category"], 2)
+        return (evidence_rank, category_rank, -component["sample_count"],
+                component["primitive_id"] if component["primitive_id"] is not None else -1,
+                tuple(component["owner_cell_ids"]), component["subtype"] or "")
+
+    def component_report(self, *, max_components: Optional[int] = None) -> Dict[str, Any]:
+        """Cluster raw events and publish a bounded, ranked component report.
+
+        ``max_components`` limits only the presentation payload: all raw
+        samples already collected by the validator remain available in
+        :attr:`errors`. The report explicitly says how many causal components
+        were omitted, so a bounded interactive result cannot be mistaken for a
+        clean scan.
+        """
+        if max_components is not None:
+            if not isinstance(max_components, int) or max_components < 0:
+                raise ValueError("max_components must be a non-negative integer or None")
+
+        grouped: Dict[Tuple[Any, ...], List[Dict[str, Any]]] = {}
+        for error in self.errors:
+            grouped.setdefault(self._component_signature(error), []).append(error)
+
+        components: List[Dict[str, Any]] = []
+        for signature in sorted(grouped, key=repr):
+            errors = grouped[signature]
+            category, subtype, evidence_level = self._component_classification(errors[0])
+            points = [error.get("crossing_point", (0.0, 0.0, 0.0))
+                      for error in errors]
+            names = sorted({error.get("type", "unknown") for error in errors})
+            representative = min(
+                errors,
+                key=lambda error: (
+                    "viewport_edge" in error.get("flag_names", ()),
+                    -abs(float(error.get("offset", 0.0))),
+                    tuple(error.get("crossing_point", (0.0, 0.0, 0.0))),
+                    error.get("type", "unknown"),
+                ))
+            components.append({
+                "category": category,
+                "subtype": subtype,
+                "evidence_level": evidence_level,
+                "primitive_id": errors[0].get("primitive_id"),
+                "surface_ids": sorted({error.get("surface_id", -1)
+                                       for error in errors
+                                       if error.get("surface_id", -1) >= 0}),
+                "owner_cell_ids": list(signature[3]),
+                "expected_neighbor_cell_id": signature[4],
+                "sample_count": len(errors),
+                "error_type_counts": {
+                    name: sum(error.get("type") == name for error in errors)
+                    for name in names
+                },
+                "validation_incomplete": self.incomplete,
+                "validation_sample_limited_curves": self.data.get(
+                    "sample_limited_curves", 0),
+                "world_bounds": tuple(
+                    value for axis in range(3)
+                    for value in (min(point[axis] for point in points),
+                                  max(point[axis] for point in points))
+                ),
+                "representative": dict(representative),
+            })
+        components.sort(key=self._component_sort_key)
+        for rank, component in enumerate(components, start=1):
+            component["rank"] = rank
+
+        total = len(components)
+        published = components if max_components is None else components[:max_components]
+        return {
+            "components": published,
+            "component_count": total,
+            "published_component_count": len(published),
+            "omitted_component_count": total - len(published),
+            "raw_sample_count": len(self.errors),
+            "truncated": self.truncated,
+            "sample_limited_curves": self.data.get("sample_limited_curves", 0),
+            "incomplete": self.incomplete,
+        }
+
+    def components(self, *, max_components: Optional[int] = None) -> List[Dict[str, Any]]:
+        """Return deterministically ranked, optionally bounded components.
+
+        Use :meth:`component_report` when callers must distinguish a bounded
+        publication from a clean result.
+        """
+        return self.component_report(max_components=max_components)["components"]
+
     def __len__(self) -> int:
         return len(self.errors)
 
@@ -696,69 +1417,658 @@ class ValidationResult:
         parts = [f"{name}={count}" for name, count in self.summary.items()
                  if name != "total" and count]
         body = ", ".join(parts) if parts else "no errors"
-        suffix = ", truncated" if self.truncated else ""
+        suffix = ", incomplete" if self.incomplete else ""
         return f"<ValidationResult {len(self.errors)} errors ({body}){suffix}>"
+
+
+class RayCoverageResult:
+    """Complete ownership coverage for a batch of rays.
+
+    Unlike tracing, which reports the one owner it selects for each interval,
+    this reports *every* concrete owner occurrence claiming each elementary
+    interval. That is what makes gaps and overlaps visible: a tracer resolves
+    to a single self-consistent interpretation and cannot see that two cells
+    both claimed the space, or that none did.
+
+    The data is input-order CSR held on :attr:`data` as NumPy arrays:
+    ``row_offsets`` indexes rows into intervals, ``owner_offsets`` indexes
+    intervals into owner records.
+    """
+
+    #: Interval classifications, in native enum order.
+    KINDS = (
+        "unique",
+        "gap",
+        "allowed_exterior",
+        "overlap",
+        "undefined_fill",
+        "unresolved",
+        "truncated",
+    )
+
+    #: Kinds that are geometry findings rather than valid ownership.
+    FINDING_KINDS = ("gap", "overlap", "undefined_fill")
+
+    #: High-level diagnostic classification derived from the native interval
+    #: kind.  Native ``undefined_fill`` remains an ABI-visible interval kind,
+    #: but spatially it is a gap: a container was reached and no terminal child
+    #: owner could be resolved.  ``unresolved`` and ``truncated`` deliberately
+    #: remain inconclusive rather than being promoted to geometry findings.
+    _FINDING_CLASSIFICATIONS = {
+        "gap": ("gap", "unowned", "confirmed_extent"),
+        "undefined_fill": ("gap", "undefined_fill", "confirmed_extent"),
+        "overlap": ("overlap", None, "confirmed_extent"),
+        "unresolved": ("inconclusive", "unresolved", "inconclusive"),
+        "truncated": ("inconclusive", "truncated", "inconclusive"),
+    }
+
+    #: Owner record fields, keyed by their name in a finding's owner dict.
+    _OWNER_FIELDS = {
+        "cell_id": "owner_cell_ids",
+        "material_id": "owner_material_ids",
+        "universe_id": "owner_universe_ids",
+        "fill_universe": "owner_fill_universes",
+        "depth": "owner_depths",
+        "occurrence_key": "owner_occurrence_keys",
+        "parent_occurrence_key": "owner_parent_occurrence_keys",
+        "resolution_flags": "owner_resolution_flags",
+    }
+
+    def __init__(self, data: Dict[str, Any]):
+        self.data = data
+
+    def __getattr__(self, name: str) -> Any:
+        try:
+            return self.data[name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+    @property
+    def row_count(self) -> int:
+        return int(self.data["row_count"])
+
+    @property
+    def interval_count(self) -> int:
+        return int(self.data["interval_count"])
+
+    @property
+    def owner_count(self) -> int:
+        return int(self.data["owner_count"])
+
+    @property
+    def converged(self) -> bool:
+        """False when adaptive refinement stopped at a depth/row/spacing limit.
+
+        A False result is still a valid sample, but it must not be reported as
+        having sampled the rays to the requested criteria.
+        """
+        return self.data.get("refinement_status_name") == "complete"
+
+    def kind_names(self) -> List[str]:
+        """Classification name for every published interval."""
+        return [self.KINDS[k] if k < len(self.KINDS) else "unknown"
+                for k in self.data["kinds"]]
+
+    def row_slice(self, row: int) -> slice:
+        """Interval indices belonging to ``row``."""
+        if row < 0 or row >= self.row_count:
+            raise IndexError("coverage row index out of range")
+        offsets = self.data["row_offsets"]
+        return slice(int(offsets[row]), int(offsets[row + 1]))
+
+    def owner_slice(self, interval: int) -> slice:
+        """Owner-record indices claiming ``interval``.
+
+        For a ``truncated`` interval this is the retained prefix; the complete
+        count is unknown, and ``owner_count_lower_bounds[interval]`` is the
+        minimum known number of claimants.
+        """
+        if interval < 0 or interval >= self.interval_count:
+            raise IndexError("coverage interval index out of range")
+        offsets = self.data["owner_offsets"]
+        return slice(int(offsets[interval]), int(offsets[interval + 1]))
+
+    def owners(self, interval: int) -> List[Dict[str, int]]:
+        """Concrete owner occurrences claiming ``interval``.
+
+        Occurrence keys, not cell IDs, are owner identity: a cell placed twice
+        by a lattice appears as two distinct owners with the same cell ID.
+        """
+        span = self.owner_slice(interval)
+        return [{name: int(self.data[key][index]) for name, key in self._OWNER_FIELDS.items()}
+                for index in range(span.start, span.stop)]
+
+    @classmethod
+    def _finding_classification(cls, kind: str) -> tuple[str, Optional[str], str]:
+        """Return ``(category, subtype, evidence_level)`` for an interval.
+
+        The exact coverage sweep proves the published open interval's owner
+        classification, hence gap and overlap intervals are
+        ``confirmed_extent``.  This does not claim that a finite collection of
+        rays validates the whole model; it only describes this interval.
+        """
+        return cls._FINDING_CLASSIFICATIONS.get(
+            kind, ("inconclusive", "unknown", "inconclusive"))
+
+    def findings(self, *, include_unresolved: bool = True) -> List[Dict[str, Any]]:
+        """Intervals that are not cleanly owned, with their claimants.
+
+        ``unique`` and ``allowed_exterior`` intervals are valid coverage and are
+        never returned. ``unresolved`` and ``truncated`` are not findings either
+        — coverage could not be established there — but they do prevent a clean
+        verdict, so they are included unless ``include_unresolved`` is False.
+        """
+        names = self.kind_names()
+        row_offsets = self.data["row_offsets"]
+        reported = set(self.FINDING_KINDS)
+        if include_unresolved:
+            reported |= {"unresolved", "truncated"}
+        out: List[Dict[str, Any]] = []
+        for row in range(self.row_count):
+            for interval in range(int(row_offsets[row]), int(row_offsets[row + 1])):
+                if names[interval] not in reported:
+                    continue
+                kind = names[interval]
+                category, subtype, evidence_level = self._finding_classification(kind)
+                out.append({
+                    "row": row,
+                    "kind": kind,
+                    "category": category,
+                    "subtype": subtype,
+                    "evidence_level": evidence_level,
+                    "t_enter": float(self.data["t_enter"][interval]),
+                    "t_exit": float(self.data["t_exit"][interval]),
+                    "owner_count_lower_bound":
+                        int(self.data["owner_count_lower_bounds"][interval]),
+                    "owners": self.owners(interval),
+                })
+        return out
+
+    def summary(self) -> Dict[str, int]:
+        """Interval count per classification name."""
+        out: Dict[str, int] = {}
+        for name in self.kind_names():
+            out[name] = out.get(name, 0) + 1
+        return out
+
+    def __bool__(self) -> bool:
+        return bool(self.findings(include_unresolved=False))
+
+    def __repr__(self) -> str:
+        body = ", ".join(f"{name}={count}" for name, count in self.summary().items())
+        suffix = "" if self.converged else ", refinement " + self.data.get(
+            "refinement_status_name", "unknown")
+        return (f"<RayCoverageResult {self.row_count} rows, "
+                f"{self.interval_count} intervals ({body}){suffix}>")
 
 
 class AnalysisApi:
     """Diagnostics and analysis operations for a model."""
 
+    #: Adaptive refinement probe signals for :meth:`ray_coverage`.
+    REFINE_SIGNATURE = 1 << 0
+    REFINE_DISPLACEMENT = 1 << 1
+    REFINE_DENSITY = 1 << 2
+    REFINE_FINDING = 1 << 3
+
+    #: Transition-screen refinement signals for
+    #: :meth:`screen_slice_transitions`.
+    TRANSITION_REFINE_SIGNATURE = 1 << 0
+    TRANSITION_REFINE_FINDING = 1 << 1
+
     def __init__(self, model: 'Model'):
         self._model = model
 
-    def _validator_options(self, *, ray_count, seed, universe_depth, strict,
-                           allow_exterior_void, hierarchical, max_errors,
-                           max_crossings, sample_offset, t_max) -> Dict[str, Any]:
+    @staticmethod
+    def _decorate_transition_result(result: Dict[str, Any]) -> Dict[str, Any]:
+        """Add stable public classifications to one native transition result."""
+        kind = result["kind"]
+        if kind == "valid":
+            category, subtype, evidence = "valid", None, "exact_adjacency"
+        elif kind == "gap":
+            category, subtype, evidence = "gap", "unowned_after", "complete_coverage"
+        elif kind == "overlap":
+            category, subtype, evidence = "overlap", None, "complete_coverage"
+        elif kind == "undefined_fill":
+            category, subtype, evidence = "gap", "undefined_fill", "complete_coverage"
+        elif kind in {"missing_neighbor", "non_adjacent_transition",
+                      "surface_chain_corner", "ambiguous_neighbor"}:
+            category, subtype, evidence = "transition", kind, (
+                "surface_chain" if kind == "surface_chain_corner"
+                else "adjacency_plus_coverage")
+        else:
+            category, subtype, evidence = "inconclusive", kind, "inconclusive"
+
+        flags = int(result["flags"])
+        result.update(
+            category=category,
+            subtype=subtype,
+            evidence_level=evidence,
+            stable=bool(flags & (1 << 5)),
+            complete=kind not in {"ambiguous_boundary", "unresolved", "truncated"},
+            current_before_contains=bool(flags & (1 << 0)),
+            current_after_contains=bool(flags & (1 << 1)),
+            used_coverage_fallback=bool(flags & (1 << 2)),
+            primary_missing=bool(flags & (1 << 3)),
+            tied_surface_connects=bool(flags & (1 << 4)),
+            candidate_evidence_truncated=bool(flags & (1 << 6)),
+            owner_evidence_truncated=bool(flags & (1 << 7)),
+        )
+        return result
+
+    def coverage_at(self, x: float, y: float, z: float, *,
+                    universe_depth: int = -1, max_hits: int = 256) -> Dict[str, Any]:
+        """Classify complete ownership at one world-space point.
+
+        Unlike :meth:`Model.cell_at`, this preserves competing hierarchy
+        branches. ``owners`` are projected to an explicit ``universe_depth``;
+        with ``-1``, they are the terminal leaves of every occurrence branch.
+        ``hits`` retains the complete parent/child evidence returned by the
+        native resolver.
+        """
+        return self._coverage_at(
+            x, y, z, starting_universe=0,
+            universe_depth=universe_depth, max_hits=max_hits)
+
+    def _coverage_at(self, x: float, y: float, z: float, *,
+                     starting_universe: int,
+                     universe_depth: int = -1,
+                     max_hits: int = 256) -> Dict[str, Any]:
+        model = self._model
+        if isinstance(max_hits, bool) or not isinstance(max_hits, int):
+            raise TypeError("max_hits must be an integer")
+        model._ensure_query_caches()
+        coverage = model._sys.find_all_cells_coverage(
+            float(x), float(y), float(z), max_hits=max_hits,
+            universe_id=int(starting_universe),
+            universe_depth=int(universe_depth))
+        kind = coverage["kind"]
+        if kind == "overlap":
+            category, subtype = "overlap", None
+        elif kind == "gap":
+            category, subtype = "gap", "unowned"
+        elif kind == "undefined_fill":
+            category, subtype = "gap", "undefined_fill"
+        elif kind == "unique":
+            category, subtype = "unique", None
+        else:
+            category, subtype = "inconclusive", kind
         return {
+            "kind": kind,
+            "category": category,
+            "subtype": subtype,
+            "starting_universe": int(starting_universe),
+            "universe_depth": int(coverage["target_depth"]),
+            "owners": [dict(owner) for owner in coverage["owners"]],
+            "hits": [dict(hit) for hit in coverage["hits"]],
+            "truncated": bool(coverage["truncated"]),
+            "hit_count": int(coverage["hit_count"]),
+        }
+
+    def check_transition(self, *, universe: Union[int, 'Universe'],
+                         current_cell: int, surface: int,
+                         point: Tuple[float, float, float],
+                         direction: Tuple[float, float, float],
+                         tied_surfaces: Sequence[int] = (),
+                         probe_distance: float = 0.0,
+                         max_probe_distance: float = 0.0,
+                         max_coverage_hits: int = 256) -> Dict[str, Any]:
+        """Classify a supplied boundary transition in universe-local coordinates.
+
+        This is the focused diagnostic used to reproduce a transport witness;
+        it does not parse an MCNP output file. Normal exact-surface adjacency
+        uses the reverse surface index. Complete point coverage is invoked only
+        when that fast path is missing or ambiguous.
+        """
+        universe_id = universe.id if isinstance(universe, Universe) else universe
+        if (isinstance(universe_id, bool) or not isinstance(universe_id, int)):
+            raise TypeError("universe must be a non-negative integer or Universe")
+        if universe_id < 0:
+            raise ValueError("universe must be non-negative")
+        for name, value in (("current_cell", current_cell), ("surface", surface)):
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(f"{name} must be an integer")
+        if isinstance(max_coverage_hits, bool) or not isinstance(max_coverage_hits, int):
+            raise TypeError("max_coverage_hits must be an integer")
+        tied_surfaces = tuple(int(value) for value in tied_surfaces)
+
+        self._model._ensure_query_caches()
+        result = self._model._sys.check_transition(
+            universe_id, current_cell, surface, point, direction,
+            tied_surfaces=tied_surfaces,
+            probe_distance=float(probe_distance),
+            max_probe_distance=float(max_probe_distance),
+            max_coverage_hits=max_coverage_hits)
+
+        return self._decorate_transition_result(result)
+
+    def confirm_witness(self, point: Tuple[float, float, float], *,
+                        u: Tuple[float, float, float] = (1.0, 0.0, 0.0),
+                        v: Tuple[float, float, float] = (0.0, 1.0, 0.0),
+                        scales: Tuple[float, ...] = (1.0e-3, 1.0e-2, 1.0e-1),
+                        universe_depth: int = -1) -> Dict[str, Any]:
+        """Confirm whether point ownership persists in a local slice basis.
+
+        The center and four in-plane probes are queried at every positive
+        scale. Matching overlap or gap ownership at all four probes proves
+        nonzero local support at that scale; a center-only observation remains
+        inconclusive rather than becoming a geometry verdict.
+        """
+        if len(point) != 3 or len(u) != 3 or len(v) != 3:
+            raise ValueError("point, u, and v must each contain three coordinates")
+        clean_scales = tuple(float(scale) for scale in scales if float(scale) > 0.0)
+        if not clean_scales:
+            raise ValueError("scales must contain at least one positive value")
+
+        px, py, pz = (float(value) for value in point)
+        center = self.coverage_at(px, py, pz, universe_depth=universe_depth)
+        def ownership_signature(coverage: Dict[str, Any]) -> Tuple[Any, ...]:
+            return (
+                coverage["kind"], coverage["subtype"],
+                tuple(sorted((owner["cell_id"], owner.get("occurrence_key", 0))
+                             for owner in coverage["owners"])),
+            )
+
+        center_signature = ownership_signature(center)
+        probes: List[Dict[str, Any]] = []
+        confirmed_scale = None
+        for scale in clean_scales:
+            scale_probes = []
+            for name, direction in (("+u", u), ("-u", tuple(-x for x in u)),
+                                    ("+v", v), ("-v", tuple(-x for x in v))):
+                q = tuple(point[axis] + scale * direction[axis]
+                          for axis in range(3))
+                coverage = self.coverage_at(*q, universe_depth=universe_depth)
+                row = {"direction": name, "scale": scale, "point": q,
+                       "coverage": coverage}
+                probes.append(row)
+                scale_probes.append(row)
+            if (center["kind"] in ("overlap", "gap", "undefined_fill") and
+                    all(ownership_signature(row["coverage"]) == center_signature
+                        for row in scale_probes)):
+                confirmed_scale = scale
+                break
+
+        if confirmed_scale is not None:
+            status = ("confirmed_overlap" if center["kind"] == "overlap"
+                      else "confirmed_gap")
+            evidence = "confirmed_extent"
+        elif center["kind"] == "overlap":
+            status, evidence = "boundary_only", "inconclusive"
+        elif center["kind"] in ("gap", "undefined_fill"):
+            status, evidence = "inconclusive", "inconclusive"
+        else:
+            status, evidence = "inconclusive", "inconclusive"
+        return {"status": status, "evidence_level": evidence,
+                "reason": (None if confirmed_scale is not None else
+                           "insufficient_local_support"),
+                "center": center, "probes": probes,
+                "minimum_confirmed_scale": confirmed_scale,
+                "basis": {"u": tuple(u), "v": tuple(v)}}
+
+    def confirm_component(self, component: Dict[str, Any], *,
+                          u: Tuple[float, float, float] = (1.0, 0.0, 0.0),
+                          v: Tuple[float, float, float] = (0.0, 1.0, 0.0),
+                          scales: Tuple[float, ...] = (1.0e-3, 1.0e-2, 1.0e-1),
+                          universe_depth: int = -1) -> Dict[str, Any]:
+        """Run bounded witness confirmation for one ``ValidationResult`` component.
+
+        The component's sampled post-boundary point is preferred because it is
+        already offset from the mathematical surface. Viewport-edge components
+        are deliberately not promoted: their observation support is clipped.
+        """
+        if not isinstance(component, dict):
+            raise TypeError("component must be a dict returned by components()")
+        if component.get("subtype") == "viewport_edge":
+            return {"status": "inconclusive", "evidence_level": "inconclusive",
+                    "reason": "viewport_edge", "component": component}
+        representative = component.get("representative", {})
+        point = representative.get("sample_point") or representative.get("crossing_point")
+        if point is None:
+            raise ValueError("component has no representative witness point")
+        result = self.confirm_witness(tuple(point), u=u, v=v, scales=scales,
+                                      universe_depth=universe_depth)
+        result["component"] = component
+        return result
+
+    def explain_component(self, component: Dict[str, Any], *,
+                          confirmation: Optional[Dict[str, Any]] = None,
+                          universe_depth: int = -1) -> Dict[str, Any]:
+        """Return a bounded ownership and source-card receipt for a component.
+
+        This is deliberately local: it queries only the representative witness
+        and implicated cells/surfaces. It does not expand every curve, cell, or
+        source card in the model.
+        """
+        if not isinstance(component, dict):
+            raise TypeError("component must be a dict returned by components()")
+        confirmation = (self.confirm_component(component,
+                                                universe_depth=universe_depth)
+                        if confirmation is None else dict(confirmation))
+        coverage = confirmation.get("center")
+        if coverage is None:
+            representative = component.get("representative", {})
+            point = representative.get("sample_point") or representative.get("crossing_point")
+            if point is None:
+                raise ValueError("component has no representative witness point")
+            coverage = self.coverage_at(*point, universe_depth=universe_depth)
+
+        hits = coverage.get("hits", [])
+        implicated = set(component.get("owner_cell_ids", ()))
+        implicated.update(hit.get("cell_id") for hit in hits
+                          if hit.get("cell_id") is not None)
+        owners_by_cell: Dict[int, List[Dict[str, Any]]] = {}
+        for owner in coverage.get("owners", ()):
+            cell_id = owner.get("cell_id")
+            if cell_id is None:
+                continue
+            owners_by_cell.setdefault(int(cell_id), []).append(dict(owner))
+        cells: List[Dict[str, Any]] = []
+        surface_sets = []
+        for cell_id in sorted(implicated):
+            try:
+                cell_index = self._model._sys.cell_find(cell_id)
+                if cell_index is None:
+                    continue
+                info = dict(self._model._sys.get_cell_by_index(cell_index))
+                card = {key: info.get(key) for key in (
+                    "cell_id", "material_id", "universe_id", "fill_universe",
+                    "comments", "inline_comment", "bbox")}
+                # Keep the explanation local to the implicated card. The
+                # native printer follows that one root only; publication is
+                # capped so a pathological Boolean expression cannot swamp
+                # the diagnostic panel.
+                expression = self._model._sys.cell_expr(cell_index)
+                limit = 512
+                card["csg_expression"] = expression[:limit]
+                card["csg_expression_truncated"] = len(expression) > limit
+                surface_receipt = self._model._sys.cell_surface_ids(
+                    cell_index, max_surfaces=32, max_nodes=256)
+                card["surface_ids"] = tuple(surface_receipt["surface_ids"])
+                card["surface_scan_truncated"] = bool(surface_receipt["truncated"])
+                # Cell IDs name definitions, not concrete placements. Preserve
+                # the bounded occurrence receipt from the witness so repeated
+                # transformed/fill/lattice uses of one definition remain
+                # distinguishable in the diagnostic card.
+                occurrences = sorted(
+                    ({"occurrence_key": int(owner.get("occurrence_key", 0)),
+                      "parent_occurrence_key": int(owner.get("parent_occurrence_key", 0)),
+                      "universe_id": int(owner.get("universe_id", -1)),
+                      "depth": int(owner.get("depth", -1))}
+                     for owner in owners_by_cell.get(cell_id, ())),
+                     key=lambda item: (item["occurrence_key"],
+                                       item["parent_occurrence_key"],
+                                       item["depth"]))
+                card["occurrences"] = occurrences[:8]
+                card["occurrences_truncated"] = len(occurrences) > len(card["occurrences"])
+                surface_sets.append(set(card["surface_ids"]))
+                cells.append(card)
+            except (KeyError, RuntimeError):
+                continue
+
+        shared_surface_ids = (set.intersection(*surface_sets)
+                              if len(surface_sets) >= 2 else set())
+        owner_parent_keys = [int(owner.get("parent_occurrence_key", 0))
+                             for owner in coverage.get("owners", ())]
+        parent_keys = set(owner_parent_keys)
+        surfaces = []
+        for surface_id in sorted(set(component.get("surface_ids", ())) |
+                                 shared_surface_ids):
+            surface = self._model._surfaces.get(surface_id)
+            if surface is None:
+                from .io import _build_surface_from_node
+                surface = _build_surface_from_node(self._model._sys, surface_id)
+            surfaces.append({"surface_id": surface_id,
+                             "type": type(surface).__name__ if surface else None,
+                             "description": str(surface) if surface else None})
+        return {"component": component, "confirmation": confirmation,
+                "coverage": coverage, "cells": cells, "surfaces": surfaces,
+                "shared_surface_ids": sorted(shared_surface_ids),
+                "common_parent_occurrence_keys": (
+                    sorted(parent_keys) if (len(parent_keys) == 1 and
+                                            0 not in parent_keys) else [])}
+
+    def component_reproducer(self, component: Dict[str, Any], *,
+                             confirmation: Optional[Dict[str, Any]] = None,
+                             universe_depth: int = -1,
+                             scope: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Build a JSON-serializable, bounded reproducer for one component.
+
+        ``scope`` is optional caller-owned context such as slice plane, bounds,
+        or domain policy. It is recorded verbatim rather than inferred from an
+        incomplete component.
+        """
+        if not isinstance(component, dict):
+            raise TypeError("component must be a dict returned by components()")
+        confirmation = (self.confirm_component(component,
+                                                universe_depth=universe_depth)
+                        if confirmation is None else dict(confirmation))
+        representative = component.get("representative", {})
+        point = representative.get("sample_point") or representative.get("crossing_point")
+        if point is None:
+            raise ValueError("component has no representative witness point")
+        center = confirmation.get("center", {})
+        return {
+            "schema_version": 1,
+            "scope": dict(scope) if scope is not None else None,
+            "component": {
+                "category": component.get("category"),
+                "subtype": component.get("subtype"),
+                "primitive_id": component.get("primitive_id"),
+                "surface_ids": list(component.get("surface_ids", ())),
+                "owner_cell_ids": list(component.get("owner_cell_ids", ())),
+                "expected_neighbor_cell_id": component.get("expected_neighbor_cell_id"),
+                "validation_incomplete": component.get("validation_incomplete", False),
+                "validation_sample_limited_curves": component.get(
+                    "validation_sample_limited_curves", 0),
+            },
+            "witness": {
+                "point": list(point),
+                "universe_depth": center.get("universe_depth", universe_depth),
+                "basis": {key: list(value) for key, value in
+                          confirmation.get("basis", {}).items()},
+            },
+            "confirmation": {
+                "status": confirmation.get("status"),
+                "evidence_level": confirmation.get("evidence_level"),
+                "reason": confirmation.get("reason"),
+                "minimum_confirmed_scale": confirmation.get("minimum_confirmed_scale"),
+                "coverage_kind": center.get("kind"),
+                "coverage_subtype": center.get("subtype"),
+                "truncated": center.get("truncated", False),
+                "validation_incomplete": component.get("validation_incomplete", False),
+                "validation_sample_limited_curves": component.get(
+                    "validation_sample_limited_curves", 0),
+                "owners": [{"cell_id": owner.get("cell_id"),
+                            "occurrence_key": owner.get("occurrence_key")}
+                           for owner in center.get("owners", ())],
+            },
+        }
+
+    def _validator_options(self, *, ray_count, seed, universe_depth, strict,
+                           allow_exterior_void, max_errors, max_samples_per_signature,
+                           max_crossings, sample_offset, t_max,
+                           domain_bounds=None, max_samples_per_curve: int = 512) -> Dict[str, Any]:
+        options = {
             "ray_count": ray_count,
             "seed": seed,
             "universe_depth": universe_depth,
             "strict": strict,
             "allow_exterior_void": allow_exterior_void,
-            "hierarchical": hierarchical,
             "max_errors": max_errors,
+            "max_samples_per_signature": max_samples_per_signature,
+            "max_samples_per_curve": max_samples_per_curve,
             "max_crossings": max_crossings,
             "sample_offset": sample_offset,
             "t_max": t_max,
         }
+        if domain_bounds is not None:
+            bounds = tuple(float(value) for value in domain_bounds)
+            if len(bounds) != 6:
+                raise ValueError("domain_bounds must be "
+                                 "(min_x, max_x, min_y, max_y, min_z, max_z)")
+            if any(lo > hi for lo, hi in zip(bounds[0::2], bounds[1::2])):
+                raise ValueError("domain_bounds minima must not exceed their maxima")
+            options["domain_bounds"] = bounds
+        return options
 
     def validate_geometry(self, *, ray_count: int = 10000, seed: int = 0,
                           universe_depth: int = -1, strict: bool = True,
                           allow_exterior_void: bool = False,
-                          hierarchical: bool = False, max_errors: int = 10000,
+                          max_errors: int = 10000,
+                          max_samples_per_signature: int = 4,
                           max_crossings: int = 0, sample_offset: float = 0.0,
-                          t_max: float = 0.0) -> ValidationResult:
+                          t_max: float = 0.0,
+                          domain_bounds: Optional[Tuple[float, float, float,
+                                                        float, float, float]] = None
+                          ) -> ValidationResult:
         """Transport-style geometry validation with auto-generated rays.
 
         Casts ``ray_count`` deterministic rays (seeded by ``seed``) through the
         model and classifies every surface crossing, reporting gaps, overlaps,
         non-adjacent transitions, missing neighbors and ambiguous boundaries.
-        Results are reproducible for a fixed seed and ray count.
+        Results are reproducible for a fixed seed and ray count. Validation
+        always uses occurrence-aware hierarchy traversal.
+
+        Args:
+            domain_bounds: Closed world-space AABB
+                ``(min_x, max_x, min_y, max_y, min_z, max_z)`` inside which
+                unowned space is an ``interior_gap`` finding. Without it,
+                unowned space cannot be distinguished from legitimate exterior
+                void, so voids between cells go unreported.
         """
         model = self._model
         model._ensure_query_caches()
         opts = self._validator_options(
             ray_count=ray_count, seed=seed, universe_depth=universe_depth,
             strict=strict, allow_exterior_void=allow_exterior_void,
-            hierarchical=hierarchical, max_errors=max_errors,
-            max_crossings=max_crossings, sample_offset=sample_offset, t_max=t_max)
+            max_errors=max_errors, max_samples_per_signature=max_samples_per_signature,
+            max_crossings=max_crossings, sample_offset=sample_offset, t_max=t_max,
+            domain_bounds=domain_bounds)
         return ValidationResult(model._sys.validate_geometry(options=opts))
 
     def validate_ray(self, origin: Tuple[float, float, float],
                      direction: Tuple[float, float, float], *,
                      t_max: float = 0.0, universe_depth: int = -1,
                      strict: bool = True, allow_exterior_void: bool = False,
-                     hierarchical: bool = False, max_errors: int = 10000,
-                     max_crossings: int = 0,
-                     sample_offset: float = 0.0) -> ValidationResult:
-        """Validate geometry along a single ray from ``origin`` in ``direction``."""
+                     max_errors: int = 10000,
+                     max_samples_per_signature: int = 4,
+                     max_crossings: int = 0, sample_offset: float = 0.0,
+                     domain_bounds: Optional[Tuple[float, float, float,
+                                                   float, float, float]] = None
+                     ) -> ValidationResult:
+        """Validate geometry along a single ray from ``origin`` in ``direction``.
+
+        ``domain_bounds`` has the same meaning as in :meth:`validate_geometry`.
+        """
         model = self._model
         model._ensure_query_caches()
         opts = self._validator_options(
             ray_count=0, seed=0, universe_depth=universe_depth, strict=strict,
-            allow_exterior_void=allow_exterior_void, hierarchical=hierarchical,
-            max_errors=max_errors, max_crossings=max_crossings,
-            sample_offset=sample_offset, t_max=t_max)
+            allow_exterior_void=allow_exterior_void, max_errors=max_errors,
+            max_samples_per_signature=max_samples_per_signature,
+            max_crossings=max_crossings,
+            sample_offset=sample_offset, t_max=t_max, domain_bounds=domain_bounds)
         ox, oy, oz = origin
         dx, dy, dz = direction
         return ValidationResult(model._sys.validate_geometry_ray(
@@ -772,14 +2082,20 @@ class AnalysisApi:
                        bounds: Optional[Tuple[float, float, float, float]] = None,
                        universe_depth: int = -1, strict: bool = True,
                        allow_exterior_void: bool = False,
-                       hierarchical: bool = False, max_errors: int = 10000,
-                       sample_offset: float = 0.0) -> ValidationResult:
+                       max_errors: int = 10000,
+                       max_samples_per_signature: int = 4,
+                       max_samples_per_curve: int = 512,
+                       sample_offset: float = 0.0,
+                       domain_bounds: Optional[Tuple[float, float, float,
+                                                     float, float, float]] = None
+                       ) -> ValidationResult:
         """Validate geometry by sampling boundary curves on a slice plane.
 
         Accepts the same plane specification as :meth:`SliceApi.curves`: either
         ``axis`` + ``value`` for an axis-aligned slice, or ``origin`` +
         ``normal`` (+ optional ``up``) for an arbitrary plane. ``bounds`` is
         required. Catches hidden nested overlaps that random rays can miss.
+        ``domain_bounds`` has the same meaning as in :meth:`validate_geometry`.
         """
         model = self._model
         model._ensure_query_caches()
@@ -799,12 +2115,338 @@ class AnalysisApi:
 
         opts = self._validator_options(
             ray_count=0, seed=0, universe_depth=universe_depth, strict=strict,
-            allow_exterior_void=allow_exterior_void, hierarchical=hierarchical,
-            max_errors=max_errors, max_crossings=0, sample_offset=sample_offset,
-            t_max=0.0)
+            allow_exterior_void=allow_exterior_void, max_errors=max_errors,
+            max_samples_per_signature=max_samples_per_signature,
+            max_crossings=0, sample_offset=sample_offset,
+            t_max=0.0, domain_bounds=domain_bounds,
+            max_samples_per_curve=max_samples_per_curve)
         u_min, u_max, v_min, v_max = bounds
         return ValidationResult(model._sys.validate_geometry_slice(
             origin, normal, up, u_min, u_max, v_min, v_max, options=opts))
+
+    def screen_slice_transitions(self, *, axis: Optional[str] = None,
+                                 value: Optional[float] = None,
+                                 origin: Optional[Tuple[float, float, float]] = None,
+                                 normal: Optional[Tuple[float, float, float]] = None,
+                                 up: Optional[Tuple[float, float, float]] = None,
+                                 bounds: Optional[Tuple[float, float, float, float]] = None,
+                                 horizontal_rays: int = 64,
+                                 vertical_rays: int = 64,
+                                 max_rays: int = 4096,
+                                 max_events: int = 1_000_000,
+                                 max_events_per_ray: int = 8192,
+                                 max_findings: int = 10_000,
+                                 max_components: int = 10_000,
+                                 max_output_bytes: int = 64 * 1024 * 1024,
+                                 max_scratch_bytes: int = 16 * 1024 * 1024,
+                                 max_coverage_fallbacks: int = 10_000,
+                                 max_coverage_hits: int = 256,
+                                 coverage_uniform_probes_per_ray: int = 0,
+                                 coverage_probe_selected_intervals: bool = False,
+                                 report_unowned_coverage: bool = False,
+                                 max_coverage_probes: int = 10_000,
+                                 max_coverage_findings: int = 10_000,
+                                 max_coverage_components: int = 10_000,
+                                 max_component_links: int = 10_000,
+                                 enable_critical_refinement: bool = False,
+                                 max_refinement_frontiers: int = 1024,
+                                 max_critical_tiles: int = 256,
+                                 max_critical_tile_sources: int = 1024,
+                                 max_critical_scratch_bytes: int = 4 * 1024 * 1024,
+                                 critical_tile_padding: float = 0.0,
+                                 max_curves_per_tile: int = 1024,
+                                 max_critical_points: int = 2048,
+                                 max_active_boundary_tests: int = 100_000,
+                                 max_critical_probes: int = 4096,
+                                 max_critical_findings: int = 1024,
+                                 max_curve_pairs: int = 100_000,
+                                 max_critical_sector_witnesses: int = 8192,
+                                 critical_probe_radius: float = 0.0,
+                                 max_refinement_depth: int = 0,
+                                 refine_signals: int = TRANSITION_REFINE_SIGNATURE,
+                                 min_transverse_spacing: float = 0.0,
+                                 max_row_scratch_bytes: int = 1024 * 1024,
+                                 probe_distance: float = 0.0,
+                                 max_probe_distance: float = 0.0,
+                                 include_void_transitions: bool = False
+                                 ) -> Dict[str, Any]:
+        """Screen a 2D slice for invalid boundary transitions with bounded memory.
+
+        Horizontal and vertical rays are processed one at a time. Exact valid
+        adjacencies are counted and immediately discarded; only transition,
+        gap, overlap, or inconclusive findings are retained. ``complete`` and
+        ``stop_reason`` must be checked before treating a clean result as a
+        clean sampled screen. This first implementation is sampled, not a proof
+        that every point of the slice is valid. With
+        ``max_refinement_depth > 0``, neighboring rows with different ordered
+        boundary identities are bisected until signatures stabilize or an
+        explicit depth, spacing, ray, or memory limit is reached. Complete
+        all-owner coverage probes are opt-in: use uniform probes to sample for
+        hidden overlaps, selected-interval probes for open-region witnesses,
+        and ``report_unowned_coverage=True`` only when unowned viewport points
+        should be treated as possible gaps rather than exterior void. Retained
+        coverage and transition components are cross-linked when a sampled
+        interval ends at a reported transition on the same streamed ray.
+        ``enable_critical_refinement`` enables bounded suspicious-tile curve
+        analysis. Plane lines, circles, and ellipses are partitioned at supported
+        same-cell curve intersections, tested against the cell's Boolean
+        region on both sides, and retained as finite active segments/arcs.
+        Disconnected patches of one surface card remain separate. Unsupported
+        intersection families and exhausted active-boundary test budgets are
+        retained conservatively as whole curves. Check the independent
+        ``critical_complete`` receipt before interpreting a clean critical
+        result.
+        """
+        if bounds is None:
+            raise ValueError("bounds is required")
+        axis, value = SliceApi._axis_value(axis, value)
+        has_axis = axis is not None
+        has_plane = origin is not None or normal is not None
+        if int(has_axis) + int(has_plane) != 1:
+            raise ValueError("Specify either axis+value or origin+normal")
+        if has_axis:
+            origin, normal, up = self._axis_plane(axis, value)
+        elif origin is None or normal is None:
+            raise ValueError("origin and normal are both required")
+        elif up is None:
+            up = (0.0, 0.0, 1.0)
+
+        limits = {
+            "horizontal_rays": horizontal_rays,
+            "vertical_rays": vertical_rays,
+            "max_rays": max_rays,
+            "max_events": max_events,
+            "max_events_per_ray": max_events_per_ray,
+            "max_findings": max_findings,
+            "max_components": max_components,
+            "max_output_bytes": max_output_bytes,
+            "max_scratch_bytes": max_scratch_bytes,
+            "max_coverage_fallbacks": max_coverage_fallbacks,
+            "max_coverage_hits": max_coverage_hits,
+            "coverage_uniform_probes_per_ray": coverage_uniform_probes_per_ray,
+            "max_coverage_probes": max_coverage_probes,
+            "max_coverage_findings": max_coverage_findings,
+            "max_coverage_components": max_coverage_components,
+            "max_component_links": max_component_links,
+            "max_refinement_frontiers": max_refinement_frontiers,
+            "max_critical_tiles": max_critical_tiles,
+            "max_critical_tile_sources": max_critical_tile_sources,
+            "max_critical_scratch_bytes": max_critical_scratch_bytes,
+            "max_curves_per_tile": max_curves_per_tile,
+            "max_critical_points": max_critical_points,
+            "max_active_boundary_tests": max_active_boundary_tests,
+            "max_critical_probes": max_critical_probes,
+            "max_critical_findings": max_critical_findings,
+            "max_curve_pairs": max_curve_pairs,
+            "max_critical_sector_witnesses":
+                max_critical_sector_witnesses,
+            "max_refinement_depth": max_refinement_depth,
+            "refine_signals": refine_signals,
+            "max_row_scratch_bytes": max_row_scratch_bytes,
+        }
+        for name, limit in limits.items():
+            if isinstance(limit, bool) or not isinstance(limit, int):
+                raise TypeError(f"{name} must be an integer")
+            if limit < 0:
+                raise ValueError(f"{name} must be non-negative")
+        if not 1 <= max_coverage_hits <= 16384:
+            raise ValueError("max_coverage_hits must be between 1 and 16384")
+        known_refine_signals = (self.TRANSITION_REFINE_SIGNATURE |
+                                self.TRANSITION_REFINE_FINDING)
+        if refine_signals & ~known_refine_signals:
+            raise ValueError("refine_signals contains unsupported bits")
+        min_transverse_spacing = float(min_transverse_spacing)
+        if (not math.isfinite(min_transverse_spacing) or
+                min_transverse_spacing < 0.0):
+            raise ValueError("min_transverse_spacing must be finite and non-negative")
+        critical_tile_padding = float(critical_tile_padding)
+        if (not math.isfinite(critical_tile_padding) or
+                critical_tile_padding < 0.0):
+            raise ValueError(
+                "critical_tile_padding must be finite and non-negative")
+        critical_probe_radius = float(critical_probe_radius)
+        if (not math.isfinite(critical_probe_radius) or
+                critical_probe_radius < 0.0):
+            raise ValueError(
+                "critical_probe_radius must be finite and non-negative")
+
+        options = dict(limits)
+        options.update(
+            probe_distance=float(probe_distance),
+            max_probe_distance=float(max_probe_distance),
+            min_transverse_spacing=min_transverse_spacing,
+            critical_tile_padding=critical_tile_padding,
+            critical_probe_radius=critical_probe_radius,
+            include_void_transitions=bool(include_void_transitions),
+            coverage_probe_selected_intervals=
+                bool(coverage_probe_selected_intervals),
+            report_unowned_coverage=bool(report_unowned_coverage),
+            enable_critical_refinement=bool(enable_critical_refinement),
+        )
+        self._model._ensure_query_caches()
+        u_min, u_max, v_min, v_max = bounds
+        result = self._model._sys.transition_slice_screen(
+            origin, normal, up, float(u_min), float(u_max),
+            float(v_min), float(v_max), options=options)
+        result["findings"] = [
+            self._decorate_transition_result(finding)
+            for finding in result["findings"]
+        ]
+        result["critical_findings"] = [
+            self._decorate_transition_result(finding)
+            for finding in result["critical_findings"]
+        ]
+        for component in result["components"]:
+            representative = result["findings"][
+                int(component["first_finding_index"])]
+            component.update(
+                category=representative["category"],
+                subtype=representative["subtype"],
+                evidence_level=representative["evidence_level"],
+                complete=all(
+                    finding["complete"]
+                    for finding in result["findings"][
+                        int(component["first_finding_index"]):
+                        int(component["first_finding_index"]) +
+                        int(component["finding_count"])])
+            )
+            component["related_coverage_component_indices"] = []
+        for finding in result["coverage_findings"]:
+            kind = finding["kind"]
+            if finding["truncated"] or kind == "unresolved":
+                category, subtype = "inconclusive", (
+                    "truncated" if finding["truncated"] else kind)
+            elif kind == "overlap":
+                category, subtype = "overlap", None
+            elif kind == "gap":
+                category, subtype = "gap", "unowned"
+            elif kind == "undefined_fill":
+                category, subtype = "gap", "undefined_fill"
+            else:
+                category, subtype = kind, None
+            finding.update(
+                category=category,
+                subtype=subtype,
+                evidence_level="sampled_point",
+                complete=not finding["truncated"] and kind != "unresolved",
+            )
+        for component in result["coverage_components"]:
+            representative = result["coverage_findings"][
+                int(component["first_finding_index"])]
+            component.update(
+                category=representative["category"],
+                subtype=representative["subtype"],
+                evidence_level="sampled_points",
+                complete=all(
+                    finding["complete"]
+                    for finding in result["coverage_findings"][
+                        int(component["first_finding_index"]):
+                        int(component["first_finding_index"]) +
+                        int(component["finding_count"])])
+            )
+            component["related_transition_component_indices"] = []
+        for link in result["component_links"]:
+            transition_index = int(link["transition_component_index"])
+            coverage_index = int(link["coverage_component_index"])
+            flags = int(link.pop("boundary_side_flags"))
+            sides = []
+            if flags & 1:
+                sides.append("enter")
+            if flags & 2:
+                sides.append("exit")
+            link.update(
+                boundary_sides=tuple(sides),
+                transition_kind=
+                    result["components"][transition_index]["kind"],
+                coverage_kind=
+                    result["coverage_components"][coverage_index]["kind"],
+                evidence_level="shared_selected_interval_boundary",
+            )
+            result["components"][transition_index][
+                "related_coverage_component_indices"].append(coverage_index)
+            result["coverage_components"][coverage_index][
+                "related_transition_component_indices"].append(
+                    transition_index)
+        result["sampled"] = True
+        result["coverage_sampled"] = bool(
+            coverage_uniform_probes_per_ray or
+            coverage_probe_selected_intervals)
+        return result
+
+    def ray_coverage(self, origins, directions, t_max: float, *,
+                     domain: Optional[Tuple[float, float]] = None,
+                     report_exterior: bool = False,
+                     direction_tags=None, transverse_coordinates=None,
+                     max_rows: int = 0, max_intervals: int = 0,
+                     max_owners: int = 0, max_output_bytes: int = 0,
+                     max_refinement_depth: int = 0, refine_signals: int = 0,
+                     endpoint_displacement: float = 0.0,
+                     crossing_density: int = 0,
+                     min_transverse_spacing: float = 0.0) -> RayCoverageResult:
+        """Classify complete ownership along a batch of rays.
+
+        ``origins`` and ``directions`` are array-like of shape ``(n_rays, 3)``;
+        directions are normalized as in :meth:`Model.trace_many`. Every
+        elementary interval is reported with *all* the concrete owners claiming
+        it, so gaps and overlaps become visible — unlike :meth:`Model.trace`,
+        which resolves each interval to one owner and cannot show that no cell,
+        or more than one, claimed the space.
+
+        Args:
+            t_max: Finite, positive distance to classify along each ray.
+            domain: ``(t_min, t_max)`` interval along each ray inside which
+                ownership is required. Without it, every unowned interval is
+                reported as a ``gap``.
+            report_exterior: Emit ``allowed_exterior`` intervals rather than
+                omitting them. Requires ``domain``.
+            direction_tags: Optional per-ray ``uint8`` provenance labels.
+            transverse_coordinates: Optional per-ray transverse coordinates,
+                used to order and to refine rows.
+            max_refinement_depth: Enable deterministic midpoint refinement.
+                Refined rows are published between the requested rows, so the
+                result's ``row_count`` may exceed ``len(origins)``.
+            refine_signals: Bitmask of ``AnalysisApi.REFINE_*`` probe signals.
+                0 selects signature difference alone, which cannot see a
+                boundary that moves without changing owner identity.
+
+        Returns:
+            A :class:`RayCoverageResult`. Check
+            :attr:`RayCoverageResult.converged` before reporting a refined
+            sample as complete.
+        """
+        import numpy as np
+        model = self._model
+        origins = np.ascontiguousarray(origins, dtype=float)
+        directions = np.ascontiguousarray(directions, dtype=float)
+        if (origins.ndim != 2 or directions.ndim != 2
+                or origins.shape != directions.shape or origins.shape[1:] != (3,)):
+            raise ValueError("origins and directions must have matching shape (n_rays, 3)")
+        norms = np.linalg.norm(directions, axis=1)
+        if np.any(norms < 1e-10):
+            raise ValueError("directions must be non-zero")
+        directions = directions / norms[:, None]
+        if not (t_max > 0.0 and math.isfinite(t_max)):
+            raise ValueError("t_max must be finite and positive")
+        if report_exterior and domain is None:
+            raise ValueError("report_exterior requires an explicit domain")
+        if direction_tags is not None:
+            direction_tags = np.ascontiguousarray(direction_tags, dtype=np.uint8)
+        if transverse_coordinates is not None:
+            transverse_coordinates = np.ascontiguousarray(transverse_coordinates, dtype=float)
+        model._ensure_query_caches()
+        return RayCoverageResult(model._sys.ray_coverage_slice(
+            origins, directions, float(t_max),
+            direction_tags=direction_tags,
+            transverse_coordinates=transverse_coordinates,
+            domain=None if domain is None else (float(domain[0]), float(domain[1])),
+            report_exterior=bool(report_exterior),
+            max_rows=int(max_rows), max_intervals=int(max_intervals),
+            max_owners=int(max_owners), max_output_bytes=int(max_output_bytes),
+            max_refinement_depth=int(max_refinement_depth),
+            refine_signals=int(refine_signals),
+            endpoint_displacement=float(endpoint_displacement),
+            crossing_density=int(crossing_density),
+            min_transverse_spacing=float(min_transverse_spacing)))
 
     @staticmethod
     def _axis_plane(axis: str, value: float):
@@ -918,6 +2560,16 @@ class BackendApi:
         self._model._ensure_query_caches()
         return self._model._sys.query_acceleration_stats()
 
+    def surface_reference_stats(self) -> Dict[str, Any]:
+        """Inspect the exact surface-card to cell-reference index.
+
+        The reported reference count is not affected by the pairwise neighbor
+        list's dense-surface cutoff or cell-pair deduplication. Builds query
+        acceleration if needed.
+        """
+        self._model._ensure_query_caches()
+        return self._model._sys.surface_reference_stats()
+
 
 @dataclass
 class Universe:
@@ -957,6 +2609,16 @@ class Universe:
         if self._model is None:
             raise RuntimeError("Universe is not attached to a Model")
         return self._model.extract_universe(self.id).plot(**kwargs)
+
+    def coverage_at(self, x: float, y: float, z: float, *,
+                    universe_depth: int = -1,
+                    max_hits: int = 256) -> Dict[str, Any]:
+        """Classify ownership from a point in this universe's local frame."""
+        if self._model is None:
+            raise RuntimeError("Universe is not attached to a Model")
+        return self._model.analysis._coverage_at(
+            x, y, z, starting_universe=self.id,
+            universe_depth=universe_depth, max_hits=max_hits)
 
 
 class Model:
@@ -998,7 +2660,10 @@ class Model:
 
         # Python-side metadata (not stored in C)
         self._names: Dict[int, Optional[str]] = {}       # cell_id -> name
-        self._importances: Dict[int, float] = {}          # cell_id -> importance
+        # MCNP particle importance lives in the native mcnp_model sidecar.
+        # This revision only invalidates derived raster lookup caches.
+        self._importance_revision = 0
+        self._importance_lookup_cache = None
         self._regions: Dict[int, 'Region'] = {}           # cell_id -> Region (optional)
 
         # Material MCNP ID -> C material index mapping
@@ -1046,7 +2711,11 @@ class Model:
             return -1
         if material_id not in self._material_index_map:
             self._ensure_sys()
-            self._material_index_map[material_id] = self._sys.add_material(material_id)
+            existing = self._sys.find_material_by_id(material_id)
+            self._material_index_map[material_id] = (
+                existing if existing is not None
+                else self._sys.add_material(material_id)
+            )
         return self._material_index_map[material_id]
 
     def _get_or_create_halfspace_node(self, surface: 'Surface', positive: bool) -> int:
@@ -1204,13 +2873,59 @@ class Model:
     # Cell Management
     # =========================================================================
 
+    _IMPORTANCE_PARTICLES = frozenset(("neutron", "photon", "electron"))
+
+    @classmethod
+    def _normalize_importance(cls, importance: Optional[Mapping[str, float]]) -> Dict[str, float]:
+        """Validate a particle-name to MCNP importance mapping."""
+        if importance is None:
+            return {}
+        if not isinstance(importance, Mapping):
+            raise TypeError("importance must be a mapping keyed by particle name")
+        normalized = {}
+        for particle, value in importance.items():
+            if particle not in cls._IMPORTANCE_PARTICLES:
+                allowed = ", ".join(sorted(cls._IMPORTANCE_PARTICLES))
+                raise ValueError(f"unknown importance particle {particle!r}; expected: {allowed}")
+            try:
+                value = float(value)
+            except (TypeError, ValueError) as exc:
+                raise TypeError(f"{particle} importance must be numeric") from exc
+            if not math.isfinite(value):
+                raise ValueError(f"{particle} importance must be finite")
+            normalized[particle] = value
+        return normalized
+
+    def _set_cell_importance(self, cell_id: int, particle: str,
+                             importance: float) -> None:
+        """Update one MCNP particle importance and invalidate raster lookups."""
+        if particle not in self._IMPORTANCE_PARTICLES:
+            raise ValueError(f"unknown importance particle {particle!r}")
+        try:
+            importance = float(importance)
+        except (TypeError, ValueError) as exc:
+            raise TypeError(f"{particle} importance must be numeric") from exc
+        if not math.isfinite(importance):
+            raise ValueError(f"{particle} importance must be finite")
+        if self._sys is not None:
+            index = self._sys.cell_find(cell_id)
+            if index is not None:
+                self._sys.cell_set_importance(index, particle, importance)
+        self._importance_revision += 1
+        self._importance_lookup_cache = None
+
+    def _remove_cell_importance(self, cell_id: int) -> None:
+        """Invalidate the raster lookup after native cell removal."""
+        self._importance_revision += 1
+        self._importance_lookup_cache = None
+
     def add_cell(self, region: 'Region', cell_id: Optional[int] = None,
                  material: Union[int, Material] = 0, density: float = 0.0,
                  density_unit: str = "g/cm3",
                  name: Optional[str] = None,
                  universe: Union[int, 'Universe'] = 0,
                  fill: Optional[Union[int, Universe]] = None,
-                 importance: float = 1.0) -> Cell:
+                 importance: Optional[Mapping[str, float]] = None) -> Cell:
         """Add a cell to the model.
 
         Pushes the cell to the C backend immediately.
@@ -1226,7 +2941,8 @@ class Model:
             universe: Universe this cell belongs to (an ID or Universe view).
             fill: Universe object or universe ID to fill this cell with
                 (or None for no fill).
-            importance: Particle importance.
+            importance: Mapping of particle name to MCNP importance, e.g.
+                ``{'neutron': 1.0, 'photon': 0.0}``.
 
         Returns:
             Cell wrapper for the created cell.
@@ -1243,6 +2959,7 @@ class Model:
             raise TypeError("universe must be a non-negative integer or Universe object")
         if universe < 0:
             raise ValueError("universe must be a non-negative integer")
+        importance = self._normalize_importance(importance)
 
         # Accept Material object or int
         if isinstance(material, Material):
@@ -1285,7 +3002,8 @@ class Model:
 
         # Store Python-side metadata
         self._names[cell_id] = name
-        self._importances[cell_id] = importance
+        for particle, value in importance.items():
+            self._set_cell_importance(cell_id, particle, value)
         self._regions[cell_id] = region
 
         # Track surfaces
@@ -1293,6 +3011,196 @@ class Model:
             self._surfaces[surface.id] = surface
 
         return Cell(self, index)
+
+    def insert_component(self, cells: Sequence[Mapping[str, Any]], *,
+                         universe: Union[int, 'Universe'] = 0,
+                         simplify: bool = True) -> Dict[str, Any]:
+        """Insert cells directly into a universe, carving them out of its
+        pre-existing ordinary cells.
+
+        ``cells`` is a non-empty sequence of dictionaries accepted by
+        :meth:`add_cell`.  Each dictionary must supply ``region`` and may
+        supply ``cell_id``, ``material``, ``density``, ``density_unit``,
+        ``name``, ``fill``, and ``importance``.  The new cells are all placed
+        in ``universe``; they are not wrapped in a separate fill universe.
+
+        The union of the incoming regions is subtracted from every existing
+        non-lattice cell in the target universe before the incoming cells are
+        added.  Thus intentional gaps between incoming cells retain the prior
+        geometry.  Existing lattice cells are rejected because their current
+        containment path cannot safely apply an arbitrary CSG carve mask.
+
+        Returns a report containing the modified/removed old-cell counts and
+        the inserted cell IDs.
+        """
+        if isinstance(cells, Mapping) or isinstance(cells, (str, bytes)):
+            raise TypeError("cells must be a sequence of cell-spec dictionaries")
+        try:
+            specs = [dict(spec) for spec in cells]
+        except (TypeError, ValueError) as exc:
+            raise TypeError("cells must be a sequence of cell-spec dictionaries") from exc
+        if not specs:
+            raise ValueError("cells must contain at least one component cell")
+
+        if not isinstance(universe, int) and hasattr(universe, 'id'):
+            universe = universe.id
+        if isinstance(universe, bool) or not isinstance(universe, int) or universe < 0:
+            raise ValueError("universe must be a non-negative integer or Universe object")
+
+        allowed = {
+            "region", "cell_id", "material", "density", "density_unit",
+            "name", "fill", "importance", "universe",
+        }
+        self._ensure_sys()
+        existing_ids = {self._sys.get_cell_id(i) for i in range(self._sys.cell_count)}
+        target_cells_before = [
+            self._sys.get_cell_by_index(i)
+            for i in range(self._sys.cell_count)
+            if self._sys.get_cell_by_index(i)["universe_id"] == universe
+        ]
+        target_ids_before = {
+            cell["cell_id"] for cell in target_cells_before
+        }
+        requested_ids: Set[int] = set()
+        roots: List[int] = []
+
+        # Reserve every explicit ID before assigning automatic ones.  Without
+        # this pass an earlier automatic cell can claim an ID explicitly
+        # requested by a later component cell, after which the native API
+        # silently renumbers that later cell.
+        for position, spec in enumerate(specs):
+            cell_id = spec.get("cell_id")
+            if cell_id is None:
+                continue
+            if isinstance(cell_id, bool) or not isinstance(cell_id, int) or cell_id <= 0:
+                raise ValueError("component cell_id must be a positive integer or None")
+            if cell_id in existing_ids or cell_id in requested_ids:
+                raise ValueError(f"component cell_id {cell_id} is already in use")
+            requested_ids.add(cell_id)
+
+        next_id = max(existing_ids, default=0) + 1
+        assigned_ids = set(requested_ids)
+        for spec in specs:
+            if spec.get("cell_id") is not None:
+                continue
+            while next_id in assigned_ids:
+                next_id += 1
+            spec["cell_id"] = next_id
+            assigned_ids.add(next_id)
+            next_id += 1
+
+        for position, spec in enumerate(specs):
+            unknown = set(spec) - allowed
+            if unknown:
+                raise TypeError(
+                    f"component cell {position} has unsupported fields: "
+                    f"{', '.join(sorted(unknown))}")
+            if "region" not in spec:
+                raise ValueError(f"component cell {position} is missing 'region'")
+            region = spec["region"]
+            if not hasattr(region, "_to_csg"):
+                raise TypeError(f"component cell {position} region must be a Region")
+            declared_universe = spec.pop("universe", universe)
+            if hasattr(declared_universe, "id") and not isinstance(declared_universe, int):
+                declared_universe = declared_universe.id
+            if declared_universe != universe:
+                raise ValueError("all component cells must belong to the target universe")
+
+            density_unit = spec.get("density_unit", "g/cm3")
+            if density_unit not in ("g/cm3", "atoms/b-cm"):
+                raise ValueError(
+                    "density_unit must be 'g/cm3' or 'atoms/b-cm'")
+            try:
+                density = float(spec.get("density", 0.0))
+            except (TypeError, ValueError) as exc:
+                raise TypeError(
+                    f"component cell {position} density must be numeric"
+                ) from exc
+            if not math.isfinite(density):
+                raise ValueError(
+                    f"component cell {position} density must be finite"
+                )
+            spec["density"] = density
+            spec["importance"] = self._normalize_importance(spec.get("importance"))
+            fill = spec.get("fill")
+            if fill is not None:
+                spec["fill"] = _coerce_universe_id(fill)
+
+            # Material registration and CSG creation happen before any target
+            # geometry is rewritten.
+            material = spec.get("material", 0)
+            if isinstance(material, Material):
+                material = material.id
+                spec["material"] = material
+            if isinstance(material, bool) or not isinstance(material, int):
+                raise TypeError("component material must be an integer or Material")
+            self._ensure_material(material)
+            roots.append(region._to_csg(self))
+
+        current = roots
+        while len(current) > 1:
+            following = []
+            for i in range(0, len(current), 2):
+                if i + 1 == len(current):
+                    following.append(current[i])
+                else:
+                    following.append(self._sys.create_union(current[i], current[i + 1]))
+            current = following
+        carve_root = current[0]
+
+        # Register the component cells first, then carve only the cells that
+        # existed at entry.  This is equivalent to carving then adding, but it
+        # keeps imported systems safe from a mutation between the rewrite and
+        # a subsequent cell append.
+        original_cell_count = self._sys.cell_count
+        inserted = []
+        try:
+            for spec in specs:
+                created = self.add_cell(universe=universe, **spec)
+                inserted.append(created.id)
+
+            report = self._sys.carve_universe(
+                universe, carve_root, simplify=simplify,
+                cell_limit=original_cell_count,
+            )
+        except Exception:
+            # Preserve the pre-existing geometry when the native rewrite
+            # rejects the request before committing it.
+            for cell_id in reversed(inserted):
+                for index in range(self._sys.cell_count - 1, -1, -1):
+                    if self._sys.get_cell_id(index) == cell_id:
+                        self._sys.cell_remove(index)
+                        break
+                self._names.pop(cell_id, None)
+                self._regions.pop(cell_id, None)
+                self._remove_cell_importance(cell_id)
+            raise
+
+        target_ids_after = {
+            self._sys.get_cell_id(i)
+            for i in range(self._sys.cell_count)
+            if self._sys.get_cell_by_index(i)["universe_id"] == universe
+        }
+        removed_ids = sorted(target_ids_before - target_ids_after)
+        for cell_id in removed_ids:
+            self._names.pop(cell_id, None)
+            self._regions.pop(cell_id, None)
+            self._remove_cell_importance(cell_id)
+
+        # Surviving old cells now have native difference/simplified roots.
+        # Replace their Python-side regions so Cell.region cannot expose the
+        # stale pre-carve expression.
+        from .io import _ImportedRegion
+        for i in range(self._sys.cell_count):
+            info = self._sys.get_cell_by_index(i)
+            cell_id = info["cell_id"]
+            if cell_id in target_ids_before and cell_id not in removed_ids:
+                self._regions[cell_id] = _ImportedRegion(
+                    self._sys, info["root_node"])
+
+        report.update(universe=universe, removed_cell_ids=removed_ids,
+                      inserted_cell_ids=inserted)
+        return report
 
     def get_cell(self, cell_id: int) -> Cell:
         """Get cell by ID.
@@ -1337,14 +3245,14 @@ class Model:
         if idx is not None:
             self._sys.cell_remove(idx)
             self._names.pop(cell_id, None)
-            self._importances.pop(cell_id, None)
+            self._remove_cell_importance(cell_id)
             self._regions.pop(cell_id, None)
 
     def update_cell(self, cell_id: int,
                     material: Optional[Union[int, Material]] = None,
                     density: Optional[float] = None,
                     density_unit: Optional[str] = None,
-                    importance: Optional[float] = None) -> Cell:
+                    importance: Optional[Mapping[str, float]] = None) -> Cell:
         """Update cell properties directly in the C backend.
 
         Args:
@@ -1352,7 +3260,7 @@ class Model:
             material: New Material object or ID (None to keep current)
             density: New density (None to keep current)
             density_unit: New density unit (None to keep current)
-            importance: New importance (None to keep current)
+            importance: New particle-importance mapping (None to keep current)
 
         Returns:
             Fresh Cell reflecting the updated cell
@@ -1388,7 +3296,8 @@ class Model:
             signed = -d if is_mass else d
             self._sys.cell_set_density(idx, signed)
         if importance is not None:
-            self._importances[cell_id] = importance
+            for particle, value in self._normalize_importance(importance).items():
+                self._set_cell_importance(cell_id, particle, value)
 
         return Cell(self, idx)
 
@@ -2080,6 +3989,17 @@ class Model:
         return [TraceResult(self, ray, origin=tuple(origin), direction=tuple(direction))
                 for origin, direction, ray in zip(origins, directions, segments)]
 
+    def render_3d(self, **kwargs):
+        """Render the model with libalea's native CPU ray renderer.
+
+        Keyword arguments are forwarded to ``System.render_3d``.  The return
+        value always contains an ``(height, width, 3)`` uint8 ``rgb`` image.
+        Set ``auxiliary=True`` to also obtain depth, cell-ID, material-ID, and
+        world-space normal arrays.
+        """
+        self._ensure_query_caches()
+        return self._sys.render_3d(**kwargs)
+
     # =========================================================================
     # Design Document API - Export
     # =========================================================================
@@ -2155,6 +4075,7 @@ class Model:
              show_cell_labels: bool = False,
              show_material_labels: bool = False,
              show_surface_labels: bool = False,
+             surface_label_method: str = 'curves',
              label_min_pixels: int = 100,
              label_margin: int = 20,
              **kwargs):
@@ -2176,8 +4097,10 @@ class Model:
             show_colors: If True, draw colored regions. If False, draw contours only.
             color_by: Field used for filled-region coloring: ``"cell"``
                 (default), ``"material"``, ``"density"``, ``"universe"``,
-                ``"fill"``, or ``"importance"``. Values are taken from the
-                sampled cell selected by ``universe_depth``.
+                ``"fill"``, ``"importance:neutron"``,
+                ``"importance:photon"``, or ``"importance:electron"``.
+                Values are taken from the sampled cell selected by
+                ``universe_depth``.
             show_colorbar: Show a scalar colorbar for continuous fields or
                 overlay data. Not valid for categorical fields; use
                 ``show_legend``.
@@ -2213,6 +4136,11 @@ class Model:
             show_cell_labels: Label visible cell regions.
             show_material_labels: Label visible material regions.
             show_surface_labels: Label visible surfaces.
+            surface_label_method: How surface labels are placed: ``'curves'``
+                (default) from analytical plane/surface intersections, or
+                ``'boundary'`` from traced boundary provenance, which labels
+                each connected arc separately at the cost of an extra
+                sampling pass. See :meth:`SliceApi.surface_labels`.
             label_min_pixels: Minimum connected-region size for cell/material
                 labels.
             label_margin: Minimum pixel margin from the grid edge for surface
@@ -2264,6 +4192,7 @@ class Model:
             show_cell_labels=show_cell_labels,
             show_material_labels=show_material_labels,
             show_surface_labels=show_surface_labels,
+            surface_label_method=surface_label_method,
             label_min_pixels=label_min_pixels,
             label_margin=label_margin,
             **kwargs,

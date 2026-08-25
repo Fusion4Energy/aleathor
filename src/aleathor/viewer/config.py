@@ -24,6 +24,7 @@ _RENDER_METHODS = frozenset(("grid", "ray"))
 _RAY_VALIDATIONS = frozenset(("none", "fast_bidirectional"))
 _ERROR_MODES = frozenset(("none", "fast", "full"))
 _LABEL_FIELDS = frozenset(("none", "cell", "material"))
+_SURFACE_LABEL_METHODS = frozenset(("curves", "sparse", "boundary"))
 _FILTER_CATEGORIES = frozenset(("Cell", "Material", "Universe"))
 _FILTER_ACTIONS = frozenset(("Include", "Exclude"))
 
@@ -126,6 +127,7 @@ class ViewConfig:
     label_min_pixels: int
     show_surface_labels: bool
     label_font_size: int
+    surface_label_method: str = "curves"
     filter: FilterConfig = field(default_factory=FilterConfig)
 
     def __post_init__(self) -> None:
@@ -148,6 +150,9 @@ class ViewConfig:
             raise ValueError("unsupported error mode")
         if self.label_by not in _LABEL_FIELDS:
             raise ValueError("unsupported label category")
+        if self.surface_label_method not in _SURFACE_LABEL_METHODS:
+            raise ValueError(
+                "surface_label_method must be 'curves', 'sparse', or 'boundary'")
         max_pixels = int(self.max_pixels)
         ray_rows = int(self.ray_rows)
         ray_max_segments = int(self.ray_max_segments)
@@ -197,6 +202,7 @@ class ViewConfig:
             label_by=state.label_by,
             label_min_pixels=state.label_min_pixels,
             show_surface_labels=state.show_surface_labels,
+            surface_label_method=state.surface_label_method,
             label_font_size=state.label_font_size,
             filter=filter or FilterConfig(),
         )
@@ -222,6 +228,7 @@ class ViewConfig:
         state.label_by = self.label_by
         state.label_min_pixels = self.label_min_pixels
         state.show_surface_labels = self.show_surface_labels
+        state.surface_label_method = self.surface_label_method
         state.label_font_size = self.label_font_size
 
     def to_render_request(self, *, request_id: int = 0, pixel_size: Optional[Tuple[int, int]] = None,
@@ -244,6 +251,7 @@ class ViewConfig:
             label_by=self.label_by,
             label_min_pixels=self.label_min_pixels,
             show_surface_labels=self.show_surface_labels,
+            surface_label_method=self.surface_label_method,
             label_font_size=self.label_font_size,
             request_id=request_id,
         )
@@ -276,6 +284,7 @@ class ViewConfig:
                 "label_by": self.label_by,
                 "label_min_pixels": self.label_min_pixels,
                 "show_surface_labels": self.show_surface_labels,
+                "surface_label_method": self.surface_label_method,
                 "label_font_size": self.label_font_size,
                 "filter": self.filter.to_dict(),
             },
@@ -325,6 +334,8 @@ class ViewConfig:
             label_by=configuration.get("label_by", defaults.label_by),
             label_min_pixels=configuration.get("label_min_pixels", defaults.label_min_pixels),
             show_surface_labels=configuration.get("show_surface_labels", defaults.show_surface_labels),
+            surface_label_method=configuration.get(
+                "surface_label_method", defaults.surface_label_method),
             label_font_size=configuration.get("label_font_size", defaults.label_font_size),
             filter=FilterConfig.from_dict(configuration.get("filter"), default=defaults.filter),
         )

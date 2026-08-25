@@ -37,22 +37,12 @@
 #include "alea_serpent.h"
 #include "alea_slice.h"
 #include "alea_raycast.h"
+#include "alea_render.h"
 #include "alea_geo_validator.h"
-/* Internal header for direct segment access (resolution_flags); the binding
- * builds against the vendored csrc/libalea tree, so internal layout is in
- * lockstep with the linked static library. */
-#include "raycast/raycast.h"
 #include "alea_mesh.h"
 #include "alea_nucdata.h"
 
 #include <signal.h>
-
-/* alea_log_set_callback is not exposed in the public header (alea.h) but is
- * available in the compiled library.  We forward-declare it here so the
- * Python logging bridge can route C library log messages to Python. */
-typedef void (*alea_log_callback_t)(alea_log_level_t level, const char* file,
-                                    int line, const char* message, void* user_data);
-extern void alea_log_set_callback(alea_log_callback_t callback, void* user_data);
 
 /* Force the Python extension itself to reference the OpenMP runtime when it is
  * compiled as an OpenMP build. This makes dependency inspection reliable even
@@ -112,6 +102,7 @@ typedef struct {
     PyObject_HEAD
     alea_system_t* sys;
     int owns_sys;
+    mcnp_model_t* mcnp_model;  /* Optional MCNP-only metadata sidecar. */
 } AleaTHORSystemObject;
 
 /* ============================================================================
@@ -203,6 +194,71 @@ static int add_comment_fields(PyObject* dict, const alea_cell_info_t* info) {
     return 0;
 }
 
+static mcnp_model_t* ensure_mcnp_sidecar(AleaTHORSystemObject* self) {
+    if (!self->mcnp_model && self->sys)
+        self->mcnp_model = mcnp_model_wrap(self->sys);
+    return self->mcnp_model;
+}
+
+static int add_importance_fields(AleaTHORSystemObject* self, PyObject* dict,
+                                 size_t cell_index) {
+    if (!self->mcnp_model)
+        return 0;
+    const mcnp_cell_params_t* params = mcnp_cell_params_const(
+        self->mcnp_model, cell_index);
+    if (!params)
+        return 0;
+    PyObject* importance = Py_BuildValue("{s:d,s:d,s:d}",
+                                         "neutron", params->imp_n,
+                                         "photon", params->imp_p,
+                                         "electron", params->imp_e);
+    if (!importance)
+        return -1;
+    int rc = PyDict_SetItemString(dict, "importance", importance);
+    Py_DECREF(importance);
+    return rc;
+}
+
+/* Copy only MCNP particle importance into a derived geometry object.  The
+ * generic alea_system_t deliberately remains unaware of MCNP-only metadata.
+ * Cell IDs are used instead of array indices because extraction may compact
+ * or reorder cells. */
+static int copy_mcnp_importance_sidecar(AleaTHORSystemObject* source,
+                                        AleaTHORSystemObject* target) {
+    if (!source->mcnp_model || !target->sys)
+        return 0;
+
+    mcnp_model_t* copied = mcnp_model_wrap(target->sys);
+    if (!copied) {
+        PyErr_NoMemory();
+        return -1;
+    }
+
+    const size_t target_count = alea_cell_count(target->sys);
+    for (size_t target_index = 0; target_index < target_count; target_index++) {
+        alea_cell_info_t info;
+        if (alea_cell_get_info(target->sys, target_index, &info) < 0)
+            continue;
+        const int source_index = alea_cell_find(source->sys, info.cell_id);
+        if (source_index < 0)
+            continue;
+        const mcnp_cell_params_t* from = mcnp_cell_params_const(
+            source->mcnp_model, (size_t)source_index);
+        mcnp_cell_params_t* to = mcnp_cell_params(copied, target_index);
+        if (!from || !to)
+            continue;
+        to->imp_n = from->imp_n;
+        to->imp_p = from->imp_p;
+        to->imp_e = from->imp_e;
+        to->has_imp_n = from->has_imp_n;
+        to->has_imp_p = from->has_imp_p;
+        to->has_imp_e = from->has_imp_e;
+    }
+
+    target->mcnp_model = copied;
+    return 0;
+}
+
 static const char* curve_type_to_string(alea_curve_type_t type) {
     switch (type) {
         case ALEA_CURVE_LINE: return "line";
@@ -276,6 +332,7 @@ static int ensure_query_acceleration(AleaTHORSystemObject* self) {
 #include "_bind_io.c"
 #include "_bind_util.c"
 #include "_bind_raycast.c"
+#include "_bind_render.c"
 #include "_bind_slice.c"
 #include "_bind_inspect.c"
 #include "_bind_mesh.c"
@@ -310,6 +367,9 @@ static PyMethodDef AleaTHORSystem_methods[] = {
      "material_at(x, y, z) -> int or None\n\nGet material ID at point."},
     {"find_overlaps", (PyCFunction)AleaTHORSystem_find_overlaps, METH_VARARGS,
      "find_overlaps(max_pairs=100) -> list of (cell_idx, cell_idx)\n\nFind overlapping cells."},
+    {"request_interrupt", (PyCFunction)AleaTHORSystem_request_interrupt, METH_NOARGS,
+     "request_interrupt()\n\nRequest cancellation of the active cooperative native operation. "
+     "The interrupt flag is process-wide and is cleared when that operation returns."},
 
     /* Cell operations */
     {"get_cell", (PyCFunction)AleaTHORSystem_get_cell, METH_VARARGS,
@@ -318,12 +378,19 @@ static PyMethodDef AleaTHORSystem_methods[] = {
      "get_cell_by_index(index) -> dict\n\nGet cell by array index."},
     {"get_cells", (PyCFunction)AleaTHORSystem_get_cells, METH_NOARGS,
      "get_cells() -> list of dict\n\nGet all cells."},
+    {"cell_set_importance", (PyCFunction)AleaTHORSystem_cell_set_importance,
+     METH_VARARGS, "cell_set_importance(index, particle, value)"},
     {"cell_find", (PyCFunction)AleaTHORSystem_cell_find, METH_VARARGS,
      "cell_find(cell_id) -> int or None\n\nFind cell index by MCNP cell ID. O(1) lookup."},
     {"find_all_cells", (PyCFunction)AleaTHORSystem_find_all_cells, METH_VARARGS,
      "find_all_cells(x, y, z) -> list of dict\n\n"
      "Find all cells at a point across hierarchy depths.\n"
      "Returns list of dicts with cell_id, cell_index, material_id, universe_id, fill_universe, depth, local_x/y/z."},
+    {"find_all_cells_coverage", (PyCFunction)AleaTHORSystem_find_all_cells_coverage,
+     METH_VARARGS | METH_KEYWORDS,
+     "find_all_cells_coverage(x, y, z, max_hits=256, universe_id=0, universe_depth=-1) -> dict\n\n"
+     "Complete occurrence-aware diagnostic ownership query and native classification. "
+     "never interpret hits as a complete owner set when truncated is true."},
 
     /* CSG Node Inspection */
     {"node_tree", (PyCFunction)AleaTHORSystem_node_tree, METH_VARARGS,
@@ -547,6 +614,30 @@ static PyMethodDef AleaTHORSystem_methods[] = {
      "3=undefined fill. Catches overlaps in isolation that segments hide."},
     {"ray_first_cell", (PyCFunction)AleaTHORSystem_ray_first_cell, METH_VARARGS,
      "ray_first_cell(ox, oy, oz, dx, dy, dz, t_max=0) -> (cell_id, t) or None"},
+    {"ray_first_visible", (PyCFunction)AleaTHORSystem_ray_first_visible,
+     METH_VARARGS | METH_KEYWORDS,
+     "ray_first_visible(ox, oy, oz, dx, dy, dz, t_min=0, t_max=0, material_filter=-1,\n"
+     "                  include_surface=False, include_normal=False) -> dict or None\n\n"
+     "Return the first matching non-void interval using libalea's unified ray query.\n"
+     "material_filter < 0 accepts every material; otherwise it selects one material."},
+    {"ray_boundary_events", (PyCFunction)AleaTHORSystem_ray_boundary_events,
+     METH_VARARGS | METH_KEYWORDS,
+     "ray_boundary_events(ox, oy, oz, dx, dy, dz, t_min=0, t_max=0, max_events=0,\n"
+     "                    max_output_bytes=0, include_primitive_id=False,\n"
+     "                    include_normal=False, include_all_coincident_physical=False,\n"
+     "                    include_occurrence_provenance=False)\n"
+     "-> list[dict]\n\n"
+     "Return physical, synthetic-lattice, or unresolved boundary events. The\n"
+     "occurrence-provenance option uses hierarchical selected traversal and adds\n"
+     "the active universe-local transition frame."},
+    {"render_3d", (PyCFunction)AleaTHORSystem_render_3d,
+     METH_VARARGS | METH_KEYWORDS,
+     "render_3d(width=800, height=600, eye=None, target=None, up=None, fov=45,\n"
+     "          ortho_height=0, color_by='material', mode='solid', background=None,\n"
+     "          shadows=True, edges=False, aa_samples=1, universe_depth=-1,\n"
+     "          auxiliary=False) -> {'rgb': ndarray, ...}\n\n"
+     "Render the CSG model with libalea's native CPU ray renderer. Set auxiliary\n"
+     "to also return depth, cell_ids, material_ids, and world-space normals."},
 
     /* Slice curves API (for matplotlib) */
     {"get_slice_curves_z", (PyCFunction)AleaTHORSystem_get_slice_curves_z, METH_VARARGS | METH_KEYWORDS,
@@ -615,6 +706,32 @@ static PyMethodDef AleaTHORSystem_methods[] = {
      "  'coverage', 'secondary_cell_ids', 'error_components': plot diagnostics (if error_mode != 'none')\n"
      "  'error_lines': analytical error segments (if error_mode='full' and available)\n"
      "  'nu', 'nv': grid dimensions"},
+    {"find_local_coverage_components", (PyCFunction)AleaTHORSystem_find_local_coverage_components,
+     METH_VARARGS | METH_KEYWORDS,
+     "find_local_coverage_components(origin, normal, up, u_min, u_max, v_min, v_max, nu, nv, universe_depth=-1, max_pixels=0, max_scratch_bytes=0) -> dict\n\n"
+     "Run exact local coverage and return compact connected components only. "
+     "No pixel grid or analytical error-line payload is retained."},
+    {"refine_grid_coverage_tiles", (PyCFunction)AleaTHORSystem_refine_grid_coverage_tiles,
+     METH_VARARGS | METH_KEYWORDS,
+     "refine_grid_coverage_tiles(origin, normal, up, u_min, u_max, v_min, v_max,\n"
+     "                           nu, nv, coverage, errors, secondary_cell_ids, *,\n"
+     "                           universe_depth=-1, tile_w=16, tile_h=16,\n"
+     "                           max_candidates=4096, max_evaluated_candidates=4096,\n"
+     "                           max_exact_fallback_pixels=0,\n"
+     "                           chain_candidates=False, tile_mask=None) -> dict\n\n"
+     "Run bounded tile coverage refinement on an existing fast grid. Returns\n"
+     "updated coverage/error arrays plus stats; when stats['incomplete'] is true,\n"
+     "skipped pixels remain provisional and must not be treated as clean."},
+    {"refine_grid_coverage_paths", (PyCFunction)AleaTHORSystem_refine_grid_coverage_paths,
+     METH_VARARGS | METH_KEYWORDS,
+     "refine_grid_coverage_paths(origin, normal, up, u_min, u_max, v_min, v_max,\n"
+     "                           nu, nv, cell_ids, coverage, errors,\n"
+     "                           secondary_cell_ids, *, universe_depth=-1,\n"
+     "                           tile_w=16, tile_h=16, max_candidates=4096,\n"
+     "                           max_exact_fallback_pixels=0,\n"
+     "                           use_path_2d_index=False, tile_mask=None) -> dict\n\n"
+     "Rebuild compact concrete path IDs and refine selected tiles within each\n"
+     "path's local universe. Returns provisional pixels and bounded-work stats."},
 
     /* Label positioning */
     {"find_label_positions", (PyCFunction)AleaTHORSystem_find_label_positions, METH_VARARGS | METH_KEYWORDS,
@@ -714,6 +831,10 @@ static PyMethodDef AleaTHORSystem_methods[] = {
      "cell_expr(cell_index, union_op=':', inter_op=' ', compl_op='#') -> str\n\n"
      "Get CSG expression string for a cell.\n"
      "Default operators produce MCNP-style output. Use union_op=' | ', compl_op='~' for OpenMC-style."},
+    {"cell_surface_ids", (PyCFunction)AleaTHORSystem_cell_surface_ids,
+     METH_VARARGS | METH_KEYWORDS,
+     "cell_surface_ids(cell_index, max_surfaces=32, max_nodes=256) -> dict\n\n"
+     "Return bounded unique primitive surface IDs for one cell CSG root."},
 
     /* Renumbering */
     {"renumber_cells", (PyCFunction)AleaTHORSystem_renumber_cells, METH_VARARGS,
@@ -733,6 +854,10 @@ static PyMethodDef AleaTHORSystem_methods[] = {
      "Returns number of new cells created."},
     {"expand_macrobodies", (PyCFunction)AleaTHORSystem_expand_macrobodies, METH_NOARGS,
      "expand_macrobodies() -> int\n\nExpand all macrobodies to primitive surfaces."},
+    {"carve_universe", (PyCFunction)AleaTHORSystem_carve_universe,
+     METH_VARARGS | METH_KEYWORDS,
+     "carve_universe(universe_id, carve_root, simplify=True, cell_limit=-1) -> dict\n\n"
+     "Subtract a CSG region from ordinary cells in one universe."},
 
     /* Volume estimation */
     {"compute_bounding_sphere", (PyCFunction)AleaTHORSystem_compute_bounding_sphere, METH_VARARGS,
@@ -755,6 +880,9 @@ static PyMethodDef AleaTHORSystem_methods[] = {
      "query_acceleration_stats() -> dict\n\n"
      "Inspect the built query-acceleration structure.\n"
      "Includes hierarchical placement/BLAS/transform/memory counts."},
+    {"surface_reference_stats", (PyCFunction)AleaTHORSystem_surface_reference_stats, METH_NOARGS,
+     "surface_reference_stats() -> dict\n\n"
+     "Inspect the exact MCNP surface-card to cell-reference CSR."},
     {"remove_cells_by_volume", (PyCFunction)AleaTHORSystem_remove_cells_by_volume, METH_VARARGS,
      "remove_cells_by_volume(volumes, threshold) -> int\n\n"
      "Remove cells whose estimated volume is below threshold.\n"
@@ -791,22 +919,60 @@ static PyMethodDef AleaTHORSystem_methods[] = {
      "                        max_path_entries=0, max_output_bytes=0) -> dict[str, numpy.ndarray]\n\n"
      "Trace an arbitrary-plane ray slice into compact CSR arrays. Distances are\n"
      "clipped view-U coordinates; row_offsets indexes increasing-V rows."},
+    {"trace_ray_slice_grid", (PyCFunction)AleaTHORSystem_trace_ray_slice_grid,
+     METH_VARARGS | METH_KEYWORDS,
+     "trace_ray_slice_grid(origin, normal, up, u_min, u_max, v_min, v_max, nu, nv,\n"
+     "                     projected_depth=-1, max_segments=0, max_output_bytes=0) -> dict\n\n"
+     "Trace and rasterize a ray slice into fresh caller-owned NumPy buffers.\n"
+     "The result follows the viewer grid-field contract."},
     {"validate_ray_slice_compact", (PyCFunction)AleaTHORSystem_validate_ray_slice_compact,
      METH_VARARGS | METH_KEYWORDS,
      "validate_ray_slice_compact(origin, normal, up, u_min, u_max, v_min, v_max, row_count,\n"
      "                           projected_depth=-1, include_agreements=False,\n"
      "                           max_trace_intervals=0, max_path_entries=0,\n"
-     "                           max_output_intervals=0, max_output_bytes=0) -> dict\n\n"
-     "Run native fast bidirectional ray-slice validation and return diagnostics plus\n"
-     "the forward compact render result."},
+     "                           max_output_intervals=0, max_output_bytes=0,\n"
+     "                           include_provenance=False, cache_width=0,\n"
+     "                           bidirectional=True, coverage=False, coverage_domain=None,\n"
+     "                           coverage_unowned_is_exterior=False,\n"
+     "                           coverage_report_exterior=False, max_coverage_owners=0,\n"
+     "                           max_coverage_rows=0, refinement_depth=0, refine_signals=0,\n"
+     "                           refine_displacement=0.0, refine_crossing_density=0,\n"
+     "                           min_transverse_spacing=0.0) -> dict\n\n"
+     "Run native ray-slice validation and return diagnostics plus the forward compact\n"
+     "render result. Set include_provenance=True to use a directional cache and include\n"
+     "canonical endpoint surface provenance.\n\n"
+     "The bidirectional check is trace-consistency evidence only. Only coverage=True\n"
+     "classifies gaps and overlaps, and it requires exactly one unowned-space policy:\n"
+     "coverage_domain=(u_min, u_max) or coverage_unowned_is_exterior=True.\n"
+     "refinement_depth>0 publishes refined rows between the requested ones, so the\n"
+     "returned row_count exceeds the requested row_count; read row_base_indices\n"
+     "(-1 marks a refined row) instead of assuming a one-to-one row mapping."},
+    {"ray_coverage_slice", (PyCFunction)AleaTHORSystem_ray_coverage_slice,
+     METH_VARARGS | METH_KEYWORDS,
+     "ray_coverage_slice(origins, directions, t_max, direction_tags=None,\n"
+     "                   transverse_coordinates=None, domain=None, report_exterior=False,\n"
+     "                   max_rows=0, max_intervals=0, max_owners=0, max_output_bytes=0,\n"
+     "                   max_refinement_depth=0, refine_signals=0, endpoint_displacement=0.0,\n"
+     "                   crossing_density=0, min_transverse_spacing=0.0) -> dict\n\n"
+     "Complete ownership coverage for packed (n_rays, 3) origins and directions,\n"
+     "published as input-order CSR: row_offsets indexes intervals, owner_offsets\n"
+     "indexes every concrete owner occurrence claiming an interval. Unlike the tracing\n"
+     "methods, which report one selected owner, this is what reveals gaps and overlaps.\n"
+     "kinds are 0=unique, 1=gap, 2=allowed_exterior, 3=overlap, 4=undefined_fill,\n"
+     "5=unresolved, 6=truncated. domain=(t_min, t_max) marks where ownership is\n"
+     "required; report_exterior requires domain. TRUNCATED owners are a retained\n"
+     "prefix: use owner_count_lower_bounds, not owner_offsets, for the known count."},
 
     /* Geometry validator */
     {"validate_geometry", (PyCFunction)AleaTHORSystem_validate_geometry,
      METH_VARARGS | METH_KEYWORDS,
      "validate_geometry(options=None) -> dict\n\n"
      "Transport-style geometry validation with auto-generated rays.\n"
-     "options is a dict: ray_count, seed, universe_depth, max_errors, max_crossings,\n"
-     "sample_offset, t_max, strict, allow_exterior_void, hierarchical.\n"
+     "options is a dict: ray_count, seed, universe_depth, max_errors,\n"
+     "max_samples_per_signature, max_samples_per_curve, max_crossings,\n"
+     "sample_offset, t_max, strict, allow_exterior_void, domain_bounds.\n"
+     "domain_bounds is (min_x, max_x, min_y, max_y, min_z, max_z); unowned space inside\n"
+     "it is reported as an interior_gap error.\n"
      "Returns {errors, crossings_checked, adjacency_hits, exact_queries, ambiguous_crossings, truncated}."},
     {"validate_geometry_ray", (PyCFunction)AleaTHORSystem_validate_geometry_ray,
      METH_VARARGS | METH_KEYWORDS,
@@ -816,6 +982,19 @@ static PyMethodDef AleaTHORSystem_methods[] = {
      METH_VARARGS | METH_KEYWORDS,
      "validate_geometry_slice(origin, normal, up, u_min, u_max, v_min, v_max, options=None) -> dict\n\n"
      "Validate geometry by sampling the analytical boundary curves on a slice plane."},
+    {"check_transition", (PyCFunction)AleaTHORSystem_check_transition,
+     METH_VARARGS | METH_KEYWORDS,
+     "check_transition(universe, current_cell, surface, point, direction, tied_surfaces=None, "
+     "probe_distance=0, max_probe_distance=0, max_coverage_hits=256) -> dict\n\n"
+     "Classify a supplied universe-local boundary transition witness."},
+    {"transition_slice_screen",
+     (PyCFunction)AleaTHORSystem_transition_slice_screen,
+     METH_VARARGS | METH_KEYWORDS,
+     "transition_slice_screen(origin, normal, up, u_min, u_max, v_min, v_max, "
+     "options=None) -> dict\n\n"
+     "Stream bounded horizontal/vertical slice rays, discard valid transitions, "
+     "and retain only transition or requested all-owner coverage findings with "
+     "bounded component links, resource, and completion statistics."},
 
     /* Grid overlap check */
     {"check_grid_overlaps", (PyCFunction)AleaTHORSystem_check_grid_overlaps,
@@ -829,6 +1008,20 @@ static PyMethodDef AleaTHORSystem_methods[] = {
      "find_surface_label_positions(origin, normal, up, u_min, u_max, v_min, v_max, width, height, margin=20, boundary_ids=None) -> list\n\n"
      "Find label positions for surfaces on a slice plane, optionally filtered "
      "against a rendered cell/material boundary grid."},
+    {"find_surface_labels_on_boundary_map", (PyCFunction)AleaTHORSystem_find_surface_labels_on_boundary_map,
+     METH_VARARGS | METH_KEYWORDS,
+     "find_surface_labels_on_boundary_map(origin, normal, up, u_min, u_max, v_min, v_max, width, height, grid_ids, margin=20, boundary_by='cell', universe_depth=-1) -> list\n\n"
+     "Find label positions from traced surface provenance for the transitions "
+     "in a rendered grid. One label per connected arc, with its edge_count."},
+    {"find_surface_labels_sparse_on_grid", (PyCFunction)AleaTHORSystem_find_surface_labels_sparse_on_grid,
+     METH_VARARGS | METH_KEYWORDS,
+     "find_surface_labels_sparse_on_grid(origin, normal, up, u_min, u_max, v_min, v_max, width, height, grid_ids, margin=20, boundary_by='cell', universe_depth=-1, max_queries=128, max_labels=256) -> list\n\n"
+     "Find ranked surface labels using a bounded sample of exact changed-edge "
+     "provenance queries, without analytical curves or a full boundary map."},
+    {"sparse_surface_label_stats", (PyCFunction)AleaTHORSystem_sparse_surface_label_stats,
+     METH_NOARGS,
+     "sparse_surface_label_stats() -> dict\n\n"
+     "Counters from the most recent sparse surface-label query."},
 
     /* Config */
     {"get_config", (PyCFunction)AleaTHORSystem_get_config, METH_NOARGS,
@@ -839,8 +1032,8 @@ static PyMethodDef AleaTHORSystem_methods[] = {
      "set_log_level(level)\n\nSet log level: 0=none, 1=error, 2=warn, 3=info, 4=debug, 5=trace."},
 
     /* CSG Simplification */
-    {"flatten_all_cells", (PyCFunction)AleaTHORSystem_flatten_all_cells, METH_NOARGS,
-     "flatten_all_cells() -> dict\n\nFull CSG simplification pass on all cells.\n"
+    {"simplify_all_cells", (PyCFunction)AleaTHORSystem_simplify_all_cells, METH_NOARGS,
+     "simplify_all_cells() -> dict\n\nSimplify all CSG cells and remove proven-empty cells.\n"
      "Returns dict with simplification statistics."},
 
     /* Numerical BBox tightening */

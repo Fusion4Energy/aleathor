@@ -61,6 +61,7 @@ def test_return_shape(clean_model):
     for key in ("crossings_checked", "adjacency_hits", "exact_queries",
                 "ambiguous_crossings", "truncated"):
         assert key in result.stats
+    assert result.incomplete is False
     assert isinstance(result.errors, list)
 
 
@@ -96,6 +97,486 @@ def test_slice_event_provenance(overlap_model):
     # The overlap boundary is the r=3 sphere circle: uv lies on radius 3.
     import math
     assert math.isclose(math.hypot(*err["uv"]), 3.0, abs_tol=0.05)
+
+
+def test_slice_viewport_edge_is_ambiguous_not_overlap(overlap_model):
+    # The small sphere touches this viewport at exactly one point. There is no
+    # in-viewport extent from which to claim a confirmed overlap.
+    result = overlap_model.analysis.validate_slice(
+        axis="z", value=0.0, bounds=(3.0, 10.0, -1.0, 1.0),
+        allow_exterior_void=True, max_errors=20)
+    assert result.summary.get("overlap_after_crossing", 0) == 0
+    assert result.summary.get("ambiguous_boundary", 0) > 0
+    assert all("viewport_edge" in error["flag_names"]
+               for error in result.errors)
+
+
+def test_validation_components_cluster_raw_boundary_samples():
+    result = ath.ValidationResult({
+        "errors": [
+            {"type": "overlap_after_crossing", "primitive_id": 9,
+             "surface_id": 10, "previous_cell_id": 1,
+             "found_cell_id": 2, "secondary_cell_id": 3,
+             "expected_neighbor_cell_id": -1,
+             "crossing_point": (1.0, 2.0, 3.0)},
+            {"type": "overlap_after_crossing", "primitive_id": 9,
+             "surface_id": 10, "previous_cell_id": 1,
+             "found_cell_id": 2, "secondary_cell_id": 3,
+             "expected_neighbor_cell_id": -1,
+             "crossing_point": (2.0, 4.0, 3.0)},
+            {"type": "non_adjacent_transition", "primitive_id": 11,
+             "surface_id": 12, "previous_cell_id": 1,
+             "found_cell_id": 2, "secondary_cell_id": -1,
+             "expected_neighbor_cell_id": 4,
+             "crossing_point": (5.0, 6.0, 7.0)},
+        ],
+    })
+    components = result.components()
+    assert len(components) == 2
+    overlap = next(component for component in components
+                   if component["category"] == "overlap")
+    assert overlap["sample_count"] == 2
+    assert overlap["owner_cell_ids"] == [1, 2, 3]
+    assert overlap["world_bounds"] == (1.0, 2.0, 2.0, 4.0, 3.0, 3.0)
+    topology = next(component for component in components
+                    if component["subtype"] == "non_adjacent_transition")
+    assert topology["evidence_level"] == "topology_evidence"
+    report = result.component_report(max_components=1)
+    assert report["component_count"] == 2
+    assert report["published_component_count"] == 1
+    assert report["omitted_component_count"] == 1
+    assert report["components"][0]["category"] == "overlap"
+    assert report["components"][0]["rank"] == 1
+    with pytest.raises(ValueError, match="max_components"):
+        result.components(max_components=-1)
+    partial = ath.ValidationResult({"sample_limited_curves": 1,
+                                    "errors": result.errors[:1]})
+    assert partial.components()[0]["validation_incomplete"] is True
+
+
+def test_coverage_at_preserves_competing_point_owners(overlap_model):
+    coverage = overlap_model.analysis.coverage_at(0.0, 0.0, 0.0)
+    assert coverage["kind"] == "overlap"
+    assert coverage["category"] == "overlap"
+    assert sorted(owner["cell_id"] for owner in coverage["owners"]) == [1, 2]
+    assert coverage["truncated"] is False
+    assert all("occurrence_key" in hit for hit in coverage["hits"])
+    capped = overlap_model.analysis.coverage_at(0.0, 0.0, 0.0, max_hits=1)
+    assert capped["kind"] == "truncated"
+    assert capped["category"] == "inconclusive"
+
+
+def test_coverage_at_keeps_competing_terminal_owners_at_unequal_depths():
+    import aleathor as ath
+
+    model = ath.Model()
+    sphere = ath.Sphere(0.0, 0.0, 0.0, radius=2.0)
+    model.add_cell(region=-sphere, cell_id=1, material=1)
+    model.add_cell(region=-sphere, cell_id=2, fill=8)
+    model.add_cell(region=-sphere, cell_id=3, material=2, universe=8)
+
+    coverage = model.analysis.coverage_at(0.0, 0.0, 0.0)
+    assert coverage["kind"] == "overlap"
+    assert sorted(owner["cell_id"] for owner in coverage["owners"]) == [1, 3]
+    assert {hit["cell_id"] for hit in coverage["hits"]} == {1, 2, 3}
+
+    local = model.get_universe(8).coverage_at(0.0, 0.0, 0.0)
+    assert local["kind"] == "unique"
+    assert [owner["cell_id"] for owner in local["owners"]] == [3]
+    assert local["owners"][0]["depth"] == 0
+    assert local["owners"][0]["parent_occurrence_key"] == 0
+    assert local["starting_universe"] == 8
+
+    outside = model.get_universe(8).coverage_at(3.0, 0.0, 0.0)
+    assert outside["kind"] == "gap"
+    assert outside["owners"] == []
+
+
+def test_check_transition_uses_exact_surface_adjacency_and_tied_evidence():
+    import aleathor as ath
+
+    model = ath.Model()
+    primary = ath.Plane(1.0, 0.0, 0.0, 0.0, surface_id=901)
+    tied = ath.Plane(1.0, 0.0, 0.0, 0.0, surface_id=902)
+    model.add_cell(region=-primary, cell_id=91)
+    model.add_cell(region=+tied, cell_id=92)
+
+    witness = dict(
+        universe=0, current_cell=91, surface=901,
+        point=(0.0, 0.0, 0.0), direction=(1.0, 0.0, 0.0))
+    non_adjacent = model.analysis.check_transition(**witness)
+    assert non_adjacent["kind"] == "non_adjacent_transition"
+    assert non_adjacent["after_cell_id"] == 92
+    assert non_adjacent["used_coverage_fallback"] is True
+    assert non_adjacent["stable"] is True
+
+    chain_model = ath.Model()
+    chain_primary = ath.Plane(1.0, 0.0, 0.0, 0.0, surface_id=903)
+    chain_tied = ath.Plane(1.0, 0.0, 0.0, 0.0, surface_id=904)
+    chain_model.add_cell(region=-chain_primary & -chain_tied, cell_id=93)
+    chain_model.add_cell(region=+chain_tied, cell_id=94)
+    chained = chain_model.analysis.check_transition(
+        universe=0, current_cell=93, surface=903,
+        point=(0.0, 0.0, 0.0), direction=(1.0, 0.0, 0.0))
+    assert chained["kind"] == "surface_chain_corner"
+    assert chained["connecting_surface_id"] == 904
+    assert chained["tied_surface_connects"] is True
+
+    valid_model = ath.Model()
+    boundary = ath.Plane(1.0, 0.0, 0.0, 0.0, surface_id=911)
+    valid_model.add_cell(region=-boundary, cell_id=101)
+    valid_model.add_cell(region=+boundary, cell_id=102)
+    valid = valid_model.analysis.check_transition(
+        universe=0, current_cell=101, surface=911,
+        point=(0.0, 0.0, 0.0), direction=(1.0, 0.0, 0.0))
+    assert valid["kind"] == "valid"
+    assert valid["after_cell_id"] == 102
+    assert valid["coverage_fallbacks"] == 0
+    assert valid["evidence_level"] == "exact_adjacency"
+
+
+def test_check_transition_resolves_both_sense_cell_from_probe_containment():
+    import aleathor as ath
+
+    model = ath.Model()
+    primary = ath.Plane(1.0, 0.0, 0.0, 0.0, surface_id=915)
+    duplicate = ath.Plane(1.0, 0.0, 0.0, 0.0, surface_id=916)
+    gate = ath.Plane(0.0, 1.0, 0.0, 0.0, surface_id=917)
+    current = ((-primary & -gate) | (+primary & +gate))
+    model.add_cell(region=current, cell_id=105)
+    model.add_cell(region=+duplicate & -gate, cell_id=106)
+
+    result = model.analysis.check_transition(
+        universe=0, current_cell=105, surface=915,
+        point=(0.0, -1.0, 0.0), direction=(1.0, 0.0, 0.0))
+
+    assert result["current_sense"] == 2
+    assert result["current_before_contains"] is True
+    assert result["current_after_contains"] is False
+    assert result["kind"] == "non_adjacent_transition"
+    assert result["after_cell_id"] == 106
+    assert result["used_coverage_fallback"] is True
+
+
+def test_transition_slice_screen_streams_findings_with_explicit_limits():
+    valid_model = ath.Model()
+    boundary = ath.Plane(1.0, 0.0, 0.0, 0.0, surface_id=921)
+    valid_model.add_cell(region=-boundary, cell_id=121)
+    valid_model.add_cell(region=+boundary, cell_id=122)
+    clean = valid_model.analysis.screen_slice_transitions(
+        axis="z", value=0.0, bounds=(-2.0, 2.0, -1.0, 1.0),
+        horizontal_rays=4, vertical_rays=3)
+    assert clean["complete"] is True
+    assert clean["converged"] is False
+    assert clean["sampled"] is True
+    assert clean["executed_rays"] == 7
+    assert clean["valid_transitions"] == 4
+    assert clean["findings"] == []
+    assert clean["peak_live_event_bytes"] <= 16 * 1024 * 1024
+
+    broken_model = ath.Model()
+    left = ath.Plane(1.0, 0.0, 0.0, 0.0, surface_id=931)
+    right = ath.Plane(1.0, 0.0, 0.0, 0.0, surface_id=932)
+    broken_model.add_cell(region=-left, cell_id=131)
+    broken_model.add_cell(region=+right, cell_id=132)
+    broken = broken_model.analysis.screen_slice_transitions(
+        axis="z", value=0.0, bounds=(-2.0, 2.0, -1.0, 1.0),
+        horizontal_rays=4, vertical_rays=0)
+    assert broken["complete"] is True
+    assert len(broken["findings"]) == 4
+    assert broken["component_count"] == 1
+    assert len(broken["components"]) == 1
+    component = broken["components"][0]
+    assert component["kind"] == "non_adjacent_transition"
+    assert component["category"] == "transition"
+    assert component["finding_count"] == 4
+    assert component["uv_min"] == pytest.approx((0.0, -0.75))
+    assert component["uv_max"] == pytest.approx((0.0, 0.75))
+    assert {finding["kind"] for finding in broken["findings"]} == {
+        "non_adjacent_transition"}
+    assert all(finding["category"] == "transition"
+               for finding in broken["findings"])
+    assert all(finding["world_point"][0] == pytest.approx(0.0)
+               for finding in broken["findings"])
+
+    limited = broken_model.analysis.screen_slice_transitions(
+        axis="z", value=0.0, bounds=(-2.0, 2.0, -1.0, 1.0),
+        horizontal_rays=4, vertical_rays=0, max_findings=1)
+    assert limited["complete"] is False
+    assert limited["stop_reason"] == "max_findings"
+    assert len(limited["findings"]) == 1
+
+    adaptive = broken_model.analysis.screen_slice_transitions(
+        axis="z", value=0.0, bounds=(-2.0, 2.0, -1.0, 1.0),
+        horizontal_rays=2, vertical_rays=0, max_rays=8,
+        max_refinement_depth=1,
+        refine_signals=broken_model.analysis.TRANSITION_REFINE_FINDING)
+    assert adaptive["complete"] is True
+    assert adaptive["converged"] is False
+    assert adaptive["refinement_status"] == "max_depth"
+    assert adaptive["executed_rays"] == 3
+    assert adaptive["refined_rays_executed"] == 1
+    refined = [finding for finding in adaptive["findings"]
+               if finding["refinement_depth"] == 1]
+    assert len(refined) == 1
+    assert refined[0]["base_ray_index"] is None
+    assert refined[0]["transverse_coordinate"] == pytest.approx(0.0)
+
+    refinement_limited = broken_model.analysis.screen_slice_transitions(
+        axis="z", value=0.0, bounds=(-2.0, 2.0, -1.0, 1.0),
+        horizontal_rays=2, vertical_rays=0, max_rays=2,
+        max_refinement_depth=1,
+        refine_signals=broken_model.analysis.TRANSITION_REFINE_FINDING)
+    assert refinement_limited["complete"] is False
+    assert refinement_limited["converged"] is False
+    assert refinement_limited["stop_reason"] == "max_rays"
+    assert refinement_limited["refinement_status"] == "stopped"
+
+    critical = broken_model.analysis.screen_slice_transitions(
+        axis="z", value=0.0, bounds=(-2.0, 2.0, -1.0, 1.0),
+        horizontal_rays=4, vertical_rays=0,
+        enable_critical_refinement=True, critical_tile_padding=0.1)
+    assert critical["complete"] is True
+    assert critical["critical_enabled"] is True
+    assert critical["critical_complete"] is True
+    assert critical["critical_scope"] == "suspicious_tiles"
+    assert critical["critical_stage"] == "sector_coverage"
+    assert critical["critical_stop_reason"] == "none"
+    assert critical["critical_tiles_processed"] == 1
+    assert critical["critical_region_hits"] > 0
+    assert critical["critical_curve_count"] > 0
+    assert critical["critical_active_boundary_test_count"] > 0
+    assert "critical_active_boundary_fallback_count" in critical
+    assert critical["critical_active_segment_count"] > 0
+    assert "critical_whole_curve_fallback_count" in critical
+    assert "critical_active_unsupported_parabola_fallback_count" in critical
+    assert "critical_active_unsupported_hyperbola_fallback_count" in critical
+    assert "critical_active_unsupported_quartic_fallback_count" in critical
+    assert "critical_active_unsupported_polygon_fallback_count" in critical
+    assert "critical_active_unsupported_point_fallback_count" in critical
+    assert "critical_active_unsupported_other_fallback_count" in critical
+    assert "critical_active_evaluation_line_fallback_count" in critical
+    assert "critical_active_evaluation_closed_conic_fallback_count" in critical
+    assert "critical_active_evaluation_general_conic_fallback_count" in critical
+    assert "critical_active_evaluation_quartic_fallback_count" in critical
+    assert "critical_active_evaluation_polygon_fallback_count" in critical
+    assert "critical_active_evaluation_other_fallback_count" in critical
+    assert "critical_active_open_conic_canonical_fallback_count" in critical
+    assert "critical_active_open_conic_breakpoint_fallback_count" in critical
+    assert "critical_unsupported_parabola_curve_count" in critical
+    assert "critical_unsupported_hyperbola_curve_count" in critical
+    assert "critical_unsupported_quartic_curve_count" in critical
+    assert "critical_unsupported_other_curve_count" in critical
+    assert "critical_unsupported_general_conic_pair_count" in critical
+    assert "critical_unsupported_quartic_pair_count" in critical
+    assert "critical_unsupported_quartic_line_pair_count" in critical
+    assert "critical_unsupported_quartic_closed_conic_pair_count" in critical
+    assert "critical_unsupported_quartic_general_conic_pair_count" in critical
+    assert "critical_unsupported_quartic_quartic_pair_count" in critical
+    assert "critical_unsupported_quartic_other_pair_count" in critical
+    assert "critical_unsupported_polygon_pair_count" in critical
+    assert "critical_unsupported_other_pair_count" in critical
+    assert "critical_ranked_curves_omitted" in critical
+    assert critical["peak_critical_curves"] <= 1024
+    assert critical["critical_point_count"] > 0
+    assert critical["critical_probe_count"] > 0
+    assert len(critical["critical_findings"]) == \
+        critical["critical_finding_count"]
+    if critical["critical_findings"]:
+        finding = critical["critical_findings"][0]
+        assert {"tile_index", "point_index", "source_cell_id",
+                "source_surface_id", "source_occurrence_key",
+                "source_universe_occurrence_key", "uv", "world_point",
+                "probe_direction", "probe_radius"} <= finding.keys()
+    assert critical["critical_curve_pair_candidate_count"] > 0
+    assert critical["critical_curve_pair_tested_count"] > 0
+    assert critical["critical_sector_witness_count"] > 0
+    assert critical["critical_tile_count"] == 1
+    assert critical["critical_tiles"][0]["sources"] == [
+        {"kind": "transition_component", "index": 0}]
+    assert critical["critical_tiles"][0]["uv_min"] == pytest.approx(
+        (-0.1, -0.85))
+    assert critical["critical_tiles"][0]["uv_max"] == pytest.approx(
+        (0.1, 0.85))
+
+    critical_limited = broken_model.analysis.screen_slice_transitions(
+        axis="z", value=0.0, bounds=(-2.0, 2.0, -1.0, 1.0),
+        horizontal_rays=4, vertical_rays=0,
+        enable_critical_refinement=True, max_critical_scratch_bytes=1)
+    assert critical_limited["complete"] is False
+    assert critical_limited["critical_complete"] is False
+    assert critical_limited["critical_stop_reason"] == \
+        "max_critical_scratch_bytes"
+    assert critical_limited["critical_tiles"] == []
+
+def test_transition_slice_screen_samples_coverage_without_global_sweep(
+        overlap_model, gap_model):
+    overlap = overlap_model.analysis.screen_slice_transitions(
+        axis="z", value=0.0, bounds=(-4.0, 4.0, -1.0, 1.0),
+        horizontal_rays=1, vertical_rays=0,
+        coverage_uniform_probes_per_ray=17)
+    assert overlap["complete"] is True
+    assert overlap["coverage_sampled"] is True
+    assert overlap["coverage_probe_count"] == 17
+    assert overlap["coverage_finding_count"] > 0
+    assert overlap["coverage_component_count"] == 1
+    assert {finding["kind"] for finding in overlap["coverage_findings"]} == {
+        "overlap"}
+    assert all(finding["category"] == "overlap"
+               for finding in overlap["coverage_findings"])
+    assert all(len(finding["owners"]) == 2
+               for finding in overlap["coverage_findings"])
+    assert overlap["coverage_components"][0]["category"] == "overlap"
+    assert overlap["coverage_components"][0]["evidence_level"] == \
+        "sampled_points"
+
+    gaps = gap_model.analysis.screen_slice_transitions(
+        axis="z", value=0.0, bounds=(-3.0, 3.0, -1.0, 1.0),
+        horizontal_rays=1, vertical_rays=0,
+        coverage_uniform_probes_per_ray=17,
+        report_unowned_coverage=True)
+    gap_findings = [finding for finding in gaps["coverage_findings"]
+                    if finding["kind"] == "gap"]
+    assert gap_findings
+    assert all(finding["category"] == "gap" and
+               finding["subtype"] == "unowned"
+               for finding in gap_findings)
+
+    limited = overlap_model.analysis.screen_slice_transitions(
+        axis="z", value=0.0, bounds=(-4.0, 4.0, -1.0, 1.0),
+        horizontal_rays=1, vertical_rays=0,
+        coverage_uniform_probes_per_ray=17, max_coverage_probes=1)
+    assert limited["complete"] is False
+    assert limited["stop_reason"] == "max_coverage_probes"
+    assert limited["coverage_probe_count"] == 1
+
+    linked_model = ath.Model()
+    primary = ath.Plane(1.0, 0.0, 0.0, 0.0, surface_id=951)
+    after_a = ath.Plane(1.0, 0.0, 0.0, 0.0, surface_id=952)
+    after_b = ath.Plane(1.0, 0.0, 0.0, 0.0, surface_id=953)
+    linked_model.add_cell(region=-primary, cell_id=151)
+    linked_model.add_cell(region=+after_a, cell_id=152)
+    linked_model.add_cell(region=+after_b, cell_id=153)
+    linked = linked_model.analysis.screen_slice_transitions(
+        axis="z", value=0.0, bounds=(-4.0, 4.0, -1.0, 1.0),
+        horizontal_rays=1, vertical_rays=0,
+        coverage_probe_selected_intervals=True)
+    assert linked["complete"] is True
+    assert linked["component_link_count"] == 1
+    link = linked["component_links"][0]
+    assert link["transition_component_index"] == 0
+    assert link["coverage_component_index"] == 0
+    assert link["boundary_sides"] == ("enter",)
+    assert link["witness_pair_count"] == 1
+    assert link["transition_kind"] == "overlap"
+    assert link["coverage_kind"] == "overlap"
+    assert linked["components"][0][
+        "related_coverage_component_indices"] == [0]
+    assert linked["coverage_components"][0][
+        "related_transition_component_indices"] == [0]
+
+
+def test_confirm_witness_requires_off_boundary_overlap(overlap_model):
+    confirmation = overlap_model.analysis.confirm_witness(
+        (0.0, 0.0, 0.0), scales=(0.1,))
+    assert confirmation["status"] == "confirmed_overlap"
+    assert confirmation["evidence_level"] == "confirmed_extent"
+    assert confirmation["minimum_confirmed_scale"] == 0.1
+    assert len(confirmation["probes"]) == 4
+
+
+def test_confirm_witness_distinguishes_repeated_occurrences(overlap_model,
+                                                            monkeypatch):
+    center = {"kind": "overlap", "subtype": None,
+              "owners": [{"cell_id": 7, "occurrence_key": 101},
+                         {"cell_id": 8, "occurrence_key": 102}]}
+    different_occurrence = {"kind": "overlap", "subtype": None,
+                            "owners": [{"cell_id": 7, "occurrence_key": 201},
+                                       {"cell_id": 8, "occurrence_key": 202}]}
+
+    def fake_coverage_at(x, y, z, **kwargs):
+        return center if (x, y, z) == (0.0, 0.0, 0.0) else different_occurrence
+
+    analysis = overlap_model.analysis
+    monkeypatch.setattr(analysis, "coverage_at", fake_coverage_at)
+    confirmation = analysis.confirm_witness(
+        (0.0, 0.0, 0.0), scales=(0.1,))
+    assert confirmation["status"] == "boundary_only"
+
+
+def test_confirm_witness_requires_extent_for_gap(gap_model):
+    confirmation = gap_model.analysis.confirm_witness(
+        (3.0, 0.0, 0.0), scales=(0.1,))
+    assert confirmation["status"] == "confirmed_gap"
+    assert confirmation["center"]["subtype"] == "unowned"
+    assert confirmation["evidence_level"] == "confirmed_extent"
+
+
+def test_confirm_component_uses_representative_sample(overlap_model):
+    component = {
+        "subtype": None,
+        "representative": {"sample_point": (0.0, 0.0, 0.0)},
+    }
+    confirmation = overlap_model.analysis.confirm_component(
+        component, scales=(0.1,))
+    assert confirmation["status"] == "confirmed_overlap"
+    assert confirmation["component"] is component
+
+
+def test_explain_component_is_bounded_to_its_witness(overlap_model):
+    component = {
+        "owner_cell_ids": [1, 2], "surface_ids": [],
+        "representative": {"sample_point": (0.0, 0.0, 0.0)},
+    }
+    receipt = overlap_model.analysis.explain_component(
+        component,
+        confirmation={"status": "confirmed_overlap", "center": {
+            "kind": "overlap", "hits": [{"cell_id": 1}, {"cell_id": 2}]}})
+    assert receipt["confirmation"]["status"] == "confirmed_overlap"
+    assert [cell["cell_id"] for cell in receipt["cells"]] == [1, 2]
+    assert receipt["surfaces"] == []
+
+
+def test_component_reproducer_is_json_serializable(overlap_model):
+    import json
+    component = {
+        "category": "overlap", "subtype": None, "primitive_id": 9,
+        "surface_ids": [10], "owner_cell_ids": [1, 2],
+        "expected_neighbor_cell_id": -1,
+        "representative": {"sample_point": (0.0, 0.0, 0.0)},
+    }
+    payload = overlap_model.analysis.component_reproducer(
+        component,
+        confirmation={"status": "confirmed_overlap",
+                      "evidence_level": "confirmed_extent",
+                      "minimum_confirmed_scale": 0.1,
+                      "basis": {"u": (1.0, 0.0, 0.0), "v": (0.0, 1.0, 0.0)},
+                      "center": {"kind": "overlap", "subtype": None,
+                                 "universe_depth": 0, "owners": [
+                                     {"cell_id": 1, "occurrence_key": 11},
+                                     {"cell_id": 2, "occurrence_key": 12}]}},
+        scope={"axis": "z", "value": 60.0})
+    assert payload["witness"]["point"] == [0.0, 0.0, 0.0]
+    assert payload["confirmation"]["owners"][0]["occurrence_key"] == 11
+    assert payload["component"]["validation_incomplete"] is False
+    assert json.loads(json.dumps(payload))["scope"]["axis"] == "z"
+
+
+def test_validator_rejects_removed_hierarchical_option(overlap_model):
+    with pytest.raises(TypeError, match="hierarchical"):
+        overlap_model.analysis.validate_geometry(hierarchical=True)
+    with pytest.raises(ValueError, match="always uses occurrence-aware"):
+        overlap_model._sys.validate_geometry(options={"hierarchical": True})
+
+
+def test_validator_accepts_signature_sample_limit(overlap_model):
+    result = overlap_model.analysis.validate_slice(
+        axis="z", value=0.0, bounds=(-10, 10, -10, 10),
+        allow_exterior_void=True, max_samples_per_signature=1)
+    assert result.stats["suppressed_samples"] > 0
+    with pytest.raises(ValueError, match="non-negative"):
+        overlap_model._sys.validate_geometry(
+            options={"max_samples_per_signature": -1})
 
 
 def test_ray_event_provenance(overlap_model):
@@ -251,6 +732,16 @@ def test_overlay_accepts_raw_dict(overlap_model):
     plt.close(fig)
 
 
+def test_component_overlay_draws_one_marker_per_component(overlap_model):
+    result = overlap_model.analysis.validate_geometry(
+        ray_count=500, seed=3, allow_exterior_void=True)
+    fig, ax = plt.subplots()
+    ath.plot_validation_components(ax, result, axis="z", value=0.0,
+                                   max_components=1, legend=True)
+    assert _count_scatter(ax) == 1
+    plt.close(fig)
+
+
 def test_error_layers_auto_full_uses_lines_not_pixels(gap_model):
     # In full mode with error_layers="auto", pixel error contours are
     # suppressed in favour of analytical error lines, so the two are not
@@ -379,6 +870,22 @@ def test_plot_error_source_validator_draws_lines(overlap_model):
     plt.close(fig)
 
 
+def test_plot_transition_critical_findings_draws_boundary_markers():
+    result = {"critical_findings": [{
+        "uv": (1.25, -0.5),
+        "category": "transition",
+        "complete": True,
+        "probe_radius": 0.01,
+    }]}
+    fig, ax = plt.subplots()
+    returned = ath.plot_transition_critical_findings(ax, result)
+    assert returned is ax
+    assert len(ax.collections) == 1
+    assert len(ax.patches) == 1
+    assert ax.collections[0].get_offsets().tolist() == [[1.25, -0.5]]
+    plt.close(fig)
+
+
 def test_plot_invalid_error_source_rejected(clean_model):
     fig, ax = plt.subplots()
     with pytest.raises(ValueError):
@@ -395,3 +902,159 @@ def test_plot_validation_error_lines_helper(overlap_model):
     ath.plot_validation_error_lines(ax, res, axis="z", value=0.0)
     assert any(isinstance(c, LineCollection) for c in ax.collections)
     plt.close(fig)
+
+
+# ---------------------------------------------------------------------------
+# Explicit validation domain (interior gaps)
+# ---------------------------------------------------------------------------
+
+def test_domain_bounds_reports_interior_gaps(gap_model):
+    """Unowned space is only a finding once a validation domain says where
+    ownership is required; without one it is indistinguishable from exterior."""
+    without = gap_model.analysis.validate_geometry(
+        ray_count=200, seed=1, allow_exterior_void=True)
+    with_domain = gap_model.analysis.validate_geometry(
+        ray_count=200, seed=1, allow_exterior_void=True,
+        domain_bounds=(-3, 3, -3, 3, -3, 3))
+
+    assert without.summary.get("interior_gap", 0) == 0
+    assert with_domain.summary["interior_gap"] > 0
+    assert all(e["type"] == "interior_gap"
+               for e in with_domain.filter(type="interior_gap"))
+
+
+def test_domain_bounds_finds_nothing_in_clean_geometry(clean_model):
+    result = clean_model.analysis.validate_geometry(
+        ray_count=200, seed=1, allow_exterior_void=True,
+        domain_bounds=(-3, 3, -3, 3, -3, 3))
+    assert result.summary.get("interior_gap", 0) == 0
+
+
+def test_validate_ray_accepts_domain_bounds(gap_model):
+    result = gap_model.analysis.validate_ray(
+        (-10, 0, 0), (1, 0, 0), allow_exterior_void=True,
+        domain_bounds=(-3, 3, -3, 3, -3, 3))
+    assert result.summary["interior_gap"] > 0
+
+
+def test_invalid_domain_bounds_rejected(clean_model):
+    with pytest.raises(ValueError):
+        clean_model.analysis.validate_geometry(
+            ray_count=10, domain_bounds=(-3, 3, -3, 3))
+    with pytest.raises(ValueError):
+        clean_model.analysis.validate_geometry(
+            ray_count=10, domain_bounds=(3, -3, -3, 3, -3, 3))
+
+
+# ---------------------------------------------------------------------------
+# Complete-coverage ray diagnostics
+# ---------------------------------------------------------------------------
+
+def test_ray_coverage_reports_gap_interval_with_no_owner(gap_model):
+    result = gap_model.analysis.ray_coverage(
+        [[-10.0, 0.0, 0.0]], [[1.0, 0.0, 0.0]], 20.0, domain=(4.0, 16.0))
+
+    assert isinstance(result, ath.RayCoverageResult)
+    assert result.row_count == 1
+    assert result.converged
+    findings = result.findings()
+    gaps = [f for f in findings if f["kind"] == "gap"]
+    assert gaps, result.summary()
+    # The undefined shell spans radius 2..4, i.e. t in 6..8 and 12..14.
+    assert any(f["t_enter"] == pytest.approx(6.0) and f["t_exit"] == pytest.approx(8.0)
+               for f in gaps)
+    assert all(f["owners"] == [] for f in gaps)
+    assert all(f["category"] == "gap" for f in gaps)
+    assert all(f["subtype"] == "unowned" for f in gaps)
+    assert all(f["evidence_level"] == "confirmed_extent" for f in gaps)
+
+
+def test_ray_coverage_publishes_every_claimant_of_an_overlap(overlap_model):
+    result = overlap_model.analysis.ray_coverage(
+        [[-10.0, 0.0, 0.0]], [[1.0, 0.0, 0.0]], 20.0, domain=(4.0, 16.0))
+
+    overlaps = [f for f in result.findings() if f["kind"] == "overlap"]
+    assert overlaps, result.summary()
+    # An overlap is exactly what a tracer cannot show: more than one claimant.
+    assert max(len(f["owners"]) for f in overlaps) >= 2
+    assert all(f["owner_count_lower_bound"] >= len(f["owners"]) for f in overlaps)
+    assert all(f["category"] == "overlap" for f in overlaps)
+    assert all(f["subtype"] is None for f in overlaps)
+
+
+def test_ray_coverage_uses_gap_taxonomy_for_undefined_fill_and_inconclusive():
+    """Native interval kinds remain stable while high-level findings state
+    whether a non-unique interval is a geometry gap or merely inconclusive."""
+    empty_owner_fields = {
+        key: [] for key in ath.RayCoverageResult._OWNER_FIELDS.values()
+    }
+    result = ath.RayCoverageResult({
+        "row_count": 1,
+        "interval_count": 3,
+        "owner_count": 0,
+        "row_offsets": [0, 3],
+        "kinds": [4, 5, 6],  # undefined_fill, unresolved, truncated
+        "t_enter": [0.0, 1.0, 2.0],
+        "t_exit": [1.0, 2.0, 3.0],
+        "owner_offsets": [0, 0, 0, 0],
+        "owner_count_lower_bounds": [1, 0, 64],
+        **empty_owner_fields,
+    })
+
+    findings = result.findings()
+    assert [(f["kind"], f["category"], f["subtype"], f["evidence_level"])
+            for f in findings] == [
+                ("undefined_fill", "gap", "undefined_fill", "confirmed_extent"),
+                ("unresolved", "inconclusive", "unresolved", "inconclusive"),
+                ("truncated", "inconclusive", "truncated", "inconclusive"),
+            ]
+    assert result.findings(include_unresolved=False) == [findings[0]]
+
+
+def test_ray_coverage_unique_intervals_carry_one_owner(clean_model):
+    result = clean_model.analysis.ray_coverage(
+        [[-10.0, 0.0, 0.0]], [[1.0, 0.0, 0.0]], 20.0, domain=(4.0, 16.0))
+
+    assert not result.findings(include_unresolved=False)
+    assert not result
+    names = result.kind_names()
+    for interval, name in enumerate(names):
+        if name == "unique":
+            assert len(result.owners(interval)) == 1
+
+
+def test_ray_coverage_exterior_needs_a_domain(clean_model):
+    assert "allowed_exterior" not in clean_model.analysis.ray_coverage(
+        [[-10.0, 0.0, 0.0]], [[1.0, 0.0, 0.0]], 20.0).summary()
+    with_exterior = clean_model.analysis.ray_coverage(
+        [[-10.0, 0.0, 0.0]], [[1.0, 0.0, 0.0]], 20.0,
+        domain=(4.0, 16.0), report_exterior=True)
+    assert with_exterior.summary()["allowed_exterior"] > 0
+
+
+def test_ray_coverage_csr_indexing_is_consistent(clean_model):
+    result = clean_model.analysis.ray_coverage(
+        [[-10.0, 0.0, 0.0], [-10.0, 1.0, 0.0]],
+        [[1.0, 0.0, 0.0], [1.0, 0.0, 0.0]], 20.0,
+        transverse_coordinates=[0.0, 1.0])
+
+    assert result.row_count == 2
+    assert len(result.row_offsets) == result.row_count + 1
+    assert result.row_offsets[-1] == result.interval_count
+    assert len(result.owner_offsets) == result.interval_count + 1
+    assert result.owner_offsets[-1] == result.owner_count
+    assert result.row_slice(0).stop == result.row_slice(1).start
+
+
+def test_ray_coverage_rejects_invalid_inputs(clean_model):
+    with pytest.raises(ValueError):
+        clean_model.analysis.ray_coverage([[0.0, 0.0]], [[1.0, 0.0]], 10.0)
+    with pytest.raises(ValueError):
+        clean_model.analysis.ray_coverage(
+            [[0.0, 0.0, 0.0]], [[0.0, 0.0, 0.0]], 10.0)
+    with pytest.raises(ValueError):
+        clean_model.analysis.ray_coverage(
+            [[0.0, 0.0, 0.0]], [[1.0, 0.0, 0.0]], 0.0)
+    with pytest.raises(ValueError):
+        clean_model.analysis.ray_coverage(
+            [[0.0, 0.0, 0.0]], [[1.0, 0.0, 0.0]], 10.0, report_exterior=True)
