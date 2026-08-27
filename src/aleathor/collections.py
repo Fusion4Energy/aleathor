@@ -160,6 +160,7 @@ class Cell:
         fill_id = _coerce_universe_id(value)
         self._model._sys.set_fill(self._index, fill_id if fill_id is not None else 0, 0)
         self._invalidate_cache()
+        self._model._mark_geometry_changed()
 
     @property
     def name(self) -> Optional[str]:
@@ -311,6 +312,7 @@ class Cell:
 
         self._model._sys.set_fill(self._index, fill_id, transform)
         self._invalidate_cache()
+        self._model._mark_geometry_changed()
 
     def unfill(self) -> None:
         """Remove the fill from this cell."""

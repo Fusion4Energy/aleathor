@@ -17,11 +17,191 @@ from typing import Tuple
 
 import numpy as np
 
+from ...diagnostics import slice_diagnostic_certification
 from ..colors import CONTINUOUS_COLOR_STOPS, is_continuous_color_by, normalize_color_by
 from ..plane import SlicePlane
 
 
 LEGEND_PAGE_SIZE = 50
+
+DIAGNOSTIC_COLORS = {
+    "gap": "#e53935",
+    "overlap": "#d81b60",
+    "transition": "#fb8c00",
+    "unresolved": "#fdd835",
+    "provisional": "#1e88e5",
+}
+
+DIAGNOSTIC_MARKERS = {
+    "gap": "triangle",
+    "overlap": "diamond",
+    "transition": "x",
+    "unresolved": "circle",
+}
+
+LOST_PARTICLE_FILTERS = (
+    "All findings", "Confirmed errors", "Needs review", "Consistent")
+
+
+def _lost_particle_record(report, record_index):
+    for record in (report or {}).get("records", ()):
+        if int(record.get("record_index", -1)) == int(record_index):
+            return record
+    return None
+
+
+def lost_particle_summary_text(report) -> str:
+    """Return the compact, user-facing summary for an optional MCNP report."""
+    if not report:
+        return ""
+    summary = report.get("summary", {})
+    diagnoses = summary.get("diagnosis_kind_counts", {})
+    transitions = summary.get("transition_kind_counts", {})
+    review = sum(int(diagnoses.get(name, 0)) for name in (
+        "receipt_rounding_sensitive", "reported_state_mismatch",
+        "insufficient_print_precision", "inconclusive", "model_mismatch"))
+    return (
+        "### MCNP lost-particle report\n\n"
+        "**{records} records · {confirmed} confirmed geometry errors · "
+        "{consistent} consistent · {review} need review**  \n"
+        "Confirmed evidence: **{non_adjacent} non-adjacent transitions** · "
+        "**{gaps} gaps** · **{overlaps} overlaps**."
+    ).format(
+        records=int(summary.get("record_count", 0)),
+        confirmed=int(summary.get("confirmed_geometry_error_count", 0)),
+        consistent=int(diagnoses.get("consistent_transition", 0)),
+        review=review,
+        non_adjacent=int(transitions.get("non_adjacent_transition", 0)),
+        gaps=int(transitions.get("gap", 0)),
+        overlaps=int(transitions.get("overlap", 0)))
+
+
+def _lost_particle_group_visible(group, finding_filter):
+    kind = group.get("diagnosis_kind")
+    if finding_filter == "Confirmed errors":
+        return group.get("geometry_error") is True
+    if finding_filter == "Consistent":
+        return group.get("geometry_error") is False
+    if finding_filter == "Needs review":
+        return group.get("geometry_error") is None or kind in {
+            "receipt_rounding_sensitive", "reported_state_mismatch",
+            "insufficient_print_precision", "inconclusive", "model_mismatch"}
+    return True
+
+
+def lost_particle_group_catalog(report, *, finding_filter="All findings",
+                                search=""):
+    """Return bounded table columns for grouped lost-particle findings."""
+    data = {name: [] for name in (
+        "group_index", "severity", "finding", "count", "universe",
+        "transition", "surface", "placement")}
+    query = str(search or "").strip().lower()
+    groups = sorted(
+        (report or {}).get("groups", ()),
+        key=lambda item: (
+            0 if item.get("geometry_error") is True else
+            2 if item.get("geometry_error") is False else 1,
+            -int(item.get("record_count", 0)),
+            int(item.get("group_index", -1))))
+    for group in groups:
+        if not _lost_particle_group_visible(group, finding_filter):
+            continue
+        current = group.get("current_cell_id")
+        after = group.get("after_cell_id", -1)
+        surface = group.get("surface_id")
+        universe = group.get("universe_id")
+        subtype = str(group.get("diagnosis_subtype") or group.get("kind") or
+                      "unclassified").replace("_", " ")
+        searchable = " ".join(str(value).lower() for value in (
+            subtype, universe, current, after, surface))
+        if query and query not in searchable:
+            continue
+        geometry_error = group.get("geometry_error")
+        severity = ("Confirmed" if geometry_error is True else
+                    "Consistent" if geometry_error is False else "Review")
+        occurrence = group.get("occurrence_status_counts", {})
+        resolved = sum(int(value) for name, value in occurrence.items()
+                       if str(name).startswith("resolved_"))
+        ambiguous = int(occurrence.get("ambiguous_occurrence", 0))
+        unavailable = int(occurrence.get("not_available", 0))
+        placement_parts = []
+        if resolved:
+            placement_parts.append("{} resolved".format(resolved))
+        if ambiguous:
+            placement_parts.append("{} ambiguous".format(ambiguous))
+        if unavailable:
+            placement_parts.append("{} local-only".format(unavailable))
+        data["group_index"].append(int(group.get("group_index", -1)))
+        data["severity"].append(severity)
+        data["finding"].append(subtype)
+        data["count"].append(int(group.get("record_count", 0)))
+        data["universe"].append("—" if universe is None else str(universe))
+        data["transition"].append(
+            "{} → {}".format(current, after) if after not in (-1, None)
+            else "{} → unresolved".format(current))
+        data["surface"].append("—" if surface is None else str(surface))
+        data["placement"].append(", ".join(placement_parts) or "local-only")
+    return data
+
+
+def lost_particle_group_detail(report, group_index) -> str:
+    """Describe one selected defect group without exposing raw report JSON."""
+    group = next((item for item in (report or {}).get("groups", ())
+                  if int(item.get("group_index", -1)) == int(group_index)), None)
+    if group is None:
+        return "Select a grouped finding to inspect its evidence."
+    record = lost_particle_selected_record(report, group_index)
+    subtype = str(group.get("diagnosis_subtype") or group.get("kind") or
+                  "unclassified").replace("_", " ")
+    lines = [
+        "#### {} · {} occurrence(s)".format(subtype.title(),
+                                             group.get("record_count", 0)),
+        "**Universe:** `{}` · **Transition:** `{} → {}` · **Surface:** `{}`".format(
+            group.get("universe_id", "?"), group.get("current_cell_id", "?"),
+            group.get("after_cell_id", "unresolved"), group.get("surface_id", "?")),
+    ]
+    if record is not None:
+        lines.append("**Representative record:** `{}` · **History:** `{}`".format(
+            record.get("record_index", "?"), record.get("history_number", "?")))
+        point = record.get("point")
+        if point is not None:
+            lines.append("**Active-universe point:** `{}`".format(_vector_text(point)))
+        occurrence = record.get("occurrence_reconstruction") or {}
+        status = occurrence.get("status", "not_available")
+        lines.append("**Placement:** `{}`".format(str(status).replace("_", " ")))
+        ancestors = occurrence.get("ancestor_cell_ids", ())
+        if ancestors:
+            lines.append("**Hierarchy:** `{}`".format(
+                " → ".join(str(value) for value in ancestors)))
+        event = record.get("event_log") or {}
+        if event.get("world_point") is not None and str(status).startswith("resolved_"):
+            lines.append("**World witness:** `{}`".format(
+                _vector_text(event["world_point"])))
+        elif status == "ambiguous_occurrence":
+            lines.append(
+                "Global focus is unavailable because multiple hierarchy placements match.")
+        elif not event:
+            lines.append(
+                "Local-universe evidence is available; this record has no global event log.")
+    return "  \n".join(lines)
+
+
+def lost_particle_selected_record(report, group_index):
+    """Return a focusable representative when available, otherwise the first."""
+    group = next((item for item in (report or {}).get("groups", ())
+                  if int(item.get("group_index", -1)) == int(group_index)), None)
+    if group is None:
+        return None
+    fallback = _lost_particle_record(
+        report, group.get("representative_record_index", -1))
+    for record_index in group.get("record_indices", ()):
+        record = _lost_particle_record(report, record_index)
+        occurrence = (record or {}).get("occurrence_reconstruction") or {}
+        event = (record or {}).get("event_log") or {}
+        if (str(occurrence.get("status", "")).startswith("resolved_") and
+                event.get("world_point") is not None):
+            return record
+    return fallback
 
 
 def color_legend_view(result, search: str = "", page: int = 0,
@@ -101,8 +281,33 @@ def _category_label(color_by: str, value: int) -> str:
 def image_data(result):
     x0, x1, y0, y1 = result.extent
     array = np.array(result.image_rgba, dtype=np.uint8, copy=True, order="C")
+    return _rgba_image_data(array, (x0, x1, y0, y1))
+
+
+def _rgba_image_data(array, extent):
+    x0, x1, y0, y1 = extent
     image = array.view(dtype=np.uint32).reshape(array.shape[:2])
     return {"image": [image], "x": [x0], "y": [y0], "dw": [x1 - x0], "dh": [y1 - y0]}
+
+
+def selected_cell_overlay_data(result, grid, finding):
+    """Highlight retained current/after cells from the already-rendered grid."""
+    if result is None:
+        return {"image": [], "x": [], "y": [], "dw": [], "dh": []}
+    array = np.zeros_like(result.image_rgba, dtype=np.uint8)
+    if grid is None or finding is None:
+        return _rgba_image_data(array, result.extent)
+    cell_ids = np.asarray(grid.get("cell_ids", ()))
+    if cell_ids.size != array.shape[0] * array.shape[1]:
+        return _rgba_image_data(array, result.extent)
+    cell_ids = cell_ids.reshape(array.shape[:2])
+    current = finding.get("current_cell_id")
+    after = finding.get("after_cell_id")
+    if current not in (None, -1):
+        array[cell_ids == int(current)] = (66, 165, 245, 82)
+    if after not in (None, -1):
+        array[cell_ids == int(after)] = (102, 187, 106, 82)
+    return _rgba_image_data(array, result.extent)
 
 
 def contour_data(result):
@@ -124,11 +329,15 @@ def validation_data(result):
 
 
 def diagnostic_data(report, grid, *, tile_size=(16, 16),
-                    deep_report=None, deep_grid=None):
-    data = _diagnostic_data_single(report, grid, tile_size=tile_size, scope="viewport")
+                    deep_report=None, deep_grid=None, finding_filter="All"):
+    data = _diagnostic_data_single(
+        report, grid, tile_size=tile_size, scope="viewport",
+        finding_filter=finding_filter)
     if deep_report is None or deep_grid is None:
         return data
-    deep = _diagnostic_data_single(deep_report, deep_grid, tile_size=tile_size, scope="deep")
+    deep = _diagnostic_data_single(
+        deep_report, deep_grid, tile_size=tile_size, scope="deep",
+        finding_filter=finding_filter)
     for key in data["markers"]:
         data["markers"][key].extend(deep["markers"][key])
     for key in data["provisional"]:
@@ -136,33 +345,69 @@ def diagnostic_data(report, grid, *, tile_size=(16, 16),
     return data
 
 
-def critical_finding_data(report):
-    """Return selectable hollow-marker data for critical boundary findings."""
-    data = {"x": [], "y": [], "color": [], "label": [],
+def selected_component_outline_data(report, grid, index):
+    """Shape one retained coverage component extent without scanning its grid."""
+    empty = {"left": [], "right": [], "bottom": [], "top": [],
+             "color": [], "label": []}
+    components = (report or {}).get("components", ())
+    if grid is None or index < 0 or index >= len(components):
+        return empty
+    component = components[index]
+    bounds = component.get("pixel_bounds")
+    if bounds is None or len(bounds) != 4:
+        return empty
+    try:
+        min_x, max_x, min_y, max_y = (int(value) for value in bounds)
+        u0, u1, v0, v1, nu, nv = _grid_coordinates(grid)
+    except (KeyError, TypeError, ValueError):
+        return empty
+    min_x, max_x = max(0, min_x), min(nu - 1, max_x)
+    min_y, max_y = max(0, min_y), min(nv - 1, max_y)
+    if min_x > max_x or min_y > max_y:
+        return empty
+    evidence = str(component.get("evidence_level", "inconclusive"))
+    kind = diagnostic_finding_kind({
+        "category": component.get("category"),
+        "evidence_level": evidence,
+        "complete": evidence.startswith("confirmed"),
+    })
+    return {
+        "left": [u0 + min_x * (u1 - u0) / nu],
+        "right": [u0 + (max_x + 1) * (u1 - u0) / nu],
+        "bottom": [v0 + min_y * (v1 - v0) / nv],
+        "top": [v0 + (max_y + 1) * (v1 - v0) / nv],
+        "color": [DIAGNOSTIC_COLORS[kind]],
+        "label": ["Selected {} component extent · {} retained pixel{}".format(
+            component.get("category", "diagnostic"),
+            int(component.get("pixel_count", 0)),
+            "s" if int(component.get("pixel_count", 0)) != 1 else "")],
+    }
+
+
+def critical_finding_data(report, *, finding_filter="All"):
+    """Return one selectable marker per exact critical-finding identity."""
+    data = {"x": [], "y": [], "color": [], "marker": [], "label": [],
             "finding_index": [], "support_count": []}
     if report is None:
         return data
-    colors = {
-        "overlap": "#ff3d3d",
-        "gap": "#ff9800",
-        "transition": "#29b6f6",
-        "inconclusive": "#ffd54f",
-    }
     findings = report.get("critical_findings", ())
-    support = {}
-    for finding in findings:
-        identity = critical_finding_identity(finding)
-        support[identity] = support.get(identity, 0) + 1
-    for index, finding in enumerate(findings):
+    groups = critical_finding_groups(findings)
+    for indices in groups.values():
+        index = indices[0]
+        finding = findings[index]
         uv = finding.get("uv")
         if uv is None or len(uv) != 2:
+            continue
+        kind = diagnostic_finding_kind(finding)
+        if not diagnostic_filter_matches(kind, finding_filter):
             continue
         category = str(finding.get("category", "inconclusive"))
         subtype = str(finding.get("subtype", finding.get("kind", "finding")))
         data["x"].append(float(uv[0]))
         data["y"].append(float(uv[1]))
-        data["color"].append(colors.get(category, "#ffd54f"))
-        count = support[critical_finding_identity(finding)]
+        data["color"].append(DIAGNOSTIC_COLORS[kind])
+        data["marker"].append(DIAGNOSTIC_MARKERS[kind])
+        count = len(indices)
         data["label"].append("{} · {} · U{} · C{} → C{} · S{}{}".format(
             category, subtype, finding.get("universe_id", "?"),
             finding.get("current_cell_id", "?"),
@@ -175,6 +420,181 @@ def critical_finding_data(report):
     return data
 
 
+def arrangement_completion_data(report, *, maximum=5000):
+    """Shape the compact full-view completion receipt into page overlays."""
+    data = {"left": [], "right": [], "bottom": [], "top": [],
+            "color": [], "alpha": [], "dash": [], "label": [],
+            "status": [], "map_truncated": []}
+    if not report or report.get("verification_scope") != "full_view":
+        return data
+
+    styles = {
+        "verified": ("#43a047", 0.035, "solid"),
+        "incomplete": ("#e53935", 0.10, "dashed"),
+        "subdivided": ("#f9a825", 0.035, "dotted"),
+        "queued": ("#1e88e5", 0.025, "dashed"),
+    }
+    records = []
+
+    def retain(bounds, status, label):
+        try:
+            lo = tuple(map(float, bounds[0]))
+            hi = tuple(map(float, bounds[1]))
+        except (TypeError, ValueError):
+            return
+        if (len(lo) != 2 or len(hi) != 2 or
+                not all(map(np.isfinite, lo + hi)) or
+                lo[0] >= hi[0] or lo[1] >= hi[1]):
+            return
+        records.append((status, lo, hi, label))
+
+    verified = []
+    for index, tile in enumerate(report.get("critical_tiles", ())):
+        bounds = (tile.get("uv_min", ()), tile.get("uv_max", ()))
+        depth = int(tile.get("subdivision_depth", 0))
+        if tile.get("subdivided", False):
+            retain(bounds, "subdivided",
+                   "Arrangement page {} subdivided at depth {}".format(
+                       index, depth))
+        elif tile.get("complete", False):
+            verified.append((bounds, "verified",
+                             "Arrangement page {} verified at depth {}".format(
+                                 index, depth)))
+        else:
+            retain(bounds, "incomplete",
+                   "Arrangement page {} incomplete: {}".format(
+                       index, tile.get("native_stop_reason", "unknown")))
+
+    for tile in report.get("arrangement_pending_tiles", ()):
+        retain((tile.get("uv_min", ()), tile.get("uv_max", ())), "queued",
+               "Queued arrangement subdivision at depth {}".format(
+                   tile.get("subdivision_depth", "?")))
+
+    plan = report.get("verification_plan") or {}
+    try:
+        bounds = tuple(map(float, plan["bounds"]))
+        u_count, v_count = map(int, plan["grid_shape"])
+        next_base = int(report.get("arrangement_next_base_tile_offset", 0))
+    except (KeyError, TypeError, ValueError):
+        bounds = ()
+    if (len(bounds) == 4 and u_count > 0 and v_count > 0 and
+            0 <= next_base < u_count * v_count):
+        u_min, u_max, v_min, v_max = bounds
+        u_step = (u_max - u_min) / u_count
+        v_step = (v_max - v_min) / v_count
+        if plan.get("ordering") == "center_out_rows_then_columns":
+            _retain_center_out_base_queue(
+                retain, next_base=next_base, u_count=u_count,
+                v_count=v_count, u_min=u_min, u_max=u_max,
+                v_min=v_min, v_max=v_max,
+                u_step=u_step, v_step=v_step)
+        else:
+            row, column = divmod(next_base, u_count)
+            if column == 0:
+                retain(((u_min, v_min + row * v_step), (u_max, v_max)),
+                       "queued", "Queued implicit base-grid pages")
+            else:
+                retain(((u_min + column * u_step, v_min + row * v_step),
+                        (u_max, v_min + (row + 1) * v_step)),
+                       "queued", "Queued implicit base-grid pages")
+                if row + 1 < v_count:
+                    retain(((u_min, v_min + (row + 1) * v_step),
+                            (u_max, v_max)),
+                           "queued", "Queued implicit base-grid pages")
+
+    for bounds, status, label in verified:
+        retain(bounds, status, label)
+    maximum = max(1, int(maximum))
+    truncated = len(records) > maximum
+    records = records[:maximum]
+    for status, lo, hi, label in records:
+        color, alpha, dash = styles[status]
+        data["left"].append(lo[0]); data["right"].append(hi[0])
+        data["bottom"].append(lo[1]); data["top"].append(hi[1])
+        data["color"].append(color); data["alpha"].append(alpha)
+        data["dash"].append(dash); data["status"].append(status)
+        data["label"].append(label)
+        data["map_truncated"].append(truncated)
+    return data
+
+
+def _center_out_index(rank, count):
+    centre = (count - 1) // 2
+    if rank == 0:
+        return centre
+    distance = (rank + 1) // 2
+    return centre + distance if rank % 2 else centre - distance
+
+
+def _retain_center_out_base_queue(retain, *, next_base, u_count, v_count,
+                                  u_min, u_max, v_min, v_max,
+                                  u_step, v_step):
+    """Represent a centre-out implicit suffix with at most four rectangles."""
+    full_rows, partial_columns = divmod(next_base, u_count)
+    completed_rows = [
+        _center_out_index(rank, v_count) for rank in range(full_rows)]
+    partial_row = (_center_out_index(full_rows, v_count)
+                   if partial_columns and full_rows < v_count else None)
+    active_rows = completed_rows + (
+        [partial_row] if partial_row is not None else [])
+    label = "Queued implicit centre-out base-grid pages"
+    if not active_rows:
+        retain(((u_min, v_min), (u_max, v_max)), "queued", label)
+        return
+
+    low_row, high_row = min(active_rows), max(active_rows)
+    if low_row > 0:
+        retain(((u_min, v_min),
+                (u_max, v_min + low_row * v_step)), "queued", label)
+    if high_row + 1 < v_count:
+        retain(((u_min, v_min + (high_row + 1) * v_step),
+                (u_max, v_max)), "queued", label)
+
+    if partial_row is None:
+        return
+    completed_columns = [
+        _center_out_index(rank, u_count)
+        for rank in range(partial_columns)]
+    low_column, high_column = min(completed_columns), max(completed_columns)
+    row_bottom = v_min + partial_row * v_step
+    row_top = v_min + (partial_row + 1) * v_step
+    if low_column > 0:
+        retain(((u_min, row_bottom),
+                (u_min + low_column * u_step, row_top)), "queued", label)
+    if high_column + 1 < u_count:
+        retain(((u_min + (high_column + 1) * u_step, row_bottom),
+                (u_max, row_top)), "queued", label)
+
+
+def critical_finding_groups(findings):
+    """Group repeated witnesses without using their floating-point position."""
+    groups = {}
+    for index, finding in enumerate(findings):
+        groups.setdefault(critical_finding_identity(finding), []).append(index)
+    return groups
+
+
+def diagnostic_finding_kind(finding):
+    """Map native evidence onto the viewer's four user-facing classes."""
+    category = str(finding.get("category", "inconclusive")).lower()
+    subtype = str(finding.get("subtype", finding.get("kind", ""))).lower()
+    evidence = str(finding.get("evidence_level", "")).lower()
+    complete = finding.get("complete", True)
+    if (not complete or category in {"inconclusive", "unresolved"} or
+            "inconclusive" in evidence or "unresolved" in subtype):
+        return "unresolved"
+    if category == "gap" or "gap" in subtype:
+        return "gap"
+    if category == "overlap" or "overlap" in subtype:
+        return "overlap"
+    return "transition"
+
+
+def diagnostic_filter_matches(kind, finding_filter):
+    requested = str(finding_filter or "All").lower()
+    return requested == "all" or requested.rstrip("s") == kind.rstrip("s")
+
+
 def critical_finding_identity(finding):
     """Return a non-geometric identity key safe for repeated-witness grouping."""
     return tuple(finding.get(name) for name in (
@@ -184,7 +604,116 @@ def critical_finding_identity(finding):
         "source_universe_occurrence_key"))
 
 
-def _diagnostic_data_single(report, grid, *, tile_size=(16, 16), scope="viewport"):
+def selected_critical_evidence_data(report, index, plane, *, display_span):
+    """Shape retained witness/probe evidence without querying the geometry."""
+    empty = {
+        "witness": {"x": [], "y": [], "label": []},
+        "probe": {"x0": [], "y0": [], "x1": [], "y1": [], "label": []},
+        "probe_points": {"x": [], "y": [], "color": [], "label": []},
+        "direction": {"x0": [], "y0": [], "x1": [], "y1": [], "label": []},
+        "tile": {"left": [], "right": [], "bottom": [], "top": [], "label": []},
+        "boundary": {"xs": [], "ys": [], "color": [], "dash": [],
+                     "width": [], "label": []},
+    }
+    findings = (report or {}).get("critical_findings", ())
+    if index < 0 or index >= len(findings):
+        return empty
+    finding = findings[index]
+    uv = finding.get("uv")
+    direction = finding.get("probe_direction")
+    if uv is None or len(uv) != 2:
+        return empty
+    u, v = float(uv[0]), float(uv[1])
+    data = {name: {key: list(values) for key, values in source.items()}
+            for name, source in empty.items()}
+    data["witness"] = {
+        "x": [u], "y": [v],
+        "label": ["Exact retained boundary witness"],
+    }
+
+    for piece in finding.get("boundary_pieces", ()):
+        points = piece.get("uv_points", ())
+        if len(points) < 2:
+            continue
+        roles = tuple(piece.get("roles", ()))
+        if not roles:
+            flags = int(piece.get("role_flags", 0))
+            roles = tuple(name for flag, name in (
+                (1 << 0, "source"), (1 << 1, "primary"),
+                (1 << 2, "connecting")) if flags & flag)
+        connecting_only = "connecting" in roles and not {
+            "source", "primary"}.intersection(roles)
+        data["boundary"]["xs"].append(
+            [float(point[0]) for point in points])
+        data["boundary"]["ys"].append(
+            [float(point[1]) for point in points])
+        data["boundary"]["color"].append(
+            "#26c6da" if connecting_only else "#fb8c00")
+        data["boundary"]["dash"].append(
+            "dashed" if connecting_only else "solid")
+        data["boundary"]["width"].append(
+            2.5 if connecting_only else 4.0)
+        data["boundary"]["label"].append("S{} · {} active boundary".format(
+            piece.get("surface_id", "?"),
+            "/".join(roles) if roles else "retained"))
+
+    projected = _world_vector_to_uv(plane, direction)
+    if projected is not None:
+        du, dv = projected
+        magnitude = float(np.hypot(du, dv))
+        if magnitude > 1e-15:
+            du, dv = du / magnitude, dv / magnitude
+            radius = float(finding.get(
+                "probe_radius", finding.get("probe_distance", 0.0)) or 0.0)
+            if radius > 0.0:
+                before = (u - du * radius, v - dv * radius)
+                after = (u + du * radius, v + dv * radius)
+                data["probe"] = {
+                    "x0": [before[0]], "y0": [before[1]],
+                    "x1": [after[0]], "y1": [after[1]],
+                    "label": ["Exact retained probe diameter"],
+                }
+                data["probe_points"] = {
+                    "x": [before[0], after[0]], "y": [before[1], after[1]],
+                    "color": ["#42a5f5", "#66bb6a"],
+                    "label": ["Before-side probe", "After-side probe"],
+                }
+            guide = max(float(display_span) * 0.08, radius)
+            data["direction"] = {
+                "x0": [u], "y0": [v],
+                "x1": [u + du * guide], "y1": [v + dv * guide],
+                "label": ["Probe direction (display-scaled guide)"],
+            }
+
+    tile_index = int(finding.get(
+        "verification_tile_index", finding.get("tile_index", -1)))
+    tiles = (report or {}).get("critical_tiles", ())
+    if 0 <= tile_index < len(tiles):
+        tile = tiles[tile_index]
+        uv_min, uv_max = tile.get("uv_min"), tile.get("uv_max")
+        if uv_min is not None and uv_max is not None:
+            data["tile"] = {
+                "left": [float(uv_min[0])], "right": [float(uv_max[0])],
+                "bottom": [float(uv_min[1])], "top": [float(uv_max[1])],
+                "label": ["Retained verification tile {}".format(tile_index)],
+            }
+    return data
+
+
+def _world_vector_to_uv(plane, vector):
+    if vector is None or len(vector) != 3:
+        return None
+    origin = plane.to_world(0.0, 0.0)
+    along_u = plane.to_world(1.0, 0.0)
+    along_v = plane.to_world(0.0, 1.0)
+    basis_u = tuple(along_u[index] - origin[index] for index in range(3))
+    basis_v = tuple(along_v[index] - origin[index] for index in range(3))
+    return (sum(float(vector[index]) * basis_u[index] for index in range(3)),
+            sum(float(vector[index]) * basis_v[index] for index in range(3)))
+
+
+def _diagnostic_data_single(report, grid, *, tile_size=(16, 16), scope="viewport",
+                            finding_filter="All"):
     """Return compact Bokeh sources for bounded diagnostic overlays.
 
     Components are represented by their independently-confirmed witness point.
@@ -192,16 +721,12 @@ def _diagnostic_data_single(report, grid, *, tile_size=(16, 16), scope="viewport
     is visible without creating a million-glyph overlay.
     """
     empty = {
-        "markers": {"x": [], "y": [], "color": [], "label": [], "component_index": [], "scope": []},
+        "markers": {"x": [], "y": [], "color": [], "marker": [], "label": [], "component_index": [], "scope": []},
         "provisional": {"left": [], "right": [], "bottom": [], "top": [], "scope": []},
     }
     if report is None or grid is None:
         return empty
-    markers = {"x": [], "y": [], "color": [], "label": [], "component_index": [], "scope": []}
-    colors = {
-        ("overlap", "confirmed"): "#ff3d3d",
-        ("gap", "confirmed"): "#ff9800",
-    }
+    markers = {"x": [], "y": [], "color": [], "marker": [], "label": [], "component_index": [], "scope": []}
     for component_index, item in enumerate(report.get("components", ())):
         point = item.get("representative", {}).get("pixel")
         if point is None:
@@ -213,10 +738,15 @@ def _diagnostic_data_single(report, grid, *, tile_size=(16, 16), scope="viewport
         status = str(item.get("evidence_level", "inconclusive"))
         category = item.get("category", "gap")
         confirmed = status.startswith("confirmed")
+        kind = diagnostic_finding_kind({
+            "category": category, "evidence_level": status,
+            "complete": confirmed})
+        if not diagnostic_filter_matches(kind, finding_filter):
+            continue
         markers["x"].append(u)
         markers["y"].append(v)
-        markers["color"].append(colors.get(
-            (category, "confirmed" if confirmed else status), "#ffd54f"))
+        markers["color"].append(DIAGNOSTIC_COLORS[kind])
+        markers["marker"].append(DIAGNOSTIC_MARKERS[kind])
         markers["label"].append("{} · {} ({})".format(
             "confirmed" if confirmed else status, category, scope))
         markers["component_index"].append(component_index)
@@ -239,6 +769,180 @@ def _diagnostic_data_single(report, grid, *, tile_size=(16, 16), scope="viewport
                 provisional["top"].append(v0 + y1 * (v1 - v0) / nv)
                 provisional["scope"].append(scope)
     return {"markers": markers, "provisional": provisional}
+
+
+def diagnostic_summary_text(report, transition_report) -> str:
+    """Return a persistent verdict that never conflates empty with complete."""
+    if report is None and transition_report is None:
+        return "**Not scanned.** No geometry diagnostic evidence is available."
+    certification = slice_diagnostic_certification(report, transition_report)
+    counts = certification["counts"]
+    coverage_complete = certification["coverage_complete"]
+    verification_complete = bool(
+        (transition_report or {}).get("verification_complete",
+                                      (transition_report or {}).get("critical_complete", False)))
+    confirmed = certification["confirmed_error_group_count"]
+    full_view = (transition_report or {}).get(
+        "verification_scope") == "full_view"
+    arrangement_complete = bool(
+        (transition_report or {}).get("arrangement_complete", False))
+    occurrence_complete = certification["occurrence_enumeration_complete"]
+    queued = int((transition_report or {}).get("verification_tiles_queued", 0))
+    if certification["state"] == "verified_clean":
+        verdict = "**2D arrangement verified · no geometry errors found.**"
+    elif (full_view and arrangement_complete and not occurrence_complete and
+          certification["state"] == "errors_found"):
+        verdict = (
+            "**Geometry errors found · {} confirmed error group(s); all planned "
+            "pages completed with sampled occurrence discovery, so a clean "
+            "verdict is unavailable.**".format(confirmed))
+    elif (full_view and arrangement_complete and not occurrence_complete):
+        verdict = (
+            "**Bounded 2D analysis completed · no geometry errors found; "
+            "occurrence discovery was sampled, so this is not a clean "
+            "certification.**")
+    elif (certification["state"] == "errors_found" and
+          certification["analysis_complete"]):
+        verdict = "**2D arrangement verified · {} confirmed error group(s).**".format(
+            confirmed)
+    elif (certification["state"] == "errors_found" and
+          certification["arrangement_complete"]):
+        verdict = (
+            "**2D arrangement verified · {} confirmed error group(s); "
+            "unresolved coverage evidence remains, so a clean verdict is "
+            "unavailable.**".format(confirmed))
+    elif certification["state"] == "errors_found":
+        verdict = (
+            "**Geometry errors found · {} confirmed error group(s); the full "
+            "2D arrangement is not yet verified, so a clean verdict is "
+            "unavailable.**".format(confirmed))
+    elif full_view and arrangement_complete:
+        verdict = (
+            "**2D arrangement completed · unresolved evidence remains; "
+            "a clean verdict is unavailable.**")
+    elif full_view and queued:
+        verdict = (
+            "**Partial 2D arrangement · {} page(s) remain; a clean verdict "
+            "is unavailable.**".format(queued))
+    elif full_view:
+        verdict = (
+            "**Incomplete 2D arrangement · a clean verdict is unavailable.** "
+            "Completed evidence remains selectable.")
+    elif coverage_complete and verification_complete:
+        verdict = (
+            "**Screen complete · {} diagnostic group(s); full 2D arrangement "
+            "not yet verified, so a clean verdict is unavailable.**".format(
+                confirmed + counts["unresolved"]))
+    else:
+        verdict = ("**Incomplete screen · a clean verdict is unavailable.** "
+                   "Completed evidence remains selectable.")
+    summary = (verdict + "  \n" +
+               "Gaps: **{}** · Overlaps: **{}** · Non-adjacent transitions: **{}** · "
+               "Unresolved: **{}**".format(
+                   counts["gap"], counts["overlap"], counts["transition"],
+                   counts["unresolved"]))
+    if (transition_report or {}).get("verification_scope") == "full_view":
+        summary += ("  \nArrangement pages: **{} completed** · {} subdivided · "
+                    "{} terminal incomplete · {} queued".format(
+                        (transition_report or {}).get(
+                            "verified_arrangement_page_count", 0),
+                        (transition_report or {}).get(
+                            "subdivided_verification_page_count", 0),
+                        (transition_report or {}).get(
+                            "incomplete_verification_page_count", 0),
+                        (transition_report or {}).get(
+                            "verification_tiles_queued", 0)))
+    return summary
+
+
+def diagnostic_result_catalog(report, transition_report, *, finding_filter="All",
+                              sort_by="Severity", maximum=100):
+    """Return a bounded component-oriented navigator for diagnostic evidence."""
+    rows = []
+    for index, component in enumerate((report or {}).get("components", ())):
+        evidence = str(component.get("evidence_level", "inconclusive"))
+        kind = diagnostic_finding_kind({
+            "category": component.get("category"),
+            "evidence_level": evidence,
+            "complete": evidence.startswith("confirmed")})
+        if not diagnostic_filter_matches(kind, finding_filter):
+            continue
+        owners = tuple(int(value) for value in component.get("owner_cell_ids", ()))
+        cards = (component.get("explanation") or {}).get("cells", ())
+        universe = component.get("universe_id")
+        if universe is None:
+            universe = min((int(card["universe_id"]) for card in cards
+                            if card.get("universe_id") is not None),
+                           default=None)
+        cells = owners or tuple(
+            int(card["cell_id"]) for card in cards if card.get("cell_id") is not None)
+        rows.append({
+            "source": "coverage", "index": index, "kind": kind,
+            "complete": kind != "unresolved",
+            "universe_id": int(universe) if universe is not None else -1,
+            "cell_ids": cells, "witness_count": int(component.get("pixel_count", 0)),
+            "label": _coverage_result_label(kind, universe, cells, component),
+        })
+
+    findings = list((transition_report or {}).get("critical_findings", ()))
+    for indices in critical_finding_groups(findings).values():
+        index = indices[0]
+        finding = findings[index]
+        kind = diagnostic_finding_kind(finding)
+        if not diagnostic_filter_matches(kind, finding_filter):
+            continue
+        current = finding.get("current_cell_id")
+        after = finding.get("after_cell_id")
+        cells = tuple(int(value) for value in (current, after)
+                      if value not in (None, -1))
+        universe = int(finding.get("universe_id", 0))
+        rows.append({
+            "source": "critical", "index": index, "kind": kind,
+            "complete": bool(finding.get("complete", False)),
+            "universe_id": universe, "cell_ids": cells,
+            "witness_count": len(indices),
+            "label": _critical_result_label(kind, finding, len(indices)),
+        })
+
+    discovery = {id(row): order for order, row in enumerate(rows)}
+    severity = {"gap": 0, "overlap": 1, "transition": 2, "unresolved": 3}
+    if sort_by == "Verification state":
+        key = lambda row: (row["complete"], severity[row["kind"]], discovery[id(row)])
+    elif sort_by == "Universe and cells":
+        key = lambda row: (row["universe_id"], row["cell_ids"],
+                           severity[row["kind"]], discovery[id(row)])
+    elif sort_by == "Discovery order":
+        key = lambda row: discovery[id(row)]
+    else:
+        key = lambda row: (severity[row["kind"]], not row["complete"],
+                           discovery[id(row)])
+    rows.sort(key=key)
+    total = len(rows)
+    maximum = max(1, int(maximum))
+    return {"rows": rows[:maximum], "total": total,
+            "omitted": max(0, total - maximum)}
+
+
+def _coverage_result_label(kind, universe, cells, component):
+    title = {"gap": "Gap", "overlap": "Overlap",
+             "transition": "Transition", "unresolved": "Unresolved"}[kind]
+    owners = "/".join("C{}".format(value) for value in cells) or "no owner"
+    return "{} · U{} · {} · {} pixels".format(
+        title, universe if universe is not None else "?", owners,
+        int(component.get("pixel_count", 0)))
+
+
+def _critical_result_label(kind, finding, count):
+    title = {"gap": "Gap", "overlap": "Overlap",
+             "transition": "Non-adjacent", "unresolved": "Unresolved"}[kind]
+    transition = "C{} → C{}".format(
+        finding.get("current_cell_id", "?"),
+        finding.get("after_cell_id", "?"))
+    surface = finding.get("source_surface_id",
+                          finding.get("primary_surface_id", "?"))
+    return "{} · U{} · {} · S{} · {} witness{}".format(
+        title, finding.get("universe_id", "?"), transition, surface, count,
+        "es" if count != 1 else "")
 
 
 def diagnostic_component_text(component) -> str:
@@ -327,6 +1031,7 @@ def critical_finding_text(finding, *, confirmation=None) -> str:
         "**Transition:** C{} → C{}".format(
             finding.get("current_cell_id", "?"),
             finding.get("after_cell_id", "unresolved")),
+        "**Plot cell overlay:** current cell blue · after cell green",
         "**Source / primary surface:** S{} / S{}".format(
             source_surface, primary_surface),
         "**Evidence:** `{}` · {}".format(
@@ -344,11 +1049,73 @@ def critical_finding_text(finding, *, confirmation=None) -> str:
     if world is not None:
         rows.append("**World point:** `({:.9g}, {:.9g}, {:.9g})`".format(
             *(float(value) for value in world)))
+    local_point = finding.get("point")
+    if local_point is not None:
+        rows.append("**Universe-local boundary point:** `{}`".format(
+            _vector_text(local_point)))
+    local_direction = finding.get("direction")
+    if local_direction is not None:
+        rows.append("**Universe-local transition direction:** `{}`".format(
+            _vector_text(local_direction)))
+    before_point, after_point = (finding.get("before_point"),
+                                 finding.get("after_point"))
+    if before_point is not None or after_point is not None:
+        rows.append("**Universe-local before / after:** `{}` / `{}`".format(
+            _vector_text(before_point), _vector_text(after_point)))
+    probe_direction = finding.get("probe_direction")
+    if probe_direction is not None:
+        rows.append("**World probe direction:** `{}`".format(
+            _vector_text(probe_direction)))
+    probe_radius = finding.get("probe_radius")
+    probe_distance = finding.get("probe_distance")
+    if probe_radius is not None or probe_distance is not None:
+        rows.append("**Critical radius / transition offset:** `{}` / `{}`".format(
+            _number_text(probe_radius), _number_text(probe_distance)))
+    coverage_kind = finding.get("after_coverage_kind")
+    if coverage_kind is not None:
+        rows.append("**After-side ownership:** `{}` · {} owner(s)".format(
+            coverage_kind, finding.get("after_owner_count", len(
+                finding.get("owner_cell_ids", ())))))
+    if ("current_before_contains" in finding or
+            "current_after_contains" in finding):
+        rows.append("**Current-cell containment before / after:** {} / {}".format(
+            _yes_no(finding.get("current_before_contains")),
+            _yes_no(finding.get("current_after_contains"))))
+    topology = []
+    if finding.get("primary_missing"):
+        topology.append("selected-card neighbor missing")
+    if finding.get("tied_surface_connects"):
+        topology.append("tied surface connects")
+    if finding.get("used_coverage_fallback"):
+        topology.append("exact coverage fallback used")
+    if topology:
+        rows.append("**Topology evidence:** {}".format("; ".join(topology)))
+    if (finding.get("offset_attempts") is not None or
+            finding.get("coverage_fallbacks") is not None):
+        rows.append("**Offset attempts / coverage fallbacks:** {} / {}".format(
+            finding.get("offset_attempts", 0),
+            finding.get("coverage_fallbacks", 0)))
+    if "stable" in finding:
+        rows.append("**Offset stability:** {}".format(
+            "stable" if finding.get("stable") else "unstable"))
     occurrence = finding.get("source_occurrence_key", 0)
     parent = finding.get("source_universe_occurrence_key", 0)
     if occurrence or parent:
         rows.append("**Occurrence:** O{:x} / UO{:x}".format(
             int(occurrence), int(parent)))
+    occurrence_steps = []
+    for label, key_name, parent_name in (
+            ("current", "current_occurrence_key", "current_parent_occurrence_key"),
+            ("before", "before_occurrence_key", "before_parent_occurrence_key"),
+            ("after", "selected_after_occurrence_key",
+             "selected_after_parent_occurrence_key")):
+        key, parent_key = finding.get(key_name, 0), finding.get(parent_name, 0)
+        if key or parent_key:
+            occurrence_steps.append("{} O{:x}/P{:x}".format(
+                label, int(key), int(parent_key)))
+    if occurrence_steps:
+        rows.append("**Occurrence path evidence:** {}".format(
+            " · ".join(occurrence_steps)))
     owners = finding.get("owner_cell_ids", ())
     candidates = finding.get("candidate_cell_ids", ())
     if owners:
@@ -358,6 +1125,12 @@ def critical_finding_text(finding, *, confirmation=None) -> str:
         rows.append("**Surface candidates:** {}{}".format(
             ", ".join("C{}".format(value) for value in candidates[:12]),
             " …" if len(candidates) > 12 else ""))
+    truncations = [label for field, label in (
+        ("candidate_evidence_truncated", "surface candidates"),
+        ("owner_evidence_truncated", "after owners"))
+        if finding.get(field)]
+    rows.append("**Retained evidence truncation:** {}".format(
+        ", ".join(truncations) if truncations else "none"))
     matching = finding.get("matching_finding_indices", ())
     if len(matching) > 1:
         rows.append("**Repeated exact-identity witnesses:** {} (records {})".format(
@@ -368,6 +1141,29 @@ def critical_finding_text(finding, *, confirmation=None) -> str:
             ", ".join("{} {}".format(
                 str(source.get("kind", "source")).replace("_", " "),
                 source.get("index", "?")) for source in tile_sources)))
+    if finding.get("verification_tile_index") is not None:
+        rows.append("**Verification tile / native tile / point:** {} / {} / {}".format(
+            finding.get("verification_tile_index", "?"),
+            finding.get("native_tile_index", "?"),
+            finding.get("point_index", "?")))
+    boundary_pieces = finding.get("boundary_pieces", ())
+    if boundary_pieces or finding.get("boundary_evidence_truncated"):
+        rows.append("**Retained active boundary:** {} piece(s){}".format(
+            len(boundary_pieces),
+            " · visualization evidence truncated"
+            if finding.get("boundary_evidence_truncated") else ""))
+    page = finding.get("verification_page") or {}
+    if page:
+        rows.append("**Verification page:** {} · {} · {} critical finding(s)".format(
+            "complete" if page.get("complete", False) else "incomplete",
+            page.get("critical_stop_reason", page.get("stop_reason", "unknown")),
+            page.get("critical_finding_count", 0)))
+    receipt = finding.get("verification_receipt") or {}
+    if receipt:
+        rows.append("**Run completion:** screen {} · verification {} ({})".format(
+            "complete" if receipt.get("screen_complete", False) else "incomplete",
+            "complete" if receipt.get("verification_complete", False) else "incomplete",
+            receipt.get("verification_stop_reason", "unknown")))
     if confirmation is not None:
         same = all(confirmation.get(name) == finding.get(name) for name in (
             "kind", "universe_id", "current_cell_id", "primary_surface_id",
@@ -385,6 +1181,21 @@ def critical_finding_text(finding, *, confirmation=None) -> str:
                 confirmation.get("evidence_level", "inconclusive")),
         ])
     return "  \n".join(rows)
+
+
+def _vector_text(value):
+    if value is None:
+        return "unavailable"
+    return "({})".format(", ".join(
+        "{:.9g}".format(float(component)) for component in value))
+
+
+def _number_text(value):
+    return "unavailable" if value is None else "{:.9g}".format(float(value))
+
+
+def _yes_no(value):
+    return "yes" if value is True else "no" if value is False else "unknown"
 
 
 def _grid_coordinates(grid):
@@ -521,7 +1332,7 @@ def catalog_detail(kind: str, item, color_mapper) -> str:
         ]
         if item.name:
             rows.append("**Name:** `{}`".format(item.name))
-        rows.append("**Definition (MCNP):**  \n```text\n{}\n```".format(_mcnp_cell_card(item)))
+        rows.append("**Definition (MCNP):**  \n```text\n{}\n```".format(mcnp_cell_card(item)))
         return "  \n".join(rows)
     if kind == "material":
         color = _color_swatch(color_mapper._color_for("material", int(item.id)))
@@ -537,7 +1348,7 @@ def catalog_detail(kind: str, item, color_mapper) -> str:
     if kind == "surface":
         return "  \n".join((
             "### Surface {}".format(item.id),
-            "**Definition (MCNP):**  \n```text\n{}\n```".format(_mcnp_surface_card(item)),
+            "**Definition (MCNP):**  \n```text\n{}\n```".format(mcnp_surface_card(item)),
         ))
     raise ValueError("unknown catalogue kind: {}".format(kind))
 
@@ -554,7 +1365,8 @@ def _color_swatch(rgba) -> str:
     ).format(red, green, blue, alpha / 255.0, "#{:02X}{:02X}{:02X}".format(red, green, blue))
 
 
-def _mcnp_cell_card(cell) -> str:
+def mcnp_cell_card(cell) -> str:
+    """Return a normalized MCNP-style definition for one loaded cell."""
     density = -abs(float(cell.density)) if cell.density_unit == "g/cm3" else abs(float(cell.density))
     fields = [str(cell.id), str(cell.material)]
     if cell.material:
@@ -565,7 +1377,7 @@ def _mcnp_cell_card(cell) -> str:
     if cell.fill is not None:
         fields.append("fill={}".format(cell.fill))
     if cell.importance["neutron"] != 1.0:
-        fields.append("imp:n={:.8g}".format(cell.importance))
+        fields.append("imp:n={:.8g}".format(cell.importance["neutron"]))
     return " ".join(fields)
 
 
@@ -575,10 +1387,73 @@ def _format_bounds(bounds) -> str:
         xmin, xmax, ymin, ymax, zmin, zmax)
 
 
-def _mcnp_surface_card(surface) -> str:
+def mcnp_surface_card(surface) -> str:
+    """Return a normalized MCNP-style definition for one loaded surface."""
     surface_type = surface._get_type()
     parameters = " ".join("{:.8g}".format(float(value)) for value in surface._get_params())
     return "{} {}{}".format(surface.id, surface_type, " " + parameters if parameters else "")
+
+
+def critical_finding_copy_text(finding) -> str:
+    """Return a compact plain-text receipt for copying into an investigation."""
+    if finding is None:
+        return ""
+    lines = [
+        "ALEATHOR SLICE GEOMETRY DIAGNOSTIC",
+        "classification={} / {}".format(
+            finding.get("category", "inconclusive"),
+            finding.get("subtype", finding.get("kind", "finding"))),
+        "evidence={} complete={}".format(
+            finding.get("evidence_level", "inconclusive"),
+            str(bool(finding.get("complete", False))).lower()),
+        "universe={}".format(finding.get("universe_id", "?")),
+        "transition_cell={} -> {}".format(
+            finding.get("current_cell_id", "?"),
+            finding.get("after_cell_id", "unresolved")),
+        "source_surface={} primary_surface={} connecting_surface={}".format(
+            finding.get("source_surface_id", "?"),
+            finding.get("primary_surface_id", "?"),
+            finding.get("connecting_surface_id", "none")),
+    ]
+    for label, name in (
+            ("slice_uv", "uv"), ("world_point", "world_point"),
+            ("universe_local_point", "point"),
+            ("universe_local_direction", "direction"),
+            ("universe_local_before", "before_point"),
+            ("universe_local_after", "after_point"),
+            ("world_probe_direction", "probe_direction")):
+        value = finding.get(name)
+        if value is not None:
+            lines.append("{}={}".format(label, _vector_text(value)))
+    for label, name in (("probe_radius", "probe_radius"),
+                        ("probe_distance", "probe_distance")):
+        value = finding.get(name)
+        if value is not None:
+            lines.append("{}={}".format(label, _number_text(value)))
+    owners = finding.get("owner_cell_ids", ())
+    if owners:
+        lines.append("after_owners={}".format(
+            ",".join(str(int(value)) for value in owners)))
+    lines.append("coordinates_note=universe_local_* values are in the reported active universe")
+    return "\n".join(lines)
+
+
+def critical_finding_cards_text(cell_cards, surface_cards) -> str:
+    """Format bounded, role-labelled normalized cards for selected evidence."""
+    sections = []
+    if cell_cards:
+        sections.append("# Involved cells (normalized MCNP-style)")
+        for identifier, roles, card in cell_cards:
+            sections.extend(("# C{} ({})".format(identifier, ", ".join(roles)),
+                             card))
+    if surface_cards:
+        if sections:
+            sections.append("")
+        sections.append("# Involved surfaces (normalized MCNP-style)")
+        for identifier, roles, card in surface_cards:
+            sections.extend(("# S{} ({})".format(identifier, ", ".join(roles)),
+                             card))
+    return "\n".join(sections)
 
 
 def _material_composition_table(material) -> str:

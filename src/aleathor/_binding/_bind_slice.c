@@ -220,6 +220,8 @@ static PyObject* AleaTHORSystem_find_local_coverage_components(
         PyDict_SetItemString(result, "components", component_list) < 0 ||
         PyDict_SetItemString(result, "pixels", PyLong_FromSize_t(stats.pixels)) < 0 ||
         PyDict_SetItemString(result, "scratch_bytes", PyLong_FromSize_t(stats.scratch_bytes)) < 0 ||
+        PyDict_SetItemString(result, "incomplete_points",
+                            PyLong_FromSize_t(stats.incomplete_points)) < 0 ||
         PyDict_SetItemString(result, "worker_limit", PyLong_FromLong(stats.worker_limit)) < 0 ||
         PyDict_SetItemString(result, "point_coverage", point_stats) < 0) {
         Py_XDECREF(result); Py_XDECREF(point_stats); Py_DECREF(component_list);

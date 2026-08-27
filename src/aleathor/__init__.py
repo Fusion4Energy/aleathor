@@ -73,6 +73,11 @@ from .model import (
     RayCoverageResult,
 )
 
+from .diagnostics import (
+    CERTIFICATION_SCHEMA,
+    slice_diagnostic_certification,
+)
+
 from .io import (
     read_mcnp,
     read_mcnp_string,
@@ -81,6 +86,12 @@ from .io import (
     write_mcnp,
     write_openmc,
     write_serpent,
+)
+
+from .lost_particles import (
+    MCNP_LOST_PARTICLE_SCHEMA,
+    MCNP_LOST_PARTICLE_ANALYSIS_SCHEMA,
+    read_mcnp_lost_particles,
 )
 
 from .collections import (
@@ -109,6 +120,7 @@ from .viewer import (
     trace_ray_slice,
     validate_ray_slice,
     viewer,
+    lost_particle_report_view,
 )
 
 def load(filename: str, *, populate_regions: bool = True) -> Model:
@@ -252,6 +264,9 @@ __all__ = [
     'write_mcnp',
     'write_openmc',
     'write_serpent',
+    'read_mcnp_lost_particles',
+    'MCNP_LOST_PARTICLE_SCHEMA',
+    'MCNP_LOST_PARTICLE_ANALYSIS_SCHEMA',
     # Collections
     'Cell',
     'CellCollection',
@@ -311,4 +326,5 @@ __all__ = [
     'trace_ray_slice',
     'validate_ray_slice',
     'viewer',
+    'lost_particle_report_view',
 ]

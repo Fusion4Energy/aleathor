@@ -78,8 +78,13 @@ class SliceViewer:
         """Create and return this viewer's Panel/Bokeh component."""
         from .panel import PanelSliceViewer
 
-        self.close()
-        self._component = PanelSliceViewer.from_viewer(self)
+        # A notebook may evaluate the same display expression more than once.
+        # Rebuilding here used to close the already-displayed widget and repeat
+        # the complete initial slice render, which is especially surprising for
+        # large hierarchical models.  ``close()`` remains the explicit way to
+        # discard the live component and request a fresh one.
+        if self._component is None:
+            self._component = PanelSliceViewer.from_viewer(self)
         return self._component
 
     def close(self) -> None:

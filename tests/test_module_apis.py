@@ -332,6 +332,15 @@ class TestLocalCoverageLatticeOccurrences:
         assert all(item["status"] == "confirmed_overlap" for item in overlaps)
         assert report["native_stats"]["lattice_fallbacks"] == 0
         assert report["native_stats"]["recursive_fallbacks"] == 0
+        capped = model.slice.local_coverage_components(
+            axis="z", value=0.0, bounds=(-7.0, 7.0, -1.0, 1.0),
+            resolution=(112, 32), max_pixels=112 * 32,
+            max_scratch_bytes=16 * 1024 * 1024, max_components=1,
+            required_domain=(-7.0, 7.0, -1.0, 1.0))["report"]
+        assert capped["component_count"] == report["component_count"]
+        assert capped["published_component_count"] == 1
+        assert capped["omitted_component_count"] == report["component_count"] - 1
+        assert capped["incomplete"] is True
         first_cell_occurrences = []
         parent_occurrences = []
         for item in overlaps:

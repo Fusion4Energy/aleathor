@@ -61,3 +61,19 @@ PYTHONPATH=src python benchmarks/benchmark_geometry_diagnostics.py \
   --bounds -10 1700 -700 700 --resolution 1000 \
   --include-slice-validator --max-errors 12 --max-crossings 5000
 ```
+
+## MCNP lost-particle analysis
+
+Use the opt-in lost-particle benchmark with a representative model and MCNP
+`outp`. It prepares query caches before the measured repetitions, compares
+complete reports across worker configurations, and reports median, minimum,
+and maximum warm-analysis times.
+
+```bash
+PYTHONPATH=src python benchmarks/benchmark_mcnp_lost_particles.py \
+  /path/to/model.i /path/to/outp --workers 1 4 --repeats 3 \
+  --output /tmp/lost-particle-benchmark.json
+```
+
+Build AleaTHOR with `USE_OPENMP=1` before comparing multiple workers. As with
+the rendering benchmark, compare timings only on the same machine and build.

@@ -69,6 +69,37 @@ def multi_cell_model():
 
 
 @pytest.fixture
+def elite_like_nonadjacent_model():
+    """Tiny hierarchical reproduction of the E-Lite selected-card defect.
+
+    The two local planes are geometrically identical but retain distinct MCNP
+    surface-card IDs. Cell 139259 leaves through card 140476, while the unique
+    after-side owner 140583 references only card 140591. The child geometry is
+    placed in universe 167 behind a root fill so the complete slice path also
+    exercises occurrence-aware local-universe traversal.
+    """
+    import aleathor as ath
+
+    model = ath.Model("E-Lite non-adjacent transition regression")
+    selected = ath.Plane(
+        1.0, 0.0, 0.0, 0.0, surface_id=140476)
+    tied = ath.Plane(
+        1.0, 0.0, 0.0, 0.0, surface_id=140591)
+    model.add_cell(
+        region=-selected, cell_id=139259, universe=167,
+        name="E-Lite current cell")
+    model.add_cell(
+        region=+tied, cell_id=140583, universe=167,
+        name="E-Lite unique non-adjacent owner")
+
+    container = ath.RPP(-5.0, 5.0, -5.0, 5.0, -5.0, 5.0)
+    model.add_cell(
+        region=-container, cell_id=1, fill=167,
+        name="identity placement of universe 167")
+    return model
+
+
+@pytest.fixture
 def cylinder_model():
     """Create a model with a cylinder for testing non-spherical surfaces."""
     import aleathor as ath

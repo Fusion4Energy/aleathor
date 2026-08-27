@@ -79,7 +79,16 @@ class PanelBokehView:
     def show(self):
         import panel as pn
         self.pn = pn
-        pn.extension(raw_css=[resources.files(__package__).joinpath("styles.css").read_text()])
+        extension_options = {
+            "raw_css": [resources.files(__package__).joinpath(
+                "styles.css").read_text()],
+        }
+        notebook_comms = (
+            self.context.panel_notebook_comms
+            if self.context is not None else None)
+        if notebook_comms is not None:
+            extension_options["comms"] = notebook_comms
+        pn.extension(**extension_options)
         document = pn.state.curdoc
         if document is not None:
             self.vm.set_diagnostic_dispatcher(
@@ -117,9 +126,15 @@ class PanelBokehView:
         self._watch(self.vm, self._diagnostics_changed,
                     ["diagnostic_report", "diagnostic_grid",
                      "deep_diagnostic_report", "deep_diagnostic_grid",
-                     "transition_diagnostic_report"])
+                     "transition_diagnostic_report",
+                     "diagnostic_finding_filter"])
         # self.vm.param.watch(lambda event: self._set_catalog_detail(event.new), "catalog_detail_text")
         self._watch(self.vm, lambda _event: self.plot.sync_selection_markers(), "selection_revision")
+        self._watch(self.vm, lambda _event: self.plot.sync_diagnostic_selection(),
+                    ["diagnostic_selected_component_index",
+                     "diagnostic_selected_critical_index"])
+        self._watch(self.vm, lambda _event: self.plot.focus_bounds(
+            self.vm.diagnostic_focus_bounds), "diagnostic_focus_revision")
 
         controls = build_controls(self)
         selection_content = pn.Column(
@@ -360,7 +375,8 @@ if (root && !root.dataset.aleathorFullscreenListener) {
                                     self.vm.diagnostic_grid,
                                     self.vm.deep_diagnostic_report,
                                     self.vm.deep_diagnostic_grid,
-                                    self.vm.transition_diagnostic_report)
+                                    self.vm.transition_diagnostic_report,
+                                    self.vm.diagnostic_finding_filter)
 
     def _reset_legend_page(self):
         self._legend_page = 0

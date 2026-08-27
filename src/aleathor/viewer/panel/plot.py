@@ -16,9 +16,12 @@ registered here must be detached in ``close()``.
 from __future__ import annotations
 
 from .geometry import data_aspect
-from .presentation import (axis_labels, contour_data, critical_finding_data,
+from .presentation import (arrangement_completion_data, axis_labels,
+                           contour_data, critical_finding_data,
                            diagnostic_data, image_data, label_data,
-                           validation_data)
+                           selected_cell_overlay_data,
+                           selected_component_outline_data,
+                           selected_critical_evidence_data, validation_data)
 
 
 class BokehSlicePlot:
@@ -31,10 +34,19 @@ class BokehSlicePlot:
         self.ticker = None
         self.source = self.contours = self.validation = self.diagnostics = self.provisional = None
         self.critical_diagnostics = None
+        self.arrangement_completion = None
+        self.selected_evidence_witness = self.selected_evidence_probe = None
+        self.selected_evidence_points = self.selected_evidence_direction = None
+        self.selected_evidence_tile = self.selected_evidence_boundary = None
+        self.selected_component_outline = None
+        self.selected_cell_overlay = None
         self.labels = self.surface_labels = self.surface_leaders = self.selection = None
         self.image_renderer = self.contour_renderer = self.validation_renderer = None
         self.diagnostic_renderer = self.provisional_renderer = None
         self.critical_diagnostic_renderer = None
+        self.arrangement_completion_renderer = None
+        self.selected_evidence_renderers = []
+        self.selected_cell_overlay_renderer = None
         self.label_renderer = self.surface_label_renderer = self.surface_leader_renderer = None
         self._pane = None
         self._ranges_updating = False
@@ -66,11 +78,40 @@ class BokehSlicePlot:
         diagnostic = diagnostic_data(
             self.session.diagnostic_report, self.session.diagnostic_grid,
             deep_report=self.session.deep_diagnostic_report,
-            deep_grid=self.session.deep_diagnostic_grid)
+            deep_grid=self.session.deep_diagnostic_grid,
+            finding_filter=self.session.diagnostic_finding_filter)
         self.diagnostics = ColumnDataSource(diagnostic["markers"])
         self.provisional = ColumnDataSource(diagnostic["provisional"])
         self.critical_diagnostics = ColumnDataSource(critical_finding_data(
-            self.session.transition_diagnostic_report))
+            self.session.transition_diagnostic_report,
+            finding_filter=self.session.diagnostic_finding_filter))
+        self.arrangement_completion = ColumnDataSource(
+            arrangement_completion_data(
+                self.session.transition_diagnostic_report))
+        selected = selected_critical_evidence_data(
+            self.session.transition_diagnostic_report,
+            self.session.diagnostic_selected_critical_index,
+            self.session.viewer.plane,
+            display_span=max(
+                abs(self.session.committed_config.bounds[1] -
+                    self.session.committed_config.bounds[0]),
+                abs(self.session.committed_config.bounds[3] -
+                    self.session.committed_config.bounds[2])))
+        self.selected_evidence_witness = ColumnDataSource(selected["witness"])
+        self.selected_evidence_probe = ColumnDataSource(selected["probe"])
+        self.selected_evidence_points = ColumnDataSource(selected["probe_points"])
+        self.selected_evidence_direction = ColumnDataSource(selected["direction"])
+        self.selected_evidence_tile = ColumnDataSource(selected["tile"])
+        self.selected_evidence_boundary = ColumnDataSource(selected["boundary"])
+        self.selected_component_outline = ColumnDataSource(
+            selected_component_outline_data(
+                self.session.diagnostic_report, self.session.diagnostic_grid,
+                self.session.diagnostic_selected_component_index))
+        selected_finding = self._selected_critical_finding()
+        selected_grid = self.session.viewer.render_service.cache.get(
+            result.grid_ref) if result.grid_ref is not None else None
+        self.selected_cell_overlay = ColumnDataSource(
+            selected_cell_overlay_data(result, selected_grid, selected_finding))
         self.labels = ColumnDataSource(label_data(result))
         self.surface_labels = ColumnDataSource(label_data(result, kind="surface"))
         self.surface_leaders = ColumnDataSource({"x0": [], "y0": [], "x1": [], "y1": []})
@@ -101,6 +142,10 @@ class BokehSlicePlot:
         self.figure.grid.grid_line_alpha, self.figure.grid.grid_line_dash = 0.25, "dotted"
         self.image_renderer = self.figure.image_rgba(image="image", x="x", y="y", dw="dw", dh="dh", source=self.source)
         self.image_renderer.level = "image"
+        self.selected_cell_overlay_renderer = self.figure.image_rgba(
+            image="image", x="x", y="y", dw="dw", dh="dh",
+            source=self.selected_cell_overlay)
+        self.selected_cell_overlay_renderer.level = "image"
         # Labels, markers, and diagnostics are presentation overlays. Only
         # the slice image determines the fitted data range.
         self.figure.x_range.renderers = [self.image_renderer]
@@ -111,20 +156,64 @@ class BokehSlicePlot:
                                                      fill_color="#ff3d3d", fill_alpha=0.42, line_color="#ff3d3d", line_alpha=0.9)
         self.provisional_renderer = self.figure.quad(
             left="left", right="right", bottom="bottom", top="top", source=self.provisional,
-            fill_color="#607d8b", fill_alpha=0.18, line_color="#607d8b", line_alpha=0.55,
+            fill_color="#1e88e5", fill_alpha=0.12, line_color="#1e88e5", line_alpha=0.65,
             line_dash="dashed")
+        self.arrangement_completion_renderer = self.figure.quad(
+            left="left", right="right", bottom="bottom", top="top",
+            source=self.arrangement_completion,
+            fill_color="color", fill_alpha="alpha",
+            line_color="color", line_alpha=0.8, line_dash="dash",
+            line_width=1.5)
+        self.figure.add_tools(HoverTool(
+            renderers=[self.arrangement_completion_renderer],
+            tooltips=[("Arrangement coverage", "@label")]))
         self.diagnostic_renderer = self.figure.scatter(
-            x="x", y="y", source=self.diagnostics, marker="diamond", size=12,
+            x="x", y="y", source=self.diagnostics, marker="marker", size=12,
             fill_color="color", line_color="white", line_width=1.5)
         self.figure.add_tools(HoverTool(
             renderers=[self.diagnostic_renderer],
             tooltips=[("Bounded diagnostic", "@label")]))
         self.critical_diagnostic_renderer = self.figure.scatter(
-            x="x", y="y", source=self.critical_diagnostics, marker="x", size=14,
-            line_color="color", line_width=3)
+            x="x", y="y", source=self.critical_diagnostics, marker="marker", size=14,
+            fill_color="color", fill_alpha=0.15, line_color="color", line_width=3)
         self.figure.add_tools(HoverTool(
             renderers=[self.critical_diagnostic_renderer],
             tooltips=[("Critical boundary", "@label")]))
+        tile_renderer = self.figure.quad(
+            left="left", right="right", bottom="bottom", top="top",
+            source=self.selected_evidence_tile, fill_alpha=0.0,
+            line_color="#fb8c00", line_width=2.5, line_dash="dashed")
+        boundary_renderer = self.figure.multi_line(
+            xs="xs", ys="ys", source=self.selected_evidence_boundary,
+            line_color="color", line_dash="dash", line_width="width",
+            line_alpha=0.95)
+        component_outline_renderer = self.figure.quad(
+            left="left", right="right", bottom="bottom", top="top",
+            source=self.selected_component_outline, fill_alpha=0.04,
+            fill_color="color", line_color="color", line_width=3.0)
+        probe_renderer = self.figure.segment(
+            x0="x0", y0="y0", x1="x1", y1="y1",
+            source=self.selected_evidence_probe, line_color="white",
+            line_width=4, line_alpha=0.95)
+        direction_renderer = self.figure.segment(
+            x0="x0", y0="y0", x1="x1", y1="y1",
+            source=self.selected_evidence_direction, line_color="#fb8c00",
+            line_width=2.5, line_dash="dotted")
+        points_renderer = self.figure.scatter(
+            x="x", y="y", source=self.selected_evidence_points,
+            marker="circle", size=9, fill_color="color", line_color="white",
+            line_width=1.5)
+        witness_renderer = self.figure.scatter(
+            x="x", y="y", source=self.selected_evidence_witness,
+            marker="star", size=18, fill_color="#fb8c00",
+            line_color="white", line_width=2)
+        self.selected_evidence_renderers = [
+            tile_renderer, boundary_renderer, component_outline_renderer,
+            probe_renderer, direction_renderer, points_renderer,
+            witness_renderer]
+        self.figure.add_tools(HoverTool(
+            renderers=self.selected_evidence_renderers,
+            tooltips=[("Selected evidence", "@label")]))
         self._diagnostic_selection_callback = self._diagnostic_selected
         self.diagnostics.selected.on_change(
             "indices", self._diagnostic_selection_callback)
@@ -338,22 +427,29 @@ state.frame = requestAnimationFrame(() => {
         # explicit ranges here: that would turn a browser resize into a
         # configuration mutation and defeat match_aspect.
         self.figure.xaxis.axis_label, self.figure.yaxis.axis_label = axis_labels(self.session.viewer.plane)
+        self.apply_selected_evidence()
 
     def apply_diagnostics(self, report, grid, deep_report=None, deep_grid=None,
-                          transition_report=None):
+                          transition_report=None, finding_filter="All"):
         """Update bounded-diagnostic overlays without resampling the image."""
         if self._closed or self.diagnostics is None:
             return
         self._deliver(lambda: self._apply_diagnostics(
-            report, grid, deep_report, deep_grid, transition_report))
+            report, grid, deep_report, deep_grid, transition_report,
+            finding_filter))
 
     def _apply_diagnostics(self, report, grid, deep_report, deep_grid,
-                           transition_report):
+                           transition_report, finding_filter):
         data = diagnostic_data(report, grid, deep_report=deep_report,
-                               deep_grid=deep_grid)
+                               deep_grid=deep_grid,
+                               finding_filter=finding_filter)
         self.diagnostics.data = data["markers"]
         self.provisional.data = data["provisional"]
-        self.critical_diagnostics.data = critical_finding_data(transition_report)
+        self.critical_diagnostics.data = critical_finding_data(
+            transition_report, finding_filter=finding_filter)
+        self.arrangement_completion.data = arrangement_completion_data(
+            transition_report)
+        self.sync_diagnostic_selection()
 
     def _diagnostic_selected(self, _attribute, _old, indices):
         """Map a Bokeh marker selection back to the bounded component list."""
@@ -390,6 +486,92 @@ state.frame = requestAnimationFrame(() => {
         self.session.select_diagnostic_region((
             data["left"][index], data["right"][index],
             data["bottom"][index], data["top"][index]))
+
+    def sync_diagnostic_selection(self):
+        """Mirror a navigator selection into the stable diagnostic sources."""
+        if self._closed or self.diagnostics is None:
+            return
+        component = self.session.diagnostic_selected_component_index
+        critical = self.session.diagnostic_selected_critical_index
+
+        def source_index(source, column, value):
+            values = source.data.get(column, ())
+            return next((index for index, item in enumerate(values)
+                         if int(item) == value), None)
+
+        diagnostic_index = source_index(
+            self.diagnostics, "component_index", component)
+        critical_index = source_index(
+            self.critical_diagnostics, "finding_index", critical)
+
+        def apply():
+            self.diagnostics.selected.indices = (
+                [diagnostic_index] if diagnostic_index is not None else [])
+            self.critical_diagnostics.selected.indices = (
+                [critical_index] if critical_index is not None else [])
+
+        self._deliver(apply)
+        self.apply_selected_evidence()
+
+    def apply_selected_evidence(self, bounds=None):
+        """Publish retained probe geometry for the selected critical finding."""
+        if self._closed or self.selected_evidence_witness is None:
+            return
+        if bounds is None:
+            bounds = self.session.committed_config.bounds
+        display_span = max(abs(bounds[1] - bounds[0]),
+                           abs(bounds[3] - bounds[2]))
+        data = selected_critical_evidence_data(
+            self.session.transition_diagnostic_report,
+            self.session.diagnostic_selected_critical_index,
+            self.session.viewer.plane, display_span=display_span)
+        finding = self._selected_critical_finding()
+        result = self.session.render_result
+        grid = (self.session.viewer.render_service.cache.get(result.grid_ref)
+                if result is not None and result.grid_ref is not None else None)
+        cells = selected_cell_overlay_data(result, grid, finding)
+        component_outline = selected_component_outline_data(
+            self.session.diagnostic_report, self.session.diagnostic_grid,
+            self.session.diagnostic_selected_component_index)
+
+        def apply():
+            self.selected_evidence_witness.data = data["witness"]
+            self.selected_evidence_probe.data = data["probe"]
+            self.selected_evidence_points.data = data["probe_points"]
+            self.selected_evidence_direction.data = data["direction"]
+            self.selected_evidence_tile.data = data["tile"]
+            self.selected_evidence_boundary.data = data["boundary"]
+            self.selected_component_outline.data = component_outline
+            self.selected_cell_overlay.data = cells
+
+        self._deliver(apply)
+
+    def _selected_critical_finding(self):
+        report = self.session.transition_diagnostic_report or {}
+        findings = report.get("critical_findings", ())
+        index = self.session.diagnostic_selected_critical_index
+        return findings[index] if 0 <= index < len(findings) else None
+
+    def focus_bounds(self, bounds):
+        """Zoom the Bokeh presentation without changing the diagnostic viewport."""
+        if self._closed or self.figure is None or bounds is None:
+            return
+        u_min, u_max, v_min, v_max = (float(value) for value in bounds)
+        if not (u_min < u_max and v_min < v_max):
+            return
+
+        def apply():
+            self._ranges_updating = True
+            try:
+                self.figure.x_range.start = u_min
+                self.figure.x_range.end = u_max
+                self.figure.y_range.start = v_min
+                self.figure.y_range.end = v_max
+            finally:
+                self._ranges_updating = False
+
+        self._deliver(apply)
+        self.apply_selected_evidence((u_min, u_max, v_min, v_max))
 
     def clear_selection_markers(self):
         if self.selection is not None:
@@ -462,18 +644,26 @@ state.frame = requestAnimationFrame(() => {
         self._resize_callback = None
         self._tick_callback = None
         self._tick_callback_properties.clear()
-        if self.diagnostics is not None and self._diagnostic_selection_callback is not None:
-            self.diagnostics.selected.remove_on_change(
-                "indices", self._diagnostic_selection_callback)
+
+        def remove_selection_callback(source, callback):
+            if source is None or callback is None:
+                return
+            try:
+                source.selected.remove_on_change("indices", callback)
+            except ValueError:
+                # Panel/Bokeh document teardown may have detached Python
+                # callbacks before the owning viewer is explicitly closed.
+                pass
+
+        remove_selection_callback(
+            self.diagnostics, self._diagnostic_selection_callback)
         self._diagnostic_selection_callback = None
-        if (self.critical_diagnostics is not None and
-                self._critical_diagnostic_selection_callback is not None):
-            self.critical_diagnostics.selected.remove_on_change(
-                "indices", self._critical_diagnostic_selection_callback)
+        remove_selection_callback(
+            self.critical_diagnostics,
+            self._critical_diagnostic_selection_callback)
         self._critical_diagnostic_selection_callback = None
-        if self.provisional is not None and self._provisional_selection_callback is not None:
-            self.provisional.selected.remove_on_change(
-                "indices", self._provisional_selection_callback)
+        remove_selection_callback(
+            self.provisional, self._provisional_selection_callback)
         self._provisional_selection_callback = None
         self.session = None
         self.context = None

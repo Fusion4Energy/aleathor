@@ -7,6 +7,7 @@ Input/Output functions for reading and writing geometry files.
 """
 
 from __future__ import annotations
+import hashlib
 from pathlib import Path
 from typing import Union, Optional
 
@@ -42,9 +43,10 @@ def read_mcnp(filename: Union[str, Path], *,
     if _alea is None:
         raise RuntimeError("C extension not available")
 
-    path = Path(filename)
+    path = Path(filename).resolve()
     if not path.exists():
         raise IOError(f"File not found: {filename}")
+    source_stat = _source_stat(path)
 
     # Load via C library
     sys = _alea.load_mcnp(str(path))
@@ -52,6 +54,7 @@ def read_mcnp(filename: Union[str, Path], *,
     # Build model from loaded system
     model = Model(title=path.stem)
     model._sys = sys
+    _attach_file_source(model, path, source_stat, "mcnp")
     if populate_regions:
         _populate_regions(model, sys)
 
@@ -75,9 +78,10 @@ def read_openmc(filename: Union[str, Path], *,
     if _alea is None:
         raise RuntimeError("C extension not available")
 
-    path = Path(filename)
+    path = Path(filename).resolve()
     if not path.exists():
         raise IOError(f"File not found: {filename}")
+    source_stat = _source_stat(path)
 
     # Load via C library
     sys = _alea.load_openmc(str(path))
@@ -85,6 +89,7 @@ def read_openmc(filename: Union[str, Path], *,
     # Build model from loaded system
     model = Model(title=path.stem)
     model._sys = sys
+    _attach_file_source(model, path, source_stat, "openmc")
     if populate_regions:
         _populate_regions(model, sys)
 
@@ -107,6 +112,8 @@ def read_mcnp_string(content: str) -> Model:
 
     model = Model(title="MCNP Model")
     model._sys = sys
+    model._source_format = "mcnp"
+    model._source_sha256 = hashlib.sha256(content.encode("utf-8")).hexdigest()
     _populate_regions(model, sys)
 
     return model
@@ -128,9 +135,26 @@ def read_openmc_string(content: str) -> Model:
 
     model = Model(title="OpenMC Model")
     model._sys = sys
+    model._source_format = "openmc"
+    model._source_sha256 = hashlib.sha256(content.encode("utf-8")).hexdigest()
     _populate_regions(model, sys)
 
     return model
+
+
+def _source_stat(path: Path):
+    stat = path.stat()
+    return (int(stat.st_dev), int(stat.st_ino), int(stat.st_size),
+            int(stat.st_mtime_ns))
+
+
+def _attach_file_source(model: Model, path: Path, source_stat, source_format: str):
+    if _source_stat(path) != source_stat:
+        raise IOError("geometry source changed while it was being loaded: {}".format(
+            path))
+    model._source_path = str(path)
+    model._source_stat = source_stat
+    model._source_format = source_format
 
 
 # Map ALEA_PRIMITIVE_* enum values (alea_types.h) to constructors that

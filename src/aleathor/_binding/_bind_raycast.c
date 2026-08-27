@@ -620,8 +620,27 @@ static PyObject* volume_path_to_dict(const alea_volume_path_t* p) {
         PyList_SET_ITEM(lattice_steps, i, step);
     }
 
+    PyObject* world_to_local = PyTuple_New(12);
+    if (!world_to_local) {
+        Py_DECREF(ancestor_cells);
+        Py_DECREF(ancestor_universes);
+        Py_DECREF(lattice_steps);
+        return NULL;
+    }
+    for (int i = 0; i < 12; i++) {
+        PyObject* value = PyFloat_FromDouble(p->world_to_local[i]);
+        if (!value) {
+            Py_DECREF(ancestor_cells);
+            Py_DECREF(ancestor_universes);
+            Py_DECREF(lattice_steps);
+            Py_DECREF(world_to_local);
+            return NULL;
+        }
+        PyTuple_SET_ITEM(world_to_local, i, value);
+    }
+
     return Py_BuildValue(
-        "{s:K,s:i,s:i,s:i,s:i,s:i,s:O,s:N,s:N,s:N}",
+        "{s:K,s:i,s:i,s:i,s:i,s:i,s:O,s:N,s:N,s:N,s:N}",
         "path_id", (unsigned long long)p->path_id,
         "cell_index", p->terminal_cell_index,
         "cell_id", p->terminal_cell_id,
@@ -631,7 +650,8 @@ static PyObject* volume_path_to_dict(const alea_volume_path_t* p) {
         "truncated", p->truncated ? Py_True : Py_False,
         "ancestor_cell_indices", ancestor_cells,
         "ancestor_universe_ids", ancestor_universes,
-        "lattice_steps", lattice_steps);
+        "lattice_steps", lattice_steps,
+        "world_to_local", world_to_local);
 }
 
 static PyObject* AleaTHORSystem_estimate_path_volumes(AleaTHORSystemObject* self, PyObject* args) {
@@ -712,6 +732,331 @@ static PyObject* AleaTHORSystem_volume_path_at_point(AleaTHORSystemObject* self,
     int rc = alea_volume_path_at_point(self->sys, x, y, z, &path);
     if (rc < 0) Py_RETURN_NONE;
     return volume_path_to_dict(&path);
+}
+
+static PyObject* AleaTHORSystem_volume_path_resolve_at_point(
+        AleaTHORSystemObject* self, PyObject* args) {
+    double x, y, z;
+    if (!PyArg_ParseTuple(args, "ddd", &x, &y, &z)) return NULL;
+    if (!self->sys) {
+        PyErr_SetString(PyExc_RuntimeError, "System not initialized");
+        return NULL;
+    }
+    if (ensure_query_acceleration(self) < 0) return NULL;
+
+    alea_volume_path_t path;
+    int rc = alea_volume_path_resolve_at_point(self->sys, x, y, z, &path);
+    if (rc < 0) {
+        PyErr_SetString(PyExc_RuntimeError, alea_error());
+        return NULL;
+    }
+    if (rc == 0) Py_RETURN_NONE;
+    return volume_path_to_dict(&path);
+}
+
+static PyObject* AleaTHORSystem_volume_path_resolve_cell_at_point(
+        AleaTHORSystemObject* self, PyObject* args) {
+    double x, y, z;
+    int cell_id, universe_id;
+    if (!PyArg_ParseTuple(args, "dddii", &x, &y, &z,
+                          &cell_id, &universe_id)) return NULL;
+    if (!self->sys) {
+        PyErr_SetString(PyExc_RuntimeError, "System not initialized");
+        return NULL;
+    }
+    if (ensure_query_acceleration(self) < 0) return NULL;
+
+    alea_volume_path_t path;
+    int rc = alea_volume_path_resolve_cell_at_point(
+        self->sys, x, y, z, cell_id, universe_id, &path);
+    if (rc < 0) {
+        PyErr_SetString(PyExc_RuntimeError, alea_error());
+        return NULL;
+    }
+
+    const char* status = rc == 0 ? "none" : rc == 1 ? "unique" : "multiple";
+    PyObject* path_dict = rc == 1 ? volume_path_to_dict(&path) : NULL;
+    if (rc == 1 && !path_dict) return NULL;
+    if (rc != 1) {
+        path_dict = Py_None;
+        Py_INCREF(path_dict);
+    }
+    return Py_BuildValue("{s:s,s:N}", "status", status, "path", path_dict);
+}
+
+static PyObject* AleaTHORSystem_volume_path_resolve_cell_point_sets(
+        AleaTHORSystemObject* self, PyObject* args, PyObject* kwds) {
+    PyObject* sets_object;
+    Py_ssize_t requested_workers = 0;
+    unsigned long long max_parallel_scratch_bytes = 64ULL * 1024ULL * 1024ULL;
+    static char* kwlist[] = {
+        "point_sets", "requested_workers", "max_parallel_scratch_bytes", NULL};
+    if (!PyArg_ParseTupleAndKeywords(
+            args, kwds, "O|nK", kwlist, &sets_object, &requested_workers,
+            &max_parallel_scratch_bytes)) return NULL;
+    if (!self->sys) {
+        PyErr_SetString(PyExc_RuntimeError, "System not initialized");
+        return NULL;
+    }
+    if (requested_workers < 0) {
+        PyErr_SetString(PyExc_ValueError,
+                        "requested_workers must be non-negative");
+        return NULL;
+    }
+
+    PyObject* outer = PySequence_Fast(
+        sets_object, "point_sets must be a sequence");
+    if (!outer) return NULL;
+    Py_ssize_t set_count_py = PySequence_Fast_GET_SIZE(outer);
+    size_t set_count = (size_t)set_count_py;
+    alea_volume_path_point_set_t* sets =
+        set_count ? calloc(set_count, sizeof(*sets)) : NULL;
+    alea_volume_path_point_set_result_t* native_results =
+        set_count ? calloc(set_count, sizeof(*native_results)) : NULL;
+    PyObject** point_sequences =
+        set_count ? calloc(set_count, sizeof(*point_sequences)) : NULL;
+    if (set_count && (!sets || !native_results || !point_sequences)) {
+        Py_DECREF(outer);
+        free(sets); free(native_results); free(point_sequences);
+        return PyErr_NoMemory();
+    }
+
+    size_t point_count = 0;
+    for (size_t set = 0; set < set_count; set++) {
+        PyObject* descriptor = PySequence_Fast(
+            PySequence_Fast_GET_ITEM(outer, (Py_ssize_t)set),
+            "each point set must be (points, cell_id, universe_id)");
+        if (!descriptor) goto parse_fail;
+        if (PySequence_Fast_GET_SIZE(descriptor) != 3) {
+            Py_DECREF(descriptor);
+            PyErr_SetString(PyExc_ValueError,
+                            "each point set must contain three items");
+            goto parse_fail;
+        }
+        PyObject* points = PySequence_Fast(
+            PySequence_Fast_GET_ITEM(descriptor, 0),
+            "point-set points must be a sequence");
+        long cell_id = PyLong_AsLong(PySequence_Fast_GET_ITEM(descriptor, 1));
+        long universe_id = PyLong_AsLong(
+            PySequence_Fast_GET_ITEM(descriptor, 2));
+        Py_DECREF(descriptor);
+        if (!points || PyErr_Occurred()) {
+            Py_XDECREF(points);
+            goto parse_fail;
+        }
+        if (cell_id < INT_MIN || cell_id > INT_MAX ||
+            universe_id < INT_MIN || universe_id > INT_MAX) {
+            Py_DECREF(points);
+            PyErr_SetString(PyExc_OverflowError,
+                            "point-set cell or universe ID is out of range");
+            goto parse_fail;
+        }
+        size_t count = (size_t)PySequence_Fast_GET_SIZE(points);
+        if (count > SIZE_MAX - point_count) {
+            Py_DECREF(points);
+            PyErr_SetString(PyExc_OverflowError,
+                            "point-set point count overflows");
+            goto parse_fail;
+        }
+        point_sequences[set] = points;
+        sets[set].point_offset = point_count;
+        sets[set].point_count = count;
+        sets[set].target_cell_id = (int)cell_id;
+        sets[set].target_universe_id = (int)universe_id;
+        point_count += count;
+    }
+    if (point_count > SIZE_MAX / (3 * sizeof(double))) {
+        PyErr_SetString(PyExc_OverflowError, "point-set coordinate storage overflows");
+        goto parse_fail;
+    }
+    double* points_xyz = point_count
+        ? malloc(3 * point_count * sizeof(*points_xyz)) : NULL;
+    if (point_count && !points_xyz) {
+        PyErr_NoMemory();
+        goto parse_fail;
+    }
+    for (size_t set = 0; set < set_count; set++) {
+        PyObject* points = point_sequences[set];
+        for (size_t item = 0; item < sets[set].point_count; item++) {
+            PyObject* point = PySequence_Fast(
+                PySequence_Fast_GET_ITEM(points, (Py_ssize_t)item),
+                "each point must contain three coordinates");
+            if (!point) {
+                free(points_xyz);
+                goto parse_fail;
+            }
+            if (PySequence_Fast_GET_SIZE(point) != 3) {
+                Py_DECREF(point);
+                free(points_xyz);
+                PyErr_SetString(PyExc_ValueError,
+                                "each point must contain three coordinates");
+                goto parse_fail;
+            }
+            size_t index = sets[set].point_offset + item;
+            for (int axis = 0; axis < 3; axis++) {
+                points_xyz[3 * index + (size_t)axis] = PyFloat_AsDouble(
+                    PySequence_Fast_GET_ITEM(point, axis));
+            }
+            Py_DECREF(point);
+            if (PyErr_Occurred()) {
+                free(points_xyz);
+                goto parse_fail;
+            }
+        }
+    }
+    for (size_t set = 0; set < set_count; set++) {
+        Py_DECREF(point_sequences[set]);
+        point_sequences[set] = NULL;
+    }
+    Py_DECREF(outer);
+    outer = NULL;
+
+    alea_volume_path_point_set_batch_stats_t stats;
+    int rc;
+    sighandler_func old_sigint = install_sigint();
+    Py_BEGIN_ALLOW_THREADS
+    rc = alea_volume_path_resolve_cell_point_sets(
+        self->sys, points_xyz, point_count, sets, set_count,
+        (size_t)requested_workers, (uint64_t)max_parallel_scratch_bytes,
+        native_results, &stats);
+    Py_END_ALLOW_THREADS
+    free(points_xyz);
+    free(sets);
+    if (restore_sigint(old_sigint)) {
+        free(native_results); free(point_sequences);
+        return NULL;
+    }
+    if (rc != 0) {
+        free(native_results); free(point_sequences);
+        PyErr_SetString(PyExc_RuntimeError, alea_error());
+        return NULL;
+    }
+
+    PyObject* results = PyList_New(set_count_py);
+    if (!results) {
+        free(native_results); free(point_sequences);
+        return NULL;
+    }
+    for (size_t set = 0; set < set_count; set++) {
+        const alea_volume_path_point_set_result_t* native = &native_results[set];
+        const char* status = native->status == ALEA_VOLUME_PATH_NONE
+            ? "none" : native->status == ALEA_VOLUME_PATH_UNIQUE
+            ? "unique" : "multiple";
+        PyObject* path = native->status == ALEA_VOLUME_PATH_UNIQUE
+            ? volume_path_to_dict(&native->unique_path) : NULL;
+        if (native->status != ALEA_VOLUME_PATH_UNIQUE) {
+            path = Py_None;
+            Py_INCREF(path);
+        }
+        if (!path) {
+            Py_DECREF(results); free(native_results); free(point_sequences);
+            return NULL;
+        }
+        PyObject* item = Py_BuildValue(
+            "{s:s,s:n,s:n,s:N}",
+            "status", status,
+            "tested_point_count", (Py_ssize_t)native->tested_point_count,
+            "matching_occurrence_count",
+                (Py_ssize_t)native->matching_occurrence_count,
+            "path", path);
+        if (!item) {
+            Py_DECREF(results); free(native_results); free(point_sequences);
+            return NULL;
+        }
+        PyList_SET_ITEM(results, (Py_ssize_t)set, item);
+    }
+    free(native_results);
+    free(point_sequences);
+    PyObject* stats_dict = Py_BuildValue(
+        "{s:n,s:n,s:n,s:n,s:K,s:K}",
+        "point_set_count", (Py_ssize_t)stats.point_set_count,
+        "completed_point_set_count",
+            (Py_ssize_t)stats.completed_point_set_count,
+        "requested_workers", (Py_ssize_t)stats.requested_workers,
+        "actual_workers", (Py_ssize_t)stats.actual_workers,
+        "reserved_scratch_bytes_per_worker",
+            (unsigned long long)stats.reserved_scratch_bytes_per_worker,
+        "reserved_parallel_scratch_bytes",
+            (unsigned long long)stats.reserved_parallel_scratch_bytes);
+    if (!stats_dict) {
+        Py_DECREF(results);
+        return NULL;
+    }
+    return Py_BuildValue("{s:N,s:N}", "results", results, "stats", stats_dict);
+
+parse_fail:
+    for (size_t set = 0; set < set_count; set++)
+        Py_XDECREF(point_sequences[set]);
+    Py_XDECREF(outer);
+    free(sets); free(native_results); free(point_sequences);
+    return NULL;
+}
+
+static int transform_evidence_vector(PyObject* object, const char* name,
+                                     double out[3]) {
+    PyObject* sequence = PySequence_Fast(object, name);
+    if (!sequence) return -1;
+    if (PySequence_Fast_GET_SIZE(sequence) != 3) {
+        Py_DECREF(sequence);
+        PyErr_Format(PyExc_ValueError, "%s must contain exactly 3 values", name);
+        return -1;
+    }
+    for (int axis = 0; axis < 3; axis++) {
+        out[axis] = PyFloat_AsDouble(PySequence_Fast_GET_ITEM(sequence, axis));
+        if (PyErr_Occurred()) {
+            Py_DECREF(sequence);
+            return -1;
+        }
+    }
+    Py_DECREF(sequence);
+    return 0;
+}
+
+static PyObject* AleaTHORSystem_volume_path_resolve_cell_from_transform_evidence(
+        AleaTHORSystemObject* self, PyObject* args) {
+    int cell_id, universe_id;
+    PyObject *objects[8];
+    if (!PyArg_ParseTuple(args, "iiOOOOOOOO", &cell_id, &universe_id,
+                          &objects[0], &objects[1], &objects[2], &objects[3],
+                          &objects[4], &objects[5], &objects[6], &objects[7])) {
+        return NULL;
+    }
+    if (!self->sys) {
+        PyErr_SetString(PyExc_RuntimeError, "System not initialized");
+        return NULL;
+    }
+    if (ensure_query_acceleration(self) < 0) return NULL;
+
+    const char* names[8] = {
+        "world_point", "world_direction", "local_point", "local_direction",
+        "world_point_precision", "world_direction_precision",
+        "local_point_precision", "local_direction_precision",
+    };
+    double vectors[8][3];
+    for (int i = 0; i < 8; i++) {
+        if (transform_evidence_vector(objects[i], names[i], vectors[i]) != 0)
+            return NULL;
+    }
+
+    alea_volume_path_t path;
+    int rc = alea_volume_path_resolve_cell_from_transform_evidence(
+        self->sys, cell_id, universe_id,
+        vectors[0], vectors[1], vectors[2], vectors[3],
+        vectors[4], vectors[5], vectors[6], vectors[7], &path);
+    if (rc < 0) {
+        PyErr_SetString(PyExc_ValueError,
+                        "Invalid or unavailable transform evidence");
+        return NULL;
+    }
+
+    const char* status = rc == 0 ? "none" : rc == 1 ? "unique" : "multiple";
+    PyObject* path_dict = rc == 1 ? volume_path_to_dict(&path) : NULL;
+    if (rc == 1 && !path_dict) return NULL;
+    if (rc != 1) {
+        path_dict = Py_None;
+        Py_INCREF(path_dict);
+    }
+    return Py_BuildValue("{s:s,s:N}", "status", status, "path", path_dict);
 }
 
 static PyObject* AleaTHORSystem_remove_cells_by_volume(AleaTHORSystemObject* self, PyObject* args) {

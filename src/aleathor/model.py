@@ -8,9 +8,10 @@ Model, Cell, Material, and Universe classes for geometry definition.
 
 from __future__ import annotations
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple, Set, Union, TYPE_CHECKING, overload, Mapping, Sequence
+from typing import Any, Callable, Dict, List, Optional, Tuple, Set, Union, TYPE_CHECKING, overload, Mapping, Sequence
 from pathlib import Path
 import math
+import weakref
 
 
 if TYPE_CHECKING:
@@ -864,13 +865,16 @@ class SliceApi:
                     # missing source card must not suppress its diagnostic.
                     item["explanation"] = None
             published.append(item)
+        omitted_component_count = len(raw_components) - len(published)
         return {
             "components": published,
             "component_count": len(raw_components),
             "published_component_count": len(published),
-            "omitted_component_count": len(raw_components) - len(published),
+            "omitted_component_count": omitted_component_count,
             "provisional_pixels": int(np.count_nonzero(provisional)),
-            "incomplete": bool(grid_result.get("diagnostics_incomplete", False)),
+            "incomplete": bool(
+                grid_result.get("diagnostics_incomplete", False) or
+                omitted_component_count),
             "confirmation_scales": clean_scales,
             "required_domain": required_domain,
         }
@@ -1009,10 +1013,15 @@ class SliceApi:
         grid = {"u_min": u_min, "u_max": u_max, "v_min": v_min, "v_max": v_max,
                 "nu": nu, "nv": nv, "origin": query_origin, "normal": query_normal,
                 "up": query_up, "universe_depth": universe_depth}
+        omitted_component_count = len(raw_components) - len(published)
+        incomplete_points = int(native.get("incomplete_points", 0))
         return {"report": {"components": published, "component_count": len(raw_components),
                              "published_component_count": len(published),
-                             "omitted_component_count": len(raw_components) - len(published),
-                             "provisional_pixels": 0, "incomplete": False,
+                             "omitted_component_count": omitted_component_count,
+                             "provisional_pixels": 0,
+                             "incomplete": bool(
+                                 omitted_component_count or incomplete_points),
+                             "incomplete_point_count": incomplete_points,
                              "confirmation_scales": clean_scales,
                              "required_domain": required_domain,
                              "native_stats": native["point_coverage"],
@@ -1087,19 +1096,25 @@ class IdApi:
 
     def renumber_cells(self, start_id=1):
         self._model._ensure_sys()
-        return self._model._sys.renumber_cells(start_id)
+        result = self._model._sys.renumber_cells(start_id)
+        self._model._mark_geometry_changed()
+        return result
 
     def renumber_surfaces(self, start_id=1):
         self._model._ensure_sys()
-        return self._model._sys.renumber_surfaces(start_id)
+        result = self._model._sys.renumber_surfaces(start_id)
+        self._model._mark_geometry_changed()
+        return result
 
     def offset_cells(self, offset):
         self._model._ensure_sys()
         self._model._sys.offset_cell_ids(offset)
+        self._model._mark_geometry_changed()
 
     def offset_surfaces(self, offset):
         self._model._ensure_sys()
         self._model._sys.offset_surface_ids(offset)
+        self._model._mark_geometry_changed()
 
     def offset_materials(self, offset):
         self._model._ensure_sys()
@@ -1115,29 +1130,40 @@ class RepairApi:
     def flatten_universe(self, universe_id: int) -> None:
         self._model._ensure_sys()
         self._model._sys.flatten_universe(universe_id)
+        self._model._mark_geometry_changed()
 
     def simplify(self) -> Dict[str, Any]:
         self._model._ensure_sys()
-        return self._model._sys.simplify_all_cells()
+        result = self._model._sys.simplify_all_cells()
+        self._model._mark_geometry_changed()
+        return result
 
     def split_union_cells(self):
         self._model._ensure_sys()
-        return self._model._sys.split_union_cells()
+        result = self._model._sys.split_union_cells()
+        self._model._mark_geometry_changed()
+        return result
 
     def expand_macrobodies(self):
         self._model._ensure_sys()
-        return self._model._sys.expand_macrobodies()
+        result = self._model._sys.expand_macrobodies()
+        self._model._mark_geometry_changed()
+        return result
 
     def tighten_bboxes(self, tolerance=1.0):
         self._model._ensure_sys()
-        return self._model._sys.tighten_all_bboxes(tolerance)
+        result = self._model._sys.tighten_all_bboxes(tolerance)
+        self._model._mark_geometry_changed()
+        return result
 
     def tighten_cell_bbox(self, cell_id, tolerance=1.0):
         self._model._ensure_sys()
         idx = self._model._sys.cell_find(cell_id)
         if idx is None:
             raise KeyError(f"Cell {cell_id} not found")
-        return self._model._sys.tighten_cell_bbox(idx, tolerance)
+        result = self._model._sys.tighten_cell_bbox(idx, tolerance)
+        self._model._mark_geometry_changed()
+        return result
 
     def tighten_bbox_numerical(self, cell_id: int) -> None:
         self._model._ensure_sys()
@@ -1145,6 +1171,7 @@ class RepairApi:
         if idx is None:
             raise KeyError(f"Cell {cell_id} not found")
         self._model._sys.tighten_cell_bbox_numerical(idx)
+        self._model._mark_geometry_changed()
 
 
 class VoidApi:
@@ -1193,7 +1220,10 @@ class VoidApi:
             raise TypeError("add() expects a VoidResult")
         if voids._model is not model:
             raise ValueError("VoidResult belongs to a different Model")
-        return voids._c_result.add_cells()
+        added = voids._c_result.add_cells()
+        if added:
+            model._mark_geometry_changed()
+        return added
 
     def add_graveyard(self, voids: 'VoidResult') -> int:
         """Add a graveyard cell enclosing generated void bounds."""
@@ -1203,7 +1233,10 @@ class VoidApi:
             raise TypeError("add_graveyard() expects a VoidResult")
         if voids._model is not model:
             raise ValueError("VoidResult belongs to a different Model")
-        return voids._c_result.add_graveyard()
+        added = voids._c_result.add_graveyard()
+        if added:
+            model._mark_geometry_changed()
+        return added
 
 
 class ValidationResult:
@@ -1602,6 +1635,136 @@ class RayCoverageResult:
                 f"{self.interval_count} intervals ({body}){suffix}>")
 
 
+class _FullViewTilePlan(Sequence[Dict[str, Any]]):
+    """Implicit centre-out partition of a slice viewport into bounded pages."""
+
+    def __init__(self, bounds: Tuple[float, float, float, float],
+                 max_tile_span: float):
+        self.bounds = bounds
+        u_min, u_max, v_min, v_max = bounds
+        self.u_count = max(1, int(math.ceil((u_max - u_min) / max_tile_span)))
+        self.v_count = max(1, int(math.ceil((v_max - v_min) / max_tile_span)))
+        self.u_step = (u_max - u_min) / self.u_count
+        self.v_step = (v_max - v_min) / self.v_count
+
+    def __len__(self) -> int:
+        return self.u_count * self.v_count
+
+    def _tile(self, index: int) -> Dict[str, Any]:
+        count = len(self)
+        if index < 0:
+            index += count
+        if not 0 <= index < count:
+            raise IndexError(index)
+        u_rank = index % self.u_count
+        v_rank = index // self.u_count
+        u_index = _center_out_grid_index(u_rank, self.u_count)
+        v_index = _center_out_grid_index(v_rank, self.v_count)
+        u_min, u_max, v_min, v_max = self.bounds
+        lo = (u_min + u_index * self.u_step,
+              v_min + v_index * self.v_step)
+        hi = (u_max if u_index + 1 == self.u_count else lo[0] + self.u_step,
+              v_max if v_index + 1 == self.v_count else lo[1] + self.v_step)
+        return {
+            "uv_min": lo,
+            "uv_max": hi,
+            "sources": [{"kind": "full_view", "index": index,
+                         "seed_finding_indices": []}],
+            "subdivision_depth": 0,
+            "parent_tile_index": None,
+            "base_tile_index": index,
+            "base_grid_index": v_index * self.u_count + u_index,
+        }
+
+    @overload
+    def __getitem__(self, index: int) -> Dict[str, Any]: ...
+
+    @overload
+    def __getitem__(self, index: slice) -> List[Dict[str, Any]]: ...
+
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return [self._tile(item)
+                    for item in range(*index.indices(len(self)))]
+        return self._tile(index)
+
+
+def _center_out_grid_index(rank: int, count: int) -> int:
+    """Map an ordinal to an alternating index around the lower centre."""
+    centre = (count - 1) // 2
+    if rank == 0:
+        return centre
+    distance = (rank + 1) // 2
+    return centre + distance if rank % 2 else centre - distance
+
+
+_REFINABLE_ARRANGEMENT_STOP_REASONS = frozenset({
+    "max_critical_tile_sources",
+    "max_critical_tiles",
+    "max_critical_scratch_bytes",
+    "max_output_bytes",
+    "max_curves_per_tile",
+    "max_critical_points",
+    "max_critical_probes",
+    "max_critical_findings",
+    "max_curve_pairs",
+    "max_critical_sector_witnesses",
+})
+
+
+def _subdivide_arrangement_tile(tile: Mapping[str, Any], *,
+                                min_tile_span: float,
+                                parent_tile_index: int
+                                ) -> List[Dict[str, Any]]:
+    """Split a page on every axis that can remain above the minimum span."""
+    u_min, v_min = map(float, tile["uv_min"])
+    u_max, v_max = map(float, tile["uv_max"])
+    split_u = min_tile_span == 0.0 or 0.5 * (u_max - u_min) >= min_tile_span
+    split_v = min_tile_span == 0.0 or 0.5 * (v_max - v_min) >= min_tile_span
+    if not split_u and not split_v:
+        return []
+    u_edges = (u_min, 0.5 * (u_min + u_max), u_max) if split_u else (
+        u_min, u_max)
+    v_edges = (v_min, 0.5 * (v_min + v_max), v_max) if split_v else (
+        v_min, v_max)
+    depth = int(tile.get("subdivision_depth", 0)) + 1
+    children = []
+    for v_index in range(len(v_edges) - 1):
+        for u_index in range(len(u_edges) - 1):
+            children.append({
+                "uv_min": (u_edges[u_index], v_edges[v_index]),
+                "uv_max": (u_edges[u_index + 1], v_edges[v_index + 1]),
+                "sources": [{"kind": "full_view", "index": -1,
+                             "seed_finding_indices": []}],
+                "subdivision_depth": depth,
+                "parent_tile_index": parent_tile_index,
+            })
+    return children
+
+
+def _copy_arrangement_tile(tile: Mapping[str, Any]) -> Dict[str, Any]:
+    """Validate and detach a pending page restored from a result receipt."""
+    try:
+        uv_min = tuple(map(float, tile["uv_min"]))
+        uv_max = tuple(map(float, tile["uv_max"]))
+        depth = int(tile.get("subdivision_depth", 0))
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("invalid pending arrangement tile") from None
+    if (len(uv_min) != 2 or len(uv_max) != 2 or
+            not all(map(math.isfinite, uv_min + uv_max)) or
+            uv_min[0] >= uv_max[0] or uv_min[1] >= uv_max[1] or depth < 0):
+        raise ValueError("invalid pending arrangement tile")
+    return {
+        "uv_min": uv_min,
+        "uv_max": uv_max,
+        "sources": [dict(source) for source in tile.get("sources", ())],
+        "subdivision_depth": depth,
+        "parent_tile_index": tile.get("parent_tile_index"),
+        **({"base_tile_index": int(tile["base_tile_index"])}
+           if tile.get("base_tile_index") is not None else {}),
+    }
+
+
 class AnalysisApi:
     """Diagnostics and analysis operations for a model."""
 
@@ -1654,6 +1817,13 @@ class AnalysisApi:
             candidate_evidence_truncated=bool(flags & (1 << 6)),
             owner_evidence_truncated=bool(flags & (1 << 7)),
         )
+        role_names = (
+            (1 << 0, "source"), (1 << 1, "primary"),
+            (1 << 2, "connecting"))
+        for piece in result.get("boundary_pieces", ()):
+            piece["roles"] = tuple(
+                name for flag, name in role_names
+                if int(piece.get("role_flags", 0)) & flag)
         return result
 
     def coverage_at(self, x: float, y: float, z: float, *,
@@ -1741,6 +1911,42 @@ class AnalysisApi:
             max_coverage_hits=max_coverage_hits)
 
         return self._decorate_transition_result(result)
+
+    def analyze_mcnp_lost_particles(
+            self, source: Union[str, Path, Mapping[str, Any]], *,
+            max_coverage_hits: int = 256, workers: int = 0,
+            max_parallel_scratch_bytes: int = 64 * 1024 * 1024
+            ) -> Dict[str, Any]:
+        """Analyze MCNP ``newcel`` lost-particle summaries against this model.
+
+        This is an optional post-run validation and triage aid; the regular
+        slice diagnostics do not require MCNP output. ``source`` is an MCNP
+        ``outp`` path or the result of
+        :func:`aleathor.read_mcnp_lost_particles`. MCNP prints its summary
+        point and direction in the active universe's local coordinates. The
+        current cell identifies that universe in this model, after which each
+        record is diagnosed with the same exact adjacency-plus-coverage
+        transition check used by focused slice findings.
+
+        The result preserves raw records, per-record transition evidence, and
+        grouped repeated histories. Its three-valued ``geometry_error``
+        diagnosis distinguishes confirmed errors, consistent transitions,
+        and inconclusive MCNP receipts. For rounded receipts, a bounded
+        coordinate-envelope search may recover a plausible witness but never
+        promotes that inferred point to a confirmed error. A record whose
+        cell or surface is absent from this model is labelled as a model
+        mismatch rather than raising.
+
+        Rounded world-event occurrence reconstruction runs as one bounded
+        native batch. ``workers=0`` uses the OpenMP runtime maximum; pass
+        ``workers=1`` to force serial execution. The parallel scratch limit
+        bounds the number of workers selected for that batch.
+        """
+        from .lost_particles import analyze_mcnp_lost_particles
+        return analyze_mcnp_lost_particles(
+            self, source, max_coverage_hits=max_coverage_hits,
+            workers=workers,
+            max_parallel_scratch_bytes=max_parallel_scratch_bytes)
 
     def confirm_witness(self, point: Tuple[float, float, float], *,
                         u: Tuple[float, float, float] = (1.0, 0.0, 0.0),
@@ -2149,6 +2355,7 @@ class AnalysisApi:
                                  max_coverage_components: int = 10_000,
                                  max_component_links: int = 10_000,
                                  enable_critical_refinement: bool = False,
+                                 critical_full_view: bool = False,
                                  max_refinement_frontiers: int = 1024,
                                  max_critical_tiles: int = 256,
                                  max_critical_tile_sources: int = 1024,
@@ -2159,6 +2366,7 @@ class AnalysisApi:
                                  max_active_boundary_tests: int = 100_000,
                                  max_critical_probes: int = 4096,
                                  max_critical_findings: int = 1024,
+                                 max_critical_boundary_evidence: int = 1024,
                                  max_curve_pairs: int = 100_000,
                                  max_critical_sector_witnesses: int = 8192,
                                  critical_probe_radius: float = 0.0,
@@ -2195,7 +2403,11 @@ class AnalysisApi:
         intersection families and exhausted active-boundary test budgets are
         retained conservatively as whole curves. Check the independent
         ``critical_complete`` receipt before interpreting a clean critical
-        result.
+        result. Critical findings also retain bounded samples of the exact
+        finite active boundary pieces used by the native classifier. The
+        independent ``max_critical_boundary_evidence`` cap limits only this
+        visualization evidence; exhausting it does not make classification
+        incomplete.
         """
         if bounds is None:
             raise ValueError("bounds is required")
@@ -2237,6 +2449,8 @@ class AnalysisApi:
             "max_active_boundary_tests": max_active_boundary_tests,
             "max_critical_probes": max_critical_probes,
             "max_critical_findings": max_critical_findings,
+            "max_critical_boundary_evidence":
+                max_critical_boundary_evidence,
             "max_curve_pairs": max_curve_pairs,
             "max_critical_sector_witnesses":
                 max_critical_sector_witnesses,
@@ -2282,6 +2496,7 @@ class AnalysisApi:
                 bool(coverage_probe_selected_intervals),
             report_unowned_coverage=bool(report_unowned_coverage),
             enable_critical_refinement=bool(enable_critical_refinement),
+            critical_full_view=bool(critical_full_view),
         )
         self._model._ensure_query_caches()
         u_min, u_max, v_min, v_max = bounds
@@ -2372,6 +2587,666 @@ class AnalysisApi:
             coverage_uniform_probes_per_ray or
             coverage_probe_selected_intervals)
         return result
+
+    def verify_slice_transition_components(
+            self, screen_result: Mapping[str, Any], *,
+            axis: Optional[str] = None, value: Optional[float] = None,
+            origin: Optional[Tuple[float, float, float]] = None,
+            normal: Optional[Tuple[float, float, float]] = None,
+            up: Optional[Tuple[float, float, float]] = None,
+            bounds: Optional[Tuple[float, float, float, float]] = None,
+            max_tile_span: float,
+            max_tiles: int = 256,
+            rays_per_tile: int = 4,
+            max_findings: int = 4096,
+            tile_options: Optional[Mapping[str, Any]] = None,
+            priority_points: Optional[Sequence[Tuple[float, float]]] = None,
+            verification_scope: str = "components",
+            max_subdivision_depth: int = 0,
+            min_tile_span: float = 0.0,
+            resume: bool = False,
+            max_workers: int = 1,
+            max_parallel_scratch_bytes: int = 0,
+            cancelled: Optional[Callable[[], bool]] = None,
+            progress: Optional[Callable[[int, int], None]] = None,
+            ) -> Dict[str, Any]:
+        """Verify retained slice components in bounded, sequential pages.
+
+        ``screen_result`` is the inexpensive viewport-wide result produced by
+        :meth:`screen_slice_transitions`. Its retained transition and coverage
+        witnesses seed a deterministic component-linked tile plan. Optional
+        ``priority_points`` (for example the current selection or viewport
+        centre) are scheduled first. Each retained tile is screened
+        independently with critical refinement enabled, and only compact page
+        receipts and deduplicated critical findings survive the call.
+        Consequently, native scratch memory is bounded by one tile rather than
+        by the full slice.
+
+        The returned mapping keeps the coarse screen receipt under
+        ``screen_complete``/``screen_stop_reason`` and publishes an independent
+        ``verification_complete``/``verification_stop_reason`` receipt. A clean
+        result is meaningful only when both are complete. ``max_tiles`` is a
+        per-call batch size. When ``verification_has_more`` is true, call this
+        method again with the returned report as ``screen_result`` and
+        ``resume=True``; completed tiles, pages, and deduplicated findings are
+        retained. Cancellation is checked between pages and interrupted native
+        work leaves the cursor at the first unfinished tile.
+
+        ``verification_scope="full_view"`` instead partitions the complete
+        viewport into an implicit bounded grid and forces analytical critical
+        analysis of every page, including pages with no coarse-ray finding.
+        The plan is computed by ordinal and is not materialized in memory.
+        This is the supported-arrangement completeness mode; its clean verdict
+        still requires every page and native critical receipt to be complete.
+        """
+        if bounds is None:
+            raise ValueError("bounds is required")
+        if isinstance(max_tiles, bool) or not isinstance(max_tiles, int):
+            raise TypeError("max_tiles must be an integer")
+        if isinstance(rays_per_tile, bool) or not isinstance(rays_per_tile, int):
+            raise TypeError("rays_per_tile must be an integer")
+        if isinstance(max_findings, bool) or not isinstance(max_findings, int):
+            raise TypeError("max_findings must be an integer")
+        if isinstance(max_workers, bool) or not isinstance(max_workers, int):
+            raise TypeError("max_workers must be an integer")
+        if (isinstance(max_subdivision_depth, bool) or
+                not isinstance(max_subdivision_depth, int)):
+            raise TypeError("max_subdivision_depth must be an integer")
+        if (isinstance(max_parallel_scratch_bytes, bool) or
+                not isinstance(max_parallel_scratch_bytes, int)):
+            raise TypeError("max_parallel_scratch_bytes must be an integer")
+        if (max_tiles < 0 or rays_per_tile < 1 or max_findings < 0 or
+                max_workers < 1 or max_parallel_scratch_bytes < 0 or
+                max_subdivision_depth < 0):
+            raise ValueError(
+                "max_tiles and max_findings must be non-negative and "
+                "rays_per_tile and max_workers must be positive")
+        if not isinstance(verification_scope, str):
+            raise TypeError("verification_scope must be a string")
+        if verification_scope not in ("components", "full_view"):
+            raise ValueError(
+                "verification_scope must be 'components' or 'full_view'")
+        if verification_scope == "full_view" and priority_points:
+            raise ValueError(
+                "priority_points are not used by full-view verification")
+        if (verification_scope != "full_view" and
+                (max_subdivision_depth or min_tile_span)):
+            raise ValueError(
+                "adaptive subdivision is available only for full-view verification")
+        max_tile_span = float(max_tile_span)
+        if not math.isfinite(max_tile_span) or max_tile_span <= 0.0:
+            raise ValueError("max_tile_span must be finite and positive")
+        min_tile_span = float(min_tile_span)
+        if not math.isfinite(min_tile_span) or min_tile_span < 0.0:
+            raise ValueError("min_tile_span must be finite and non-negative")
+        if min_tile_span > max_tile_span:
+            raise ValueError("min_tile_span cannot exceed max_tile_span")
+
+        u_min, u_max, v_min, v_max = map(float, bounds)
+        if (not all(map(math.isfinite, (u_min, u_max, v_min, v_max))) or
+                u_min >= u_max or v_min >= v_max):
+            raise ValueError("bounds must be finite and ordered")
+        axis, value = SliceApi._axis_value(axis, value)
+        has_axis = axis is not None
+        has_plane = origin is not None or normal is not None
+        if int(has_axis) + int(has_plane) != 1:
+            raise ValueError("Specify either axis+value or origin+normal")
+        if not has_axis and (origin is None or normal is None):
+            raise ValueError("origin and normal are both required")
+
+        sources = []
+        for kind, key, finding_key in (
+                ("transition_component", "components", "findings"),
+                ("coverage_component", "coverage_components",
+                 "coverage_findings")):
+            for index, component in enumerate(screen_result.get(key, ())):
+                try:
+                    lo = tuple(map(float, component["uv_min"]))
+                    hi = tuple(map(float, component["uv_max"]))
+                except (KeyError, TypeError, ValueError):
+                    continue
+                if (len(lo) != 2 or len(hi) != 2 or
+                        not all(map(math.isfinite, lo + hi))):
+                    continue
+                priority = (0 if not component.get("complete", True) else
+                            1 if component.get("category") in
+                            ("inconclusive", "gap", "overlap") else 2)
+                centre_distance = ((0.5 * (lo[0] + hi[0] - u_min - u_max)) ** 2 +
+                                   (0.5 * (lo[1] + hi[1] - v_min - v_max)) ** 2)
+                seed_points = []
+                first = int(component.get("first_finding_index", 0))
+                count = int(component.get("finding_count", 0))
+                findings = screen_result.get(finding_key, ())
+                for finding_index in range(first, min(first + count,
+                                                       len(findings))):
+                    try:
+                        uv = tuple(map(float, findings[finding_index]["uv"]))
+                    except (KeyError, TypeError, ValueError):
+                        continue
+                    if len(uv) == 2 and all(map(math.isfinite, uv)):
+                        seed_points.append((finding_index, uv))
+                sources.append((priority, centre_distance, kind, index,
+                                lo, hi, seed_points))
+        sources.sort(key=lambda item: item[:4])
+
+        # Component rectangles are envelopes of sampled witnesses, not exact
+        # error areas. Seed one local page at each retained witness and order
+        # pages globally, centre-first, so a long component cannot consume the
+        # cap with empty cells from its rectangular envelope.
+        requests = []
+        viewport_centre = (0.5 * (u_min + u_max), 0.5 * (v_min + v_max))
+        for point_index, point in enumerate(priority_points or ()):
+            try:
+                uv = tuple(map(float, point))
+            except (TypeError, ValueError):
+                raise ValueError(
+                    "priority_points must contain finite UV pairs") from None
+            if (len(uv) != 2 or not all(map(math.isfinite, uv)) or
+                    not u_min <= uv[0] <= u_max or
+                    not v_min <= uv[1] <= v_max):
+                raise ValueError(
+                    "priority_points must contain finite UV pairs inside bounds")
+            distance = ((uv[0] - viewport_centre[0]) ** 2 +
+                        (uv[1] - viewport_centre[1]) ** 2)
+            requests.append((-1, distance, "priority_point", point_index,
+                             -1, uv))
+        for priority, _distance, kind, index, lo, hi, seed_points in sources:
+            if not seed_points:
+                seed_points = [(-1, (0.5 * (lo[0] + hi[0]),
+                                     0.5 * (lo[1] + hi[1])))]
+            for finding_index, uv in seed_points:
+                distance = ((uv[0] - viewport_centre[0]) ** 2 +
+                            (uv[1] - viewport_centre[1]) ** 2)
+                requests.append((priority, distance, kind, index,
+                                 finding_index, uv))
+        requests.sort(key=lambda item: item[:5])
+
+        tiles_by_bounds: Dict[Tuple[float, ...], Dict[str, Any]] = {}
+        half_span = 0.5 * max_tile_span
+        for _priority, _distance, kind, index, finding_index, uv in requests:
+            tile_lo = (max(u_min, uv[0] - half_span),
+                       max(v_min, uv[1] - half_span))
+            tile_hi = (min(u_max, uv[0] + half_span),
+                       min(v_max, uv[1] + half_span))
+            key = tuple(round(number, 14) for number in tile_lo + tile_hi)
+            tile = tiles_by_bounds.get(key)
+            source = {"kind": kind, "index": index,
+                      "seed_finding_indices": [finding_index]}
+            if tile is not None:
+                matching = next((item for item in tile["sources"]
+                                 if item["kind"] == kind and
+                                 item["index"] == index), None)
+                if matching is None:
+                    tile["sources"].append(source)
+                else:
+                    matching["seed_finding_indices"].append(finding_index)
+            else:
+                tiles_by_bounds[key] = {
+                    "uv_min": tile_lo, "uv_max": tile_hi,
+                    "sources": [source],
+                }
+
+        if verification_scope == "full_view":
+            full_view_plan = _FullViewTilePlan(
+                (u_min, u_max, v_min, v_max), max_tile_span)
+            all_tiles: Sequence[Dict[str, Any]] = full_view_plan
+            normalized_priority_points = ()
+        else:
+            all_tiles = list(tiles_by_bounds.values())
+            normalized_priority_points = tuple(
+                tuple(map(float, point)) for point in (priority_points or ()))
+        plan = {
+            "bounds": (u_min, u_max, v_min, v_max),
+            "max_tile_span": max_tile_span,
+            "priority_points": normalized_priority_points,
+            "scope": verification_scope,
+            "max_subdivision_depth": max_subdivision_depth,
+            "min_tile_span": min_tile_span,
+            "plane": (("axis", axis, float(value)) if has_axis else
+                      ("plane", tuple(map(float, origin)),
+                       tuple(map(float, normal)),
+                       tuple(map(float, up or (0.0, 0.0, 1.0))))),
+            "tile_count": len(all_tiles),
+        }
+        if verification_scope == "full_view":
+            plan.update(
+                ordering="center_out_rows_then_columns",
+                grid_shape=(full_view_plan.u_count, full_view_plan.v_count),
+                base_tile_count=len(full_view_plan))
+        if resume:
+            previous_plan = screen_result.get("verification_plan")
+            if previous_plan != plan:
+                raise ValueError(
+                    "resumed verification must use the same plane, bounds, "
+                    "tile span, and priority points")
+            raw_offset = screen_result.get("verification_next_tile_offset")
+            if (isinstance(raw_offset, bool) or
+                    not isinstance(raw_offset, int) or
+                    raw_offset < 0 or
+                    (verification_scope != "full_view" and
+                     raw_offset > len(all_tiles))):
+                raise ValueError("screen_result has no resumable verification cursor")
+            offset = raw_offset
+            prior_tiles = list(screen_result.get("critical_tiles", ()))
+            prior_pages = list(screen_result.get("verification_pages", ()))
+            prior_findings = list(screen_result.get("critical_findings", ()))
+            prior_processed = int(screen_result.get(
+                "verification_tiles_processed", 0))
+            if prior_processed != offset or len(prior_tiles) != offset:
+                raise ValueError("screen_result has an inconsistent verification cursor")
+            if verification_scope == "full_view":
+                base_next = int(screen_result.get(
+                    "arrangement_next_base_tile_offset", 0))
+                if not 0 <= base_next <= len(all_tiles):
+                    raise ValueError(
+                        "screen_result has an invalid arrangement base cursor")
+                raw_pending = screen_result.get(
+                    "arrangement_pending_tiles", ())
+                if not isinstance(raw_pending, (list, tuple)):
+                    raise ValueError(
+                        "screen_result has an invalid arrangement pending queue")
+                pending_tiles = [
+                    _copy_arrangement_tile(tile) for tile in raw_pending]
+                subdivided_pages = int(screen_result.get(
+                    "subdivided_verification_page_count", 0))
+                verified_arrangement_pages = int(screen_result.get(
+                    "verified_arrangement_page_count", 0))
+            else:
+                base_next = 0
+                pending_tiles = []
+                subdivided_pages = 0
+                verified_arrangement_pages = 0
+            incomplete_pages = int(screen_result.get(
+                "incomplete_verification_page_count", 0))
+            finding_omissions = int(screen_result.get(
+                "omitted_critical_finding_count", 0))
+            centered_retries = int(screen_result.get(
+                "verification_centered_retry_count", 0))
+            parallel_batches = int(screen_result.get(
+                "verification_parallel_batch_count", 0))
+            peak_parallel_workers = int(screen_result.get(
+                "verification_peak_parallel_workers", 1))
+            peak_parallel_scratch = int(screen_result.get(
+                "verification_peak_parallel_scratch_bytes", 0))
+        else:
+            offset = 0
+            prior_tiles, prior_pages, prior_findings = [], [], []
+            prior_processed = incomplete_pages = finding_omissions = 0
+            base_next = 0
+            pending_tiles = []
+            subdivided_pages = 0
+            verified_arrangement_pages = 0
+            centered_retries = 0
+            parallel_batches = 0
+            peak_parallel_workers = 1
+            peak_parallel_scratch = 0
+        scheduled_pending_count = 0
+        scheduled_base_count = 0
+        if verification_scope == "full_view":
+            batch_tiles = [
+                _copy_arrangement_tile(tile)
+                for tile in pending_tiles[:max_tiles]]
+            scheduled_pending_count = len(batch_tiles)
+            remaining_slots = max_tiles - len(batch_tiles)
+            if remaining_slots > 0:
+                base_batch = all_tiles[
+                    base_next:base_next + remaining_slots]
+                batch_tiles.extend(base_batch)
+                scheduled_base_count = len(base_batch)
+            for local_index, tile in enumerate(batch_tiles):
+                tile["sources"] = [{
+                    "kind": "full_view", "index": offset + local_index,
+                    "seed_finding_indices": []}]
+        else:
+            batch_tiles = all_tiles[offset:offset + max_tiles]
+        queued_before = (len(pending_tiles) + len(all_tiles) - base_next
+                         if verification_scope == "full_view" else
+                         len(all_tiles) - offset)
+        known_tile_count = prior_processed + queued_before
+        options = dict(tile_options or {})
+        retry_ray_ceiling = int(options.get("max_rays", 0))
+        forbidden = {"axis", "value", "origin", "normal", "up", "bounds",
+                     "enable_critical_refinement", "critical_full_view"}
+        invalid = forbidden.intersection(options)
+        if invalid:
+            raise ValueError("tile_options cannot override {}".format(
+                ", ".join(sorted(invalid))))
+        if verification_scope == "full_view":
+            options.setdefault("horizontal_rays", 0)
+            options.setdefault("vertical_rays", 0)
+            options.setdefault("max_rays", 0)
+        else:
+            options.setdefault("horizontal_rays", rays_per_tile)
+            options.setdefault("vertical_rays", rays_per_tile)
+            options.setdefault("max_rays", 2 * rays_per_tile)
+        options.setdefault("max_critical_tiles", 16)
+        options.setdefault("max_critical_findings",
+                           min(1024, max(128, max_findings)))
+        if (verification_scope == "components" and
+                any(item[2] == "coverage_component" for item in sources)):
+            options.setdefault("coverage_uniform_probes_per_ray",
+                               max(3, rays_per_tile))
+            options.setdefault("coverage_probe_selected_intervals", True)
+        options["enable_critical_refinement"] = True
+        options["critical_full_view"] = verification_scope == "full_view"
+
+        result = dict(screen_result)
+        result.update(
+            screen_complete=bool(screen_result.get(
+                "screen_complete", screen_result.get("complete", False))),
+            screen_stop_reason=screen_result.get(
+                "screen_stop_reason", screen_result.get(
+                    "stop_reason", "unknown")),
+            critical_enabled=True,
+            critical_scope=("paginated_full_view_arrangement"
+                            if verification_scope == "full_view" else
+                            "paginated_suspicious_components"),
+            critical_stage="sector_coverage",
+            critical_findings=prior_findings, critical_tiles=prior_tiles,
+            verification_pages=prior_pages,
+            verification_plan=plan,
+            verification_component_count=(
+                0 if verification_scope == "full_view" else len(sources)),
+            verification_priority_point_count=len(priority_points or ()),
+            verification_tile_count=known_tile_count,
+            verification_batch_offset=offset,
+            verification_batch_tile_count=len(batch_tiles),
+            verification_tiles_queued=queued_before,
+            verification_tiles_processed=prior_processed,
+            omitted_verification_tile_candidate_count=
+                max(0, queued_before - len(batch_tiles)),
+            critical_tile_count=len(prior_tiles),
+            critical_tile_source_count=sum(
+                len(tile["sources"]) for tile in prior_tiles),
+            verification_requested_workers=max_workers,
+            verification_scope=verification_scope,
+            arrangement_grid_shape=(
+                plan.get("grid_shape") if verification_scope == "full_view"
+                else None),
+        )
+        seen_findings = set()
+        for finding in prior_findings:
+            uv = finding.get("uv", (None, None))
+            seen_findings.add(tuple(repr(finding.get(name)) for name in (
+                "category", "subtype", "universe_id", "current_cell_id",
+                "after_cell_id", "source_cell_id", "source_surface_id",
+                "primary_surface_id", "source_occurrence_key",
+                "source_universe_occurrence_key")) + tuple(
+                    round(float(item), 12) if item is not None else None
+                    for item in uv))
+        hard_stop_reason = "none"
+        processed = 0
+        batch_incomplete_pages = 0
+        new_children: List[Dict[str, Any]] = []
+        batch_locals = None
+        if (max_workers > 1 and len(batch_tiles) > 1 and
+                not (cancelled is not None and cancelled())):
+            if has_axis:
+                batch_origin, batch_normal, batch_up = self._axis_plane(
+                    axis, value)
+            else:
+                batch_origin, batch_normal = origin, normal
+                batch_up = up or (0.0, 0.0, 1.0)
+            page_bounds = [
+                (tile["uv_min"][0], tile["uv_max"][0],
+                 tile["uv_min"][1], tile["uv_max"][1])
+                for tile in batch_tiles]
+            native_batch = self._model._sys.transition_slice_screen_batch(
+                batch_origin, batch_normal, batch_up, page_bounds,
+                options=options, requested_workers=max_workers,
+                max_parallel_scratch_bytes=max_parallel_scratch_bytes)
+            batch_locals = list(native_batch["pages"])
+            for local in batch_locals:
+                local["critical_findings"] = [
+                    self._decorate_transition_result(finding)
+                    for finding in local["critical_findings"]]
+            parallel_batches += 1
+            peak_parallel_workers = max(
+                peak_parallel_workers, int(native_batch["actual_workers"]))
+            peak_parallel_scratch = max(
+                peak_parallel_scratch,
+                int(native_batch["reserved_parallel_scratch_bytes"]))
+        for local_tile_index, tile in enumerate(batch_tiles):
+            if cancelled is not None and cancelled():
+                hard_stop_reason = "cancelled"
+                break
+            tile_index = offset + local_tile_index
+            plane = ({"axis": axis, "value": value} if has_axis else
+                     {"origin": origin, "normal": normal, "up": up})
+            tile_bounds = (tile["uv_min"][0], tile["uv_max"][0],
+                           tile["uv_min"][1], tile["uv_max"][1])
+            if batch_locals is None:
+                try:
+                    local = self.screen_slice_transitions(
+                        bounds=tile_bounds, **plane, **options)
+                except KeyboardInterrupt:
+                    hard_stop_reason = "cancelled"
+                    break
+            else:
+                local = batch_locals[local_tile_index]
+            processed += 1
+            native_tiles = local.get("critical_tiles", ())
+            requires_rediscovery = any(
+                source["kind"] != "priority_point"
+                for source in tile["sources"])
+            centered_retry = False
+            centered_rays = rays_per_tile + 1
+            can_center_retry = (
+                verification_scope == "components" and
+                rays_per_tile % 2 == 0 and
+                (retry_ray_ceiling == 0 or
+                 retry_ray_ceiling >= 2 * centered_rays))
+            if (requires_rediscovery and not native_tiles and
+                    local.get("complete", False) and
+                    local.get("critical_complete", False) and
+                    can_center_retry):
+                # Base rays sample bin centres. An even count brackets the
+                # witness-centred page midpoint and can miss a sufficiently
+                # narrow feature which produced the original coarse witness.
+                # Retry only that otherwise-incomplete page with an odd count,
+                # which samples the midpoint exactly. This remains one bounded
+                # native call and does not retain scratch from the first pass.
+                retry_options = dict(options)
+                retry_options["horizontal_rays"] = centered_rays
+                retry_options["vertical_rays"] = centered_rays
+                retry_options["max_rays"] = 2 * centered_rays
+                if cancelled is not None and cancelled():
+                    hard_stop_reason = "cancelled"
+                    processed -= 1
+                    break
+                try:
+                    local = self.screen_slice_transitions(
+                        bounds=tile_bounds, **plane, **retry_options)
+                except KeyboardInterrupt:
+                    hard_stop_reason = "cancelled"
+                    processed -= 1
+                    break
+                native_tiles = local.get("critical_tiles", ())
+                centered_retry = True
+                centered_retries += 1
+            page_complete = bool(local.get("complete", False) and
+                                 local.get("critical_complete", False) and
+                                 (native_tiles or not requires_rediscovery))
+            page_stop_reason = local.get("critical_stop_reason", "unknown")
+            if (requires_rediscovery and not native_tiles and
+                    page_stop_reason == "none"):
+                page_stop_reason = "source_not_rediscovered"
+            subdivision_children = []
+            if not page_complete:
+                effective_stop_reason = (
+                    page_stop_reason if page_stop_reason != "none" else
+                    local.get("stop_reason", "unknown"))
+                if (verification_scope == "full_view" and
+                        int(tile.get("subdivision_depth", 0)) <
+                        max_subdivision_depth and
+                        effective_stop_reason in
+                        _REFINABLE_ARRANGEMENT_STOP_REASONS):
+                    subdivision_children = _subdivide_arrangement_tile(
+                        tile, min_tile_span=min_tile_span,
+                        parent_tile_index=tile_index)
+                if subdivision_children:
+                    new_children.extend(subdivision_children)
+                    subdivided_pages += 1
+                else:
+                    incomplete_pages += 1
+                    batch_incomplete_pages += 1
+            elif verification_scope == "full_view":
+                verified_arrangement_pages += 1
+            tile.update(
+                processed=True, complete=page_complete,
+                subdivided=bool(subdivision_children),
+                subdivision_child_count=len(subdivision_children),
+                native_critical_tile_count=len(native_tiles),
+                native_stop_reason=page_stop_reason)
+            result["verification_pages"].append({
+                "tile_index": tile_index,
+                "complete": page_complete,
+                "stop_reason": local.get("stop_reason", "unknown"),
+                "critical_stop_reason": page_stop_reason,
+                "critical_tile_count": len(native_tiles),
+                "critical_finding_count": len(
+                    local.get("critical_findings", ())),
+                "peak_critical_scratch_bytes": local.get(
+                    "peak_critical_scratch_bytes", 0),
+                "witness_centered_retry": centered_retry,
+                "subdivided": bool(subdivision_children),
+                "subdivision_child_count": len(subdivision_children),
+                "subdivision_depth": int(tile.get(
+                    "subdivision_depth", 0)),
+            })
+            for finding in local.get("critical_findings", ()):
+                uv = finding.get("uv", (None, None))
+                identity = tuple(repr(finding.get(name)) for name in (
+                    "category", "subtype", "universe_id", "current_cell_id",
+                    "after_cell_id", "source_cell_id", "source_surface_id",
+                    "primary_surface_id", "source_occurrence_key",
+                    "source_universe_occurrence_key")) + tuple(
+                        round(float(item), 12) if item is not None else None
+                        for item in uv)
+                if identity in seen_findings:
+                    continue
+                seen_findings.add(identity)
+                if len(result["critical_findings"]) >= max_findings:
+                    finding_omissions += 1
+                    continue
+                retained = dict(finding)
+                retained["native_tile_index"] = retained.get("tile_index")
+                retained["tile_index"] = tile_index
+                retained["verification_tile_index"] = tile_index
+                result["critical_findings"].append(retained)
+            result["critical_tiles"].append(tile)
+            if progress is not None:
+                progress(prior_processed + processed,
+                         known_tile_count + len(new_children))
+
+        next_offset = offset + processed
+        if verification_scope == "full_view":
+            consumed_pending = min(processed, scheduled_pending_count)
+            consumed_base = max(0, processed - scheduled_pending_count)
+            base_next_after = base_next + consumed_base
+            pending_after = [
+                _copy_arrangement_tile(tile)
+                for tile in pending_tiles[consumed_pending:]]
+            pending_after.extend(new_children)
+            queued_after = (
+                len(pending_after) + len(all_tiles) - base_next_after)
+            has_more = queued_after > 0
+        else:
+            base_next_after = 0
+            pending_after = []
+            queued_after = len(all_tiles) - next_offset
+            has_more = next_offset < len(all_tiles)
+        if finding_omissions:
+            stop_reason = "max_findings"
+        elif hard_stop_reason != "none":
+            stop_reason = hard_stop_reason
+        elif incomplete_pages:
+            stop_reason = "incomplete_pages"
+        elif has_more:
+            stop_reason = "max_tiles"
+        else:
+            stop_reason = "none"
+        batch_complete = (
+            processed == len(batch_tiles) and batch_incomplete_pages == 0 and
+            hard_stop_reason == "none" and
+            (bool(batch_tiles) or not has_more))
+        verification_complete = bool(
+            not has_more and incomplete_pages == 0 and
+            finding_omissions == 0 and hard_stop_reason == "none")
+        result.update(
+            verification_tiles_processed=prior_processed + processed,
+            verification_tile_count=(
+                prior_processed + processed + queued_after),
+            verification_tiles_queued=queued_after,
+            omitted_verification_tile_candidate_count=
+                queued_after,
+            verification_next_tile_offset=(next_offset if has_more else None),
+            verification_has_more=has_more,
+            verification_batch_complete=batch_complete,
+            critical_tiles_processed=prior_processed + processed,
+            critical_tile_count=len(result["critical_tiles"]),
+            critical_tile_source_count=sum(
+                len(tile["sources"]) for tile in result["critical_tiles"]),
+            incomplete_verification_page_count=incomplete_pages,
+            subdivided_verification_page_count=subdivided_pages,
+            verified_arrangement_page_count=verified_arrangement_pages,
+            verification_centered_retry_count=centered_retries,
+            verification_parallel_batch_count=parallel_batches,
+            verification_peak_parallel_workers=peak_parallel_workers,
+            verification_peak_parallel_scratch_bytes=peak_parallel_scratch,
+            omitted_critical_finding_count=finding_omissions,
+            critical_finding_count=len(result["critical_findings"]),
+            critical_boundary_evidence_count=sum(
+                bool(finding.get("boundary_pieces"))
+                for finding in result["critical_findings"]),
+            omitted_critical_boundary_evidence_count=sum(
+                bool(finding.get("boundary_evidence_truncated", False))
+                for finding in result["critical_findings"]),
+            verification_complete=verification_complete,
+            verification_stop_reason=stop_reason,
+            critical_complete=verification_complete,
+            critical_stop_reason=stop_reason,
+            complete=bool(result["screen_complete"] and verification_complete),
+            arrangement_complete=(
+                verification_complete
+                if verification_scope == "full_view" else False),
+            occurrence_enumeration_mode=(
+                "sampled_seed_paths"
+                if verification_scope == "full_view" else "component_guided"),
+            occurrence_enumeration_complete=False,
+            arrangement_next_base_tile_offset=(
+                base_next_after if verification_scope == "full_view" else None),
+            arrangement_pending_tiles=(
+                pending_after if verification_scope == "full_view" else []),
+            arrangement_pending_tile_count=(
+                len(pending_after) if verification_scope == "full_view" else 0),
+            arrangement_base_tiles_queued=(
+                len(all_tiles) - base_next_after
+                if verification_scope == "full_view" else 0),
+        )
+        return result
+
+    def verify_slice_arrangement(
+            self, screen_result: Mapping[str, Any], **options) -> Dict[str, Any]:
+        """Analyze supported 2D arrangements throughout bounded pages.
+
+        This is the explicit whole-viewport counterpart to component-guided
+        verification. Every implicit grid page forces native analytical
+        critical analysis, even when the coarse ray screen found no witness.
+        Concrete universe occurrences are currently discovered from sampled
+        page paths, so a completed plan is bounded analytical evidence rather
+        than complete occurrence enumeration.
+        All limits, pagination, resume, cancellation, and OpenMP options are
+        forwarded to :meth:`verify_slice_transition_components`. Resource-
+        saturated pages are subdivided by default through at most four levels;
+        set ``max_subdivision_depth=0`` to retain terminal incomplete pages.
+        """
+        if "verification_scope" in options:
+            raise ValueError(
+                "verify_slice_arrangement fixes verification_scope='full_view'")
+        options.setdefault("max_subdivision_depth", 4)
+        return self.verify_slice_transition_components(
+            screen_result, verification_scope="full_view", **options)
 
     def ray_coverage(self, origins, directions, t_max: float, *,
                      domain: Optional[Tuple[float, float]] = None,
@@ -2666,6 +3541,22 @@ class Model:
         self._importance_lookup_cache = None
         self._regions: Dict[int, 'Region'] = {}           # cell_id -> Region (optional)
 
+        # File/string loaders attach a lazy, stable source identity here.  The
+        # digest is used by resumable diagnostics without affecting programmatic
+        # models or forcing large source files to be read a second time at load.
+        self._source_path = None
+        self._source_stat = None
+        self._source_format = None
+        self._source_sha256 = None
+
+        # Monotonic identity for in-memory ownership geometry. Diagnostics
+        # retain the revision they verified so an edit cannot leave an old
+        # clean verdict looking current. Listeners are weak: opening a viewer
+        # must not keep its session alive after the UI is closed.
+        self._geometry_revision = 0
+        self._geometry_revision_listeners = {}
+        self._next_geometry_revision_listener = 0
+
         # Material MCNP ID -> C material index mapping
         self._material_index_map: Dict[int, int] = {}
         self._mixture_names: Dict[int, str] = {}  # mixture_id -> name
@@ -2674,6 +3565,43 @@ class Model:
         self._sys = None
         # Cache keyed by (surface_id, positive) since sense is stored on node
         self._halfspace_node_cache: Dict[Tuple[int, bool], int] = {}
+
+    @property
+    def geometry_revision(self) -> int:
+        """Monotonic revision of cell-ownership geometry in this model."""
+        return self._geometry_revision
+
+    def _add_geometry_revision_listener(self, callback: Callable[[int], None]) -> int:
+        """Register a weak callback used by live views; return its removal token."""
+        self._next_geometry_revision_listener += 1
+        token = self._next_geometry_revision_listener
+        try:
+            reference = weakref.WeakMethod(callback)
+        except TypeError:
+            reference = weakref.ref(callback)
+        self._geometry_revision_listeners[token] = reference
+        return token
+
+    def _remove_geometry_revision_listener(self, token: int) -> None:
+        self._geometry_revision_listeners.pop(token, None)
+
+    def _mark_geometry_changed(self) -> None:
+        """Advance geometry identity and notify any live diagnostic sessions."""
+        self._geometry_revision += 1
+        dead = []
+        for token, reference in tuple(self._geometry_revision_listeners.items()):
+            callback = reference()
+            if callback is None:
+                dead.append(token)
+            else:
+                try:
+                    callback(self._geometry_revision)
+                except Exception:
+                    # A presentation listener must never turn a completed
+                    # native geometry mutation into an apparent failure.
+                    pass
+        for token in dead:
+            self._geometry_revision_listeners.pop(token, None)
 
     def _ensure_sys(self):
         """Ensure internal C system exists."""
@@ -3010,6 +3938,7 @@ class Model:
         for surface in region.get_surfaces():
             self._surfaces[surface.id] = surface
 
+        self._mark_geometry_changed()
         return Cell(self, index)
 
     def insert_component(self, cells: Sequence[Mapping[str, Any]], *,
@@ -3247,6 +4176,7 @@ class Model:
             self._names.pop(cell_id, None)
             self._remove_cell_importance(cell_id)
             self._regions.pop(cell_id, None)
+            self._mark_geometry_changed()
 
     def update_cell(self, cell_id: int,
                     material: Optional[Union[int, Material]] = None,

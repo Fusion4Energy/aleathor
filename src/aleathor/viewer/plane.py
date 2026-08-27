@@ -88,3 +88,24 @@ class SlicePlane:
             origin[1] + float(u) * right[1] + float(v) * up[1],
             origin[2] + float(u) * right[2] + float(v) * up[2],
         )
+
+    def from_world(self, point: Vec3) -> Tuple[float, float, float]:
+        """Return slice ``(u, v, normal_distance)`` for a world point."""
+        x, y, z = (float(value) for value in point)
+        if self.axis == "z":
+            return x, y, z - self.value
+        if self.axis == "y":
+            return x, z, y - self.value
+        if self.axis == "x":
+            return y, z, x - self.value
+        if self.origin is None or self.normal is None:
+            raise ValueError("arbitrary plane requires origin and normal")
+        normal = _normalize(self.normal)
+        up = _normalize(self.up or (0.0, 0.0, 1.0))
+        right = _cross(up, normal)
+        if _norm(right) <= 1e-15:
+            raise ValueError("up vector cannot be parallel to normal")
+        right = _normalize(right)
+        up = _normalize(_cross(normal, right))
+        relative = (x - self.origin[0], y - self.origin[1], z - self.origin[2])
+        return _dot(relative, right), _dot(relative, up), _dot(relative, normal)

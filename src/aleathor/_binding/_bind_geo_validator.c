@@ -522,6 +522,7 @@ static int parse_transition_slice_options(
     PARSE_SCREEN_U64(max_active_boundary_tests);
     PARSE_SCREEN_U64(max_critical_probes);
     PARSE_SCREEN_U64(max_critical_findings);
+    PARSE_SCREEN_U64(max_critical_boundary_evidence);
     PARSE_SCREEN_U64(max_curve_pairs);
     PARSE_SCREEN_U64(max_critical_sector_witnesses);
 #undef PARSE_SCREEN_U64
@@ -587,6 +588,12 @@ static int parse_transition_slice_options(
         if (truth < 0) return -1;
         options->enable_critical_refinement = truth;
     }
+    PyObject* full_view = PyDict_GetItemString(opts, "critical_full_view");
+    if (full_view && full_view != Py_None) {
+        int truth = PyObject_IsTrue(full_view);
+        if (truth < 0) return -1;
+        options->critical_full_view = truth;
+    }
     return 0;
 }
 
@@ -644,58 +651,14 @@ static const char* transition_slice_tile_source_kind_name(
         return "coverage_component";
     case ALEA_TRANSITION_SLICE_TILE_SOURCE_REFINEMENT_FRONTIER:
         return "refinement_frontier";
+    case ALEA_TRANSITION_SLICE_TILE_SOURCE_FULL_VIEW:
+        return "full_view";
     }
     return "unknown";
 }
 
-static PyObject* AleaTHORSystem_transition_slice_screen(
-    AleaTHORSystemObject* self, PyObject* args, PyObject* kwds) {
-    PyObject *origin_obj, *normal_obj, *up_obj, *opts = NULL;
-    double u_min, u_max, v_min, v_max;
-    static char* kwlist[] = {
-        "origin", "normal", "up", "u_min", "u_max", "v_min", "v_max",
-        "options", NULL
-    };
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOdddd|O", kwlist,
-            &origin_obj, &normal_obj, &up_obj,
-            &u_min, &u_max, &v_min, &v_max, &opts))
-        return NULL;
-    if (!self->sys) {
-        PyErr_SetString(PyExc_RuntimeError, "System not initialized");
-        return NULL;
-    }
-    double origin[3], normal[3], up[3];
-    if (transition_parse_vec3(origin_obj, "origin", origin) < 0 ||
-        transition_parse_vec3(normal_obj, "normal", normal) < 0 ||
-        transition_parse_vec3(up_obj, "up", up) < 0)
-        return NULL;
-    alea_transition_slice_options_t options;
-    if (parse_transition_slice_options(opts, &options) < 0) return NULL;
-    if (ensure_query_acceleration(self) < 0) return NULL;
-
-    alea_slice_view_t view;
-    alea_slice_view_init(&view, origin[0], origin[1], origin[2],
-                         normal[0], normal[1], normal[2],
-                         up[0], up[1], up[2],
-                         u_min, u_max, v_min, v_max);
-    alea_transition_slice_result_t* result =
-        alea_transition_slice_result_create();
-    if (!result) return PyErr_NoMemory();
-    int rc;
-    sighandler_func old_sigint = install_sigint();
-    Py_BEGIN_ALLOW_THREADS
-    rc = alea_transition_slice_screen(self->sys, &view, &options, result);
-    Py_END_ALLOW_THREADS
-    if (restore_sigint(old_sigint)) {
-        alea_transition_slice_result_destroy(result);
-        return NULL;
-    }
-    if (rc != 0) {
-        alea_transition_slice_result_destroy(result);
-        PyErr_SetString(PyExc_RuntimeError, alea_error());
-        return NULL;
-    }
-
+static PyObject* transition_slice_result_to_py(
+    alea_transition_slice_result_t* result) {
     size_t count = alea_transition_slice_finding_count(result);
     if (count > (size_t)PY_SSIZE_T_MAX) {
         alea_transition_slice_result_destroy(result);
@@ -1165,6 +1128,12 @@ static PyObject* AleaTHORSystem_transition_slice_screen(
                      PyLong_FromSize_t(stats.critical_findings)) < 0 ||
         dict_set_new(out, "omitted_critical_finding_count",
                      PyLong_FromSize_t(stats.omitted_critical_findings)) < 0 ||
+        dict_set_new(out, "critical_boundary_evidence_count",
+                     PyLong_FromSize_t(
+                         stats.critical_boundary_evidence)) < 0 ||
+        dict_set_new(out, "omitted_critical_boundary_evidence_count",
+                     PyLong_FromSize_t(
+                         stats.omitted_critical_boundary_evidence)) < 0 ||
         dict_set_new(out, "critical_curve_pair_candidate_count",
                      PyLong_FromSize_t(
                          stats.critical_curve_pair_candidates)) < 0 ||
@@ -1204,6 +1173,12 @@ static PyObject* AleaTHORSystem_transition_slice_screen(
         dict_set_new(out, "critical_pair_intersection_point_count",
                      PyLong_FromSize_t(
                          stats.critical_pair_intersection_points)) < 0 ||
+        dict_set_new(out, "critical_pair_algebraic_point_count",
+                     PyLong_FromSize_t(
+                         stats.critical_pair_algebraic_points)) < 0 ||
+        dict_set_new(out, "critical_pair_domain_rejection_count",
+                     PyLong_FromSize_t(
+                         stats.critical_pair_domain_rejections)) < 0 ||
         dict_set_new(out, "critical_sector_witness_count",
                      PyLong_FromSize_t(stats.critical_sector_witnesses)) < 0 ||
         dict_set_new(out, "critical_sector_gap_witness_count",
@@ -1360,6 +1335,52 @@ static PyObject* AleaTHORSystem_transition_slice_screen(
                 break;
             }
             PyObject* item = build_transition_dict(&finding.transition);
+            PyObject* boundary_pieces = PyList_New(
+                (Py_ssize_t)finding.boundary_piece_count);
+            if (!boundary_pieces) {
+                Py_XDECREF(item);
+                Py_DECREF(critical_findings); Py_DECREF(out); out = NULL;
+                break;
+            }
+            for (size_t piece_index = 0;
+                 piece_index < finding.boundary_piece_count;
+                 piece_index++) {
+                const alea_transition_slice_boundary_piece_t* piece =
+                    &finding.boundary_pieces[piece_index];
+                PyObject* points = PyList_New((Py_ssize_t)piece->point_count);
+                if (!points) {
+                    Py_DECREF(boundary_pieces); Py_XDECREF(item);
+                    Py_DECREF(critical_findings); Py_DECREF(out); out = NULL;
+                    break;
+                }
+                for (size_t point_index = 0;
+                     point_index < piece->point_count; point_index++) {
+                    PyObject* point = Py_BuildValue(
+                        "(dd)", piece->uv[point_index][0],
+                                piece->uv[point_index][1]);
+                    if (!point) {
+                        Py_DECREF(points); Py_DECREF(boundary_pieces);
+                        Py_XDECREF(item); Py_DECREF(critical_findings);
+                        Py_DECREF(out); out = NULL;
+                        break;
+                    }
+                    PyList_SET_ITEM(points, (Py_ssize_t)point_index, point);
+                }
+                if (!out) break;
+                PyObject* piece_item = Py_BuildValue(
+                    "{s:i,s:I,s:N}",
+                    "surface_id", piece->surface_id,
+                    "role_flags", piece->role_flags,
+                    "uv_points", points);
+                if (!piece_item) {
+                    Py_DECREF(boundary_pieces); Py_XDECREF(item);
+                    Py_DECREF(critical_findings); Py_DECREF(out); out = NULL;
+                    break;
+                }
+                PyList_SET_ITEM(boundary_pieces,
+                                (Py_ssize_t)piece_index, piece_item);
+            }
+            if (!out) break;
             if (!item ||
                 dict_set_new(item, "tile_index",
                              PyLong_FromSize_t(finding.tile_index)) < 0 ||
@@ -1382,8 +1403,17 @@ static PyObject* AleaTHORSystem_transition_slice_screen(
                 dict_set_new(item, "probe_direction",
                              geom_vec3(finding.direction)) < 0 ||
                 dict_set_new(item, "probe_radius",
-                             PyFloat_FromDouble(finding.radius)) < 0) {
+                             PyFloat_FromDouble(finding.radius)) < 0 ||
+                dict_set_new(item, "boundary_evidence_truncated",
+                             PyBool_FromLong(
+                                 finding.boundary_evidence_truncated)) < 0) {
                 Py_XDECREF(item);
+                Py_DECREF(boundary_pieces);
+                Py_DECREF(critical_findings); Py_DECREF(out); out = NULL;
+                break;
+            }
+            if (dict_set_new(item, "boundary_pieces", boundary_pieces) < 0) {
+                Py_DECREF(item);
                 Py_DECREF(critical_findings); Py_DECREF(out); out = NULL;
                 break;
             }
@@ -1397,6 +1427,187 @@ static PyObject* AleaTHORSystem_transition_slice_screen(
     }
     alea_transition_slice_result_destroy(result);
     return out;
+}
+
+static PyObject* AleaTHORSystem_transition_slice_screen(
+    AleaTHORSystemObject* self, PyObject* args, PyObject* kwds) {
+    PyObject *origin_obj, *normal_obj, *up_obj, *opts = NULL;
+    double u_min, u_max, v_min, v_max;
+    static char* kwlist[] = {
+        "origin", "normal", "up", "u_min", "u_max", "v_min", "v_max",
+        "options", NULL
+    };
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOdddd|O", kwlist,
+            &origin_obj, &normal_obj, &up_obj,
+            &u_min, &u_max, &v_min, &v_max, &opts))
+        return NULL;
+    if (!self->sys) {
+        PyErr_SetString(PyExc_RuntimeError, "System not initialized");
+        return NULL;
+    }
+    double origin[3], normal[3], up[3];
+    if (transition_parse_vec3(origin_obj, "origin", origin) < 0 ||
+        transition_parse_vec3(normal_obj, "normal", normal) < 0 ||
+        transition_parse_vec3(up_obj, "up", up) < 0)
+        return NULL;
+    alea_transition_slice_options_t options;
+    if (parse_transition_slice_options(opts, &options) < 0) return NULL;
+    if (ensure_query_acceleration(self) < 0) return NULL;
+
+    alea_slice_view_t view;
+    alea_slice_view_init(&view, origin[0], origin[1], origin[2],
+                         normal[0], normal[1], normal[2],
+                         up[0], up[1], up[2],
+                         u_min, u_max, v_min, v_max);
+    alea_transition_slice_result_t* result =
+        alea_transition_slice_result_create();
+    if (!result) return PyErr_NoMemory();
+    int rc;
+    sighandler_func old_sigint = install_sigint();
+    Py_BEGIN_ALLOW_THREADS
+    rc = alea_transition_slice_screen(self->sys, &view, &options, result);
+    Py_END_ALLOW_THREADS
+    if (restore_sigint(old_sigint)) {
+        alea_transition_slice_result_destroy(result);
+        return NULL;
+    }
+    if (rc != 0) {
+        alea_transition_slice_result_destroy(result);
+        PyErr_SetString(PyExc_RuntimeError, alea_error());
+        return NULL;
+    }
+    return transition_slice_result_to_py(result);
+}
+
+static PyObject* AleaTHORSystem_transition_slice_screen_batch(
+    AleaTHORSystemObject* self, PyObject* args, PyObject* kwds) {
+    PyObject *origin_obj, *normal_obj, *up_obj, *bounds_obj, *opts = NULL;
+    Py_ssize_t requested_workers = 0;
+    unsigned long long max_parallel_scratch_bytes = 0;
+    static char* kwlist[] = {
+        "origin", "normal", "up", "bounds", "options",
+        "requested_workers", "max_parallel_scratch_bytes", NULL
+    };
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OOOO|OnK", kwlist,
+            &origin_obj, &normal_obj, &up_obj, &bounds_obj, &opts,
+            &requested_workers, &max_parallel_scratch_bytes))
+        return NULL;
+    if (!self->sys) {
+        PyErr_SetString(PyExc_RuntimeError, "System not initialized");
+        return NULL;
+    }
+    if (requested_workers < 0) {
+        PyErr_SetString(PyExc_ValueError,
+                        "requested_workers must be non-negative");
+        return NULL;
+    }
+    double origin[3], normal[3], up[3];
+    if (transition_parse_vec3(origin_obj, "origin", origin) < 0 ||
+        transition_parse_vec3(normal_obj, "normal", normal) < 0 ||
+        transition_parse_vec3(up_obj, "up", up) < 0)
+        return NULL;
+    alea_transition_slice_options_t options;
+    if (parse_transition_slice_options(opts, &options) < 0) return NULL;
+    if (ensure_query_acceleration(self) < 0) return NULL;
+
+    PyObject* bounds = PySequence_Fast(
+        bounds_obj, "bounds must be a sequence of four-number sequences");
+    if (!bounds) return NULL;
+    Py_ssize_t page_count_py = PySequence_Fast_GET_SIZE(bounds);
+    size_t page_count = (size_t)page_count_py;
+    alea_slice_view_t* views = page_count
+        ? PyMem_Calloc(page_count, sizeof(*views)) : NULL;
+    alea_transition_slice_result_t** results = page_count
+        ? PyMem_Calloc(page_count, sizeof(*results)) : NULL;
+    if (page_count && (!views || !results)) {
+        Py_DECREF(bounds); PyMem_Free(views); PyMem_Free(results);
+        return PyErr_NoMemory();
+    }
+    int parse_failed = 0;
+    for (size_t page = 0; page < page_count; page++) {
+        PyObject* item = PySequence_Fast(
+            PySequence_Fast_GET_ITEM(bounds, (Py_ssize_t)page),
+            "each page bound must contain four numbers");
+        if (!item) { parse_failed = 1; break; }
+        if (PySequence_Fast_GET_SIZE(item) != 4) {
+            Py_DECREF(item);
+            PyErr_SetString(PyExc_ValueError,
+                            "each page bound must contain four numbers");
+            parse_failed = 1;
+            break;
+        }
+        double values[4];
+        for (size_t i = 0; i < 4; i++) {
+            values[i] = PyFloat_AsDouble(PySequence_Fast_GET_ITEM(
+                item, (Py_ssize_t)i));
+            if (PyErr_Occurred()) { parse_failed = 1; break; }
+        }
+        Py_DECREF(item);
+        if (parse_failed) break;
+        alea_slice_view_init(&views[page], origin[0], origin[1], origin[2],
+                             normal[0], normal[1], normal[2],
+                             up[0], up[1], up[2],
+                             values[0], values[1], values[2], values[3]);
+        results[page] = alea_transition_slice_result_create();
+        if (!results[page]) { PyErr_NoMemory(); parse_failed = 1; break; }
+    }
+    Py_DECREF(bounds);
+    if (parse_failed) {
+        for (size_t page = 0; page < page_count; page++)
+            alea_transition_slice_result_destroy(results[page]);
+        PyMem_Free(results); PyMem_Free(views);
+        return NULL;
+    }
+
+    alea_transition_slice_batch_stats_t stats;
+    int rc;
+    sighandler_func old_sigint = install_sigint();
+    Py_BEGIN_ALLOW_THREADS
+    rc = alea_transition_slice_screen_batch(
+        self->sys, views, page_count, &options,
+        (size_t)requested_workers, (uint64_t)max_parallel_scratch_bytes,
+        results, &stats);
+    Py_END_ALLOW_THREADS
+    PyMem_Free(views);
+    if (restore_sigint(old_sigint)) rc = -1;
+    if (rc != 0) {
+        for (size_t page = 0; page < page_count; page++)
+            alea_transition_slice_result_destroy(results[page]);
+        PyMem_Free(results);
+        if (!PyErr_Occurred())
+            PyErr_SetString(PyExc_RuntimeError, alea_error());
+        return NULL;
+    }
+    PyObject* pages = PyList_New(page_count_py);
+    if (!pages) {
+        for (size_t page = 0; page < page_count; page++)
+            alea_transition_slice_result_destroy(results[page]);
+        PyMem_Free(results);
+        return NULL;
+    }
+    for (size_t page = 0; page < page_count; page++) {
+        PyObject* converted = transition_slice_result_to_py(results[page]);
+        results[page] = NULL;
+        if (!converted) {
+            for (size_t later = page + 1; later < page_count; later++)
+                alea_transition_slice_result_destroy(results[later]);
+            Py_DECREF(pages); PyMem_Free(results);
+            return NULL;
+        }
+        PyList_SET_ITEM(pages, (Py_ssize_t)page, converted);
+    }
+    PyMem_Free(results);
+    return Py_BuildValue(
+        "{s:N,s:n,s:n,s:n,s:n,s:K,s:K}",
+        "pages", pages,
+        "page_count", (Py_ssize_t)stats.page_count,
+        "completed_page_count", (Py_ssize_t)stats.completed_page_count,
+        "requested_workers", (Py_ssize_t)stats.requested_workers,
+        "actual_workers", (Py_ssize_t)stats.actual_workers,
+        "reserved_scratch_bytes_per_worker",
+            (unsigned long long)stats.reserved_scratch_bytes_per_worker,
+        "reserved_parallel_scratch_bytes",
+            (unsigned long long)stats.reserved_parallel_scratch_bytes);
 }
 
 static PyObject* AleaTHORSystem_check_transition(

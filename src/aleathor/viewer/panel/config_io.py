@@ -14,7 +14,9 @@ not let them mutate a live viewer as a side effect of reading a file.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+import tempfile
 from typing import Any, Dict, Union
 
 from ..config import ViewConfig
@@ -37,9 +39,40 @@ def read_json(path: PathLike) -> Any:
 
 
 def write_json(path: PathLike, data: Dict[str, Any]) -> None:
-    with open(path, "w", encoding="utf-8") as output:
-        json.dump(data, output, indent=2, sort_keys=True)
-        output.write("\n")
+    """Atomically replace a JSON document after flushing complete contents."""
+    destination = Path(path)
+    temporary = None
+    try:
+        descriptor, temporary = tempfile.mkstemp(
+            prefix=".{}.".format(destination.name), suffix=".tmp",
+            dir=str(destination.parent))
+        with os.fdopen(descriptor, "w", encoding="utf-8") as output:
+            json.dump(data, output, indent=2, sort_keys=True)
+            output.write("\n")
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, destination)
+        temporary = None
+        try:
+            directory = os.open(destination.parent, os.O_RDONLY)
+        except OSError:
+            directory = None
+        if directory is not None:
+            try:
+                try:
+                    os.fsync(directory)
+                except OSError:
+                    # Some filesystems/platforms cannot fsync directories; the
+                    # file content was still flushed before the atomic replace.
+                    pass
+            finally:
+                os.close(directory)
+    finally:
+        if temporary is not None:
+            try:
+                os.unlink(temporary)
+            except FileNotFoundError:
+                pass
 
 
 def save_view_config(path: PathLike, config: ViewConfig) -> None:

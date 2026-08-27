@@ -189,6 +189,22 @@ class FrontendContext:
         return "retained_until_attached"
 
     @property
+    def panel_notebook_comms(self) -> str | None:
+        """Select Panel's live widget transport for an in-kernel notebook.
+
+        Panel's default notebook MIME bundle can render a visually complete
+        but disconnected document in editor frontends. In that state local
+        accordion JavaScript still works, while button events and Python-side
+        source updates never cross the browser/kernel boundary. The
+        jupyter-bokeh widget transport is already a viewer dependency; VS Code
+        needs Panel's display workaround on top of that same transport.
+        """
+        if (self.capabilities.runtime != "notebook" or
+                not self.capabilities.notebook_push):
+            return None
+        return "vscode" if self.capabilities.host_hint == "vscode" else "ipywidgets"
+
+    @property
     def browser_capabilities_reported(self) -> bool:
         """Whether a browser (or explicit integration) supplied capabilities."""
         return self._browser_capabilities_reported

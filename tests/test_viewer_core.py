@@ -5,12 +5,91 @@
 """Tests for the shared viewer core and Panel/Bokeh interactive viewer."""
 
 
+def _lost_particle_viewer_report():
+    return {
+        "schema": "aleathor.mcnp-lost-particle-analysis.v1",
+        "summary": {
+            "record_count": 3,
+            "confirmed_geometry_error_count": 2,
+            "diagnosis_kind_counts": {
+                "confirmed_geometry_error": 2,
+                "reported_state_mismatch": 1,
+            },
+            "transition_kind_counts": {
+                "gap": 2,
+                "ambiguous_boundary": 1,
+            },
+        },
+        "records": [{
+            "record_index": 0,
+            "history_number": 101,
+            "point": (1.0, 2.0, 3.0),
+            "event_log": {
+                "world_point": (5.0, 6.0, 7.0),
+                "world_direction": (1.0, 0.0, 0.0),
+            },
+            "occurrence_reconstruction": {
+                "status": "resolved_consistent",
+                "ancestor_cell_ids": [10, 11],
+            },
+        }, {
+            "record_index": 1,
+            "history_number": 102,
+            "point": (1.1, 2.0, 3.0),
+        }, {
+            "record_index": 2,
+            "history_number": 103,
+            "point": (9.0, 8.0, 7.0),
+            "event_log": {"world_point": (4.0, 3.0, 2.0)},
+            "occurrence_reconstruction": {
+                "status": "ambiguous_occurrence",
+            },
+        }],
+        "groups": [{
+            "group_index": 0,
+            "diagnosis_kind": "confirmed_geometry_error",
+            "diagnosis_subtype": "gap",
+            "geometry_error": True,
+            "kind": "gap",
+            "universe_id": 7,
+            "current_cell_id": 20,
+            "after_cell_id": -1,
+            "surface_id": 72,
+            "record_indices": [0, 1],
+            "history_numbers": [101, 102],
+            "representative_record_index": 1,
+            "record_count": 2,
+            "occurrence_status_counts": {
+                "resolved_consistent": 1,
+                "not_available": 1,
+            },
+        }, {
+            "group_index": 1,
+            "diagnosis_kind": "reported_state_mismatch",
+            "diagnosis_subtype": "reported_cell_contains_neither_side",
+            "geometry_error": None,
+            "kind": "ambiguous_boundary",
+            "universe_id": 9,
+            "current_cell_id": 30,
+            "after_cell_id": -1,
+            "surface_id": 73,
+            "record_indices": [2],
+            "history_numbers": [103],
+            "representative_record_index": 2,
+            "record_count": 1,
+            "occurrence_status_counts": {"ambiguous_occurrence": 1},
+        }],
+    }
+
+
 def test_slice_plane_axis_mapping():
     from aleathor.viewer import SlicePlane
 
     assert SlicePlane.from_axis("z", 3.0).to_world(1.0, 2.0) == (1.0, 2.0, 3.0)
     assert SlicePlane.from_axis("y", 3.0).to_world(1.0, 2.0) == (1.0, 3.0, 2.0)
     assert SlicePlane.from_axis("x", 3.0).to_world(1.0, 2.0) == (3.0, 1.0, 2.0)
+    assert SlicePlane.from_axis("z", 3.0).from_world((1.0, 2.0, 5.0)) == \
+        (1.0, 2.0, 2.0)
 
 
 def test_panel_geometry_helpers_and_viewer_api():
@@ -44,6 +123,47 @@ def test_panel_styles_follow_vscode_and_system_color_themes():
     assert "@media (prefers-color-scheme: dark)" in css
     assert "overflow-y: auto" in css
     assert "min-height: max-content" in css
+
+
+def test_lost_particle_report_presentation_groups_and_filters():
+    from aleathor.viewer.panel.presentation import (
+        lost_particle_group_catalog, lost_particle_group_detail,
+        lost_particle_summary_text)
+
+    report = _lost_particle_viewer_report()
+    summary = lost_particle_summary_text(report)
+    all_rows = lost_particle_group_catalog(report)
+    confirmed = lost_particle_group_catalog(
+        report, finding_filter="Confirmed errors")
+    review = lost_particle_group_catalog(
+        report, finding_filter="Needs review", search="30")
+
+    assert "3 records" in summary
+    assert "2 confirmed geometry errors" in summary
+    assert all_rows["group_index"] == [0, 1]
+    assert all_rows["placement"] == ["1 resolved, 1 local-only", "1 ambiguous"]
+    assert confirmed["group_index"] == [0]
+    assert review["group_index"] == [1]
+    detail = lost_particle_group_detail(report, 0)
+    assert "Gap · 2 occurrence(s)" in detail
+    assert "Representative record:** `0`" in detail
+    assert "World witness:** `(5, 6, 7)`" in detail
+    assert "Hierarchy:** `10 → 11`" in detail
+
+
+def test_standalone_lost_particle_report_validates_input():
+    import pytest
+
+    from aleathor.viewer import lost_particle_report_view
+
+    report = _lost_particle_viewer_report()
+    component = lost_particle_report_view(report)
+    assert component.report is report
+    with pytest.raises(ValueError, match="not an analyzed"):
+        lost_particle_report_view({"schema": "wrong"})
+    with pytest.raises(TypeError, match="mapping"):
+        lost_particle_report_view("outp")
+    component.close()
 
 
 def test_render_service_returns_rgba_image(simple_model, bounds_xy):
@@ -402,6 +522,27 @@ def test_panel_config_io_round_trips_versioned_configuration(simple_model, tmp_p
     assert load_view_config(path, defaults=config) == config
 
 
+def test_atomic_json_write_preserves_existing_document_on_interruption(
+        tmp_path, monkeypatch):
+    import pytest
+
+    from aleathor.viewer.panel import config_io
+
+    destination = tmp_path / "checkpoint.json"
+    destination.write_text('{"previous": true}\n')
+
+    def interrupted_dump(_data, output, **_kwargs):
+        output.write('{"replacement":')
+        raise RuntimeError("interrupted")
+
+    monkeypatch.setattr(config_io.json, "dump", interrupted_dump)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        config_io.write_json(destination, {"replacement": True})
+
+    assert destination.read_text() == '{"previous": true}\n'
+    assert list(tmp_path.glob(".checkpoint.json.*.tmp")) == []
+
+
 def test_panel_filtering_masks_cached_result_without_rendering(simple_model):
     from aleathor.viewer import SliceViewer
     from aleathor.viewer.panel.filtering import apply_filter
@@ -534,12 +675,38 @@ def test_panel_diagnostic_data_marks_witnesses_and_coalesces_provisional_tiles()
 
     assert data["markers"]["x"] == [2.5, 3.5]
     assert data["markers"]["y"] == [1.5, 3.5]
-    assert data["markers"]["color"] == ["#ff3d3d", "#ffd54f"]
+    assert data["markers"]["color"] == ["#d81b60", "#fdd835"]
+    assert data["markers"]["marker"] == ["diamond", "circle"]
     assert data["provisional"] == {
         "left": [0.0], "right": [2.0], "bottom": [0.0], "top": [2.0],
         "scope": ["viewport"],
     }
     assert data["markers"]["component_index"] == [0, 1]
+
+
+def test_selected_component_outline_uses_retained_pixel_extent_only():
+    from aleathor.viewer.panel.presentation import selected_component_outline_data
+
+    grid = {
+        "normal": (0.0, 0.0, 1.0),
+        "x_min": -4.0, "x_max": 4.0,
+        "y_min": -2.0, "y_max": 2.0,
+        "nx": 8, "ny": 4,
+    }
+    report = {"components": [{
+        "category": "overlap", "evidence_level": "confirmed_extent",
+        "pixel_bounds": (2, 4, 1, 2), "pixel_count": 6,
+    }]}
+
+    data = selected_component_outline_data(report, grid, 0)
+
+    assert data == {
+        "left": [-2.0], "right": [1.0],
+        "bottom": [-1.0], "top": [1.0],
+        "color": ["#d81b60"],
+        "label": ["Selected overlap component extent · 6 retained pixels"],
+    }
+    assert selected_component_outline_data(report, grid, 2)["left"] == []
 
 
 def test_panel_diagnostic_component_text_reports_only_bounded_evidence():
@@ -588,11 +755,12 @@ def test_panel_critical_findings_are_boundary_markers_with_exact_details():
     repeated = dict(finding, uv=(-209.216, 742.423), point_index=2)
     data = critical_finding_data({"critical_findings": [finding, repeated]})
 
-    assert data["x"] == [-209.215343151, -209.216]
-    assert data["y"] == [742.422296618, 742.423]
-    assert data["finding_index"] == [0, 1]
-    assert data["color"] == ["#29b6f6", "#29b6f6"]
-    assert data["support_count"] == [2, 2]
+    assert data["x"] == [-209.215343151]
+    assert data["y"] == [742.422296618]
+    assert data["finding_index"] == [0]
+    assert data["color"] == ["#fb8c00"]
+    assert data["marker"] == ["x"]
+    assert data["support_count"] == [2]
     assert "U167 · C139259 → C140583 · S140476" in data["label"][0]
     assert "2 exact witnesses" in data["label"][0]
 
@@ -605,6 +773,399 @@ def test_panel_critical_findings_are_boundary_markers_with_exact_details():
     assert "Occurrence:** O123 / UO45" in text
 
 
+def test_panel_diagnostic_filter_and_verdict_keep_incomplete_distinct_from_clean():
+    from aleathor.viewer.panel.presentation import (
+        critical_finding_data, diagnostic_summary_text)
+
+    findings = [{
+        "category": "transition", "subtype": "non_adjacent_transition",
+        "complete": True, "uv": (1.0, 2.0), "current_cell_id": 1,
+        "after_cell_id": 2, "universe_id": 0, "primary_surface_id": 3,
+    }, {
+        "category": "overlap", "subtype": "overlap", "complete": True,
+        "uv": (3.0, 4.0), "current_cell_id": 4, "after_cell_id": 5,
+        "universe_id": 0, "primary_surface_id": 6,
+    }]
+    transitions = {"critical_findings": findings,
+                   "verification_complete": True}
+
+    filtered = critical_finding_data(
+        transitions, finding_filter="Transitions")
+    assert filtered["finding_index"] == [0]
+    assert filtered["marker"] == ["x"]
+
+    complete = diagnostic_summary_text(
+        {"components": [], "incomplete": False},
+        {"critical_findings": [], "verification_complete": True})
+    incomplete = diagnostic_summary_text(
+        {"components": [], "incomplete": True},
+        {"critical_findings": [], "verification_complete": False})
+    assert "Screen complete" in complete
+    assert "full 2D arrangement not yet verified" in complete
+    assert "clean verdict is unavailable" in incomplete
+
+    verified = diagnostic_summary_text(
+        {"components": [], "incomplete": False},
+        {"critical_findings": [], "verification_complete": True,
+         "verification_scope": "full_view", "arrangement_complete": True,
+         "occurrence_enumeration_complete": True})
+    assert "2D arrangement verified · no geometry errors found" in verified
+
+
+def test_arrangement_completion_map_compacts_implicit_queue_and_prioritizes_risk():
+    from aleathor.viewer.panel.presentation import arrangement_completion_data
+
+    report = {
+        "verification_scope": "full_view",
+        "verification_plan": {
+            "bounds": (0.0, 4.0, 0.0, 2.0),
+            "grid_shape": (4, 2),
+        },
+        "arrangement_next_base_tile_offset": 5,
+        "critical_tiles": [{
+            "uv_min": (0.0, 0.0), "uv_max": (1.0, 1.0),
+            "complete": True, "subdivision_depth": 0,
+        }, {
+            "uv_min": (1.0, 0.0), "uv_max": (2.0, 1.0),
+            "complete": False, "subdivided": True,
+            "subdivision_depth": 0,
+        }, {
+            "uv_min": (1.0, 0.0), "uv_max": (1.5, 0.5),
+            "complete": False, "subdivision_depth": 1,
+            "native_stop_reason": "unsupported_curve",
+        }],
+        "arrangement_pending_tiles": [{
+            "uv_min": (1.5, 0.0), "uv_max": (2.0, 0.5),
+            "subdivision_depth": 1,
+        }],
+    }
+
+    data = arrangement_completion_data(report)
+
+    assert data["status"] == [
+        "subdivided", "incomplete", "queued", "queued", "verified"]
+    assert data["left"][3:] == [1.0, 0.0]
+    assert data["right"][3:] == [4.0, 1.0]
+    assert data["bottom"][3:] == [1.0, 0.0]
+    assert data["top"][3:] == [2.0, 1.0]
+    assert data["map_truncated"] == [False] * 5
+
+    bounded = arrangement_completion_data(report, maximum=2)
+    assert bounded["status"] == ["subdivided", "incomplete"]
+    assert bounded["map_truncated"] == [True, True]
+
+
+def test_arrangement_completion_map_compacts_centre_out_suffix_to_four_bands():
+    from aleathor.viewer.panel.presentation import arrangement_completion_data
+
+    data = arrangement_completion_data({
+        "verification_scope": "full_view",
+        "verification_plan": {
+            "bounds": (0.0, 4.0, 0.0, 4.0),
+            "grid_shape": (4, 4),
+            "ordering": "center_out_rows_then_columns",
+        },
+        # Physical row 1 is complete. On physical row 2, centre columns 1
+        # and 2 are complete. The untouched suffix is therefore the two outer
+        # rows plus the left/right bands of the partial row.
+        "arrangement_next_base_tile_offset": 6,
+    })
+
+    assert data["status"] == ["queued"] * 4
+    assert list(zip(data["left"], data["right"],
+                    data["bottom"], data["top"])) == [
+        (0.0, 4.0, 0.0, 1.0),
+        (0.0, 4.0, 3.0, 4.0),
+        (0.0, 1.0, 2.0, 3.0),
+        (3.0, 4.0, 2.0, 3.0),
+    ]
+
+
+def test_full_view_diagnostic_summary_reports_arrangement_receipt():
+    from aleathor.viewer.panel.presentation import diagnostic_summary_text
+
+    text = diagnostic_summary_text(
+        {"components": [], "incomplete": False},
+        {"critical_findings": [], "verification_complete": False,
+         "verification_scope": "full_view",
+         "verified_arrangement_page_count": 7,
+         "subdivided_verification_page_count": 2,
+         "incomplete_verification_page_count": 1,
+         "verification_tiles_queued": 11})
+
+    assert "7 completed" in text
+    assert "2 subdivided" in text
+    assert "1 terminal incomplete" in text
+    assert "11 queued" in text
+
+
+def test_diagnostic_result_catalog_groups_sorts_filters_and_caps():
+    from aleathor.viewer.panel.presentation import diagnostic_result_catalog
+
+    report = {"components": [{
+        "category": "overlap", "evidence_level": "confirmed_extent",
+        "owner_cell_ids": [7, 8], "pixel_count": 12,
+        "explanation": {"cells": [{"cell_id": 7, "universe_id": 4}]},
+    }, {
+        "category": "gap", "evidence_level": "inconclusive",
+        "owner_cell_ids": [], "pixel_count": 3,
+    }]}
+    transition = {
+        "category": "transition", "subtype": "non_adjacent_transition",
+        "complete": True, "universe_id": 167, "current_cell_id": 139259,
+        "after_cell_id": 140583, "primary_surface_id": 140476,
+        "source_surface_id": 140476, "uv": (0.0, 0.0),
+    }
+    transitions = {"critical_findings": [
+        transition, dict(transition, uv=(0.1, 0.1))]}
+
+    catalog = diagnostic_result_catalog(
+        report, transitions, sort_by="Severity", maximum=2)
+    assert catalog["total"] == 3
+    assert catalog["omitted"] == 1
+    assert [row["kind"] for row in catalog["rows"]] == ["overlap", "transition"]
+    assert catalog["rows"][1]["witness_count"] == 2
+    assert "C139259 → C140583 · S140476" in catalog["rows"][1]["label"]
+
+    unresolved = diagnostic_result_catalog(
+        report, transitions, finding_filter="Unresolved")
+    assert unresolved["total"] == 1
+    assert unresolved["rows"][0]["source"] == "coverage"
+    assert unresolved["rows"][0]["complete"] is False
+
+
+def test_bokeh_diagnostic_navigator_selection_and_focus_are_presentation_only(
+        simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.plot import BokehSlicePlot
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(16, 16)))
+    session.apply(record_history=False)
+    finding = {
+        "category": "transition", "subtype": "non_adjacent_transition",
+        "complete": True, "universe_id": 0, "current_cell_id": 1,
+        "after_cell_id": 2, "primary_surface_id": 3,
+        "source_surface_id": 3, "uv": (0.0, 0.0),
+        "probe_direction": (1.0, 0.0, 0.0), "probe_radius": 0.01,
+        "verification_tile_index": 0,
+        "boundary_pieces": [{
+            "surface_id": 3, "roles": ("source", "primary"),
+            "uv_points": ((-0.1, 0.0), (0.1, 0.0)),
+        }],
+    }
+    session.transition_diagnostic_report = {
+        "critical_findings": [finding],
+        "critical_tiles": [{"uv_min": (-0.1, -0.2),
+                            "uv_max": (0.1, 0.2), "complete": True}],
+        "verification_scope": "full_view",
+        "verification_plan": {
+            "bounds": (-0.1, 0.1, -0.2, 0.2), "grid_shape": (1, 1)},
+        "arrangement_next_base_tile_offset": 1,
+    }
+    session.diagnostic_grid = {
+        "normal": (0.0, 0.0, 1.0),
+        "x_min": -1.0, "x_max": 1.0, "y_min": -1.0, "y_max": 1.0,
+        "nx": 4, "ny": 4,
+    }
+    session.diagnostic_report = {"components": [{
+        "category": "overlap", "evidence_level": "confirmed_extent",
+        "representative": {"pixel": (1, 1)},
+        "pixel_bounds": (1, 2, 1, 2), "pixel_count": 4,
+    }]}
+    plot = BokehSlicePlot(session)
+    plot.show()
+    original_bounds = session.committed_config.bounds
+
+    session.select_diagnostic_result("coverage", 0, focus=False)
+    plot.sync_diagnostic_selection()
+    assert plot.selected_component_outline.data["left"] == [-0.5]
+    assert plot.selected_component_outline.data["right"] == [0.5]
+
+    session.select_diagnostic_result("critical", 0, focus=True)
+    plot.sync_diagnostic_selection()
+    plot.focus_bounds(session.diagnostic_focus_bounds)
+
+    assert plot.critical_diagnostics.selected.indices == [0]
+    assert plot.diagnostics.selected.indices == []
+    assert plot.selected_evidence_witness.data["x"] == [0.0]
+    assert plot.selected_evidence_probe.data["x0"] == [-0.01]
+    assert plot.selected_evidence_probe.data["x1"] == [0.01]
+    assert plot.selected_evidence_points.data["label"] == [
+        "Before-side probe", "After-side probe"]
+    assert plot.selected_evidence_tile.data["left"] == [-0.1]
+    assert plot.selected_evidence_boundary.data["xs"] == [[-0.1, 0.1]]
+    assert plot.selected_evidence_boundary.data["label"] == [
+        "S3 · source/primary active boundary"]
+    assert plot.selected_component_outline.data["left"] == []
+    assert plot.arrangement_completion.data["status"] == ["verified"]
+    assert (plot.figure.x_range.start, plot.figure.x_range.end,
+            plot.figure.y_range.start, plot.figure.y_range.end) == \
+        session.diagnostic_focus_bounds
+    assert session.committed_config.bounds == original_bounds
+
+
+def test_selected_critical_evidence_projects_world_probe_into_arbitrary_plane():
+    import pytest
+
+    from aleathor.viewer import SlicePlane
+    from aleathor.viewer.panel.presentation import selected_critical_evidence_data
+
+    plane = SlicePlane.from_arbitrary(
+        origin=(4.0, 5.0, 6.0), normal=(1.0, 0.0, 0.0),
+        up=(0.0, 0.0, 1.0))
+    report = {
+        "critical_findings": [{
+            "uv": (2.0, 3.0), "probe_direction": (0.0, 1.0, 0.0),
+            "probe_radius": 0.25, "verification_tile_index": 0,
+            "boundary_pieces": [{
+                "surface_id": 44, "role_flags": 5,
+                "uv_points": ((1.5, 3.0), (2.5, 3.0)),
+            }],
+        }],
+        "critical_tiles": [{"uv_min": (1.5, 2.5),
+                            "uv_max": (2.5, 3.5)}],
+    }
+
+    data = selected_critical_evidence_data(
+        report, 0, plane, display_span=10.0)
+
+    assert data["witness"]["x"] == [2.0]
+    assert data["probe"]["x0"] == pytest.approx([1.75])
+    assert data["probe"]["x1"] == pytest.approx([2.25])
+    assert data["probe"]["y0"] == pytest.approx([3.0])
+    assert data["direction"]["x1"] == pytest.approx([2.8])
+    assert data["tile"] == {
+        "left": [1.5], "right": [2.5], "bottom": [2.5], "top": [3.5],
+        "label": ["Retained verification tile 0"],
+    }
+    assert data["boundary"]["xs"] == [[1.5, 2.5]]
+    assert data["boundary"]["label"] == [
+        "S44 · source/connecting active boundary"]
+
+
+def test_selected_cell_overlay_uses_cached_cell_ids_without_resampling():
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from aleathor.viewer.panel.presentation import selected_cell_overlay_data
+
+    result = SimpleNamespace(
+        image_rgba=np.zeros((2, 3, 4), dtype=np.uint8),
+        extent=(-1.0, 2.0, -2.0, 0.0))
+    grid = {"cell_ids": np.array([7, 8, -1, 8, 7, 9], dtype=np.intc)}
+    data = selected_cell_overlay_data(
+        result, grid, {"current_cell_id": 7, "after_cell_id": 8})
+
+    rgba = data["image"][0].view(np.uint8).reshape((2, 3, 4))
+    ids = grid["cell_ids"].reshape((2, 3))
+    assert np.all(rgba[ids == 7] == (66, 165, 245, 82))
+    assert np.all(rgba[ids == 8] == (102, 187, 106, 82))
+    assert np.all(rgba[ids < 0] == 0)
+    assert data["x"] == [-1.0]
+    assert data["dh"] == [2.0]
+
+
+def test_session_exports_compact_grouped_diagnostic_receipt(simple_model, tmp_path):
+    import json
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(16, 16)))
+    finding = {
+        "category": "transition", "subtype": "non_adjacent_transition",
+        "complete": True, "uv": (1.0, 2.0), "world_point": (1.0, 2.0, 0.0),
+        "universe_id": 0, "current_cell_id": 1, "after_cell_id": 2,
+        "primary_surface_id": 3, "source_surface_id": 3,
+    }
+    session.diagnostic_report = {
+        "incomplete": False, "published_component_count": 0,
+        "provisional_pixels": 0, "components": []}
+    session.transition_diagnostic_report = {
+        "verification_complete": True, "critical_complete": True,
+        "critical_finding_count": 2,
+        "critical_findings": [finding, dict(finding, uv=(1.1, 2.1))]}
+    session.diagnostic_summary_text = "complete"
+    session.diagnostic_export_filename = str(tmp_path / "receipt")
+
+    session.export_diagnostic_receipt()
+
+    output = tmp_path / "receipt.json"
+    receipt = json.loads(output.read_text())
+    assert receipt["schema"] == "aleathor.slice-diagnostic-receipt.v2"
+    assert receipt["certification"]["state"] == "errors_found"
+    assert receipt["certification"]["analysis_complete"] is False
+    assert receipt["view"]["bounds"] == [-10.0, 10.0, -10.0, 10.0]
+    assert receipt["transition_receipt"]["critical_finding_count"] == 2
+    assert len(receipt["critical_finding_groups"]) == 1
+    assert receipt["critical_finding_groups"][0]["witness_count"] == 2
+    assert receipt["critical_finding_groups"][0]["witness_uv"] == [[1.0, 2.0], [1.1, 2.1]]
+    assert "exported" in session.status_text
+
+
+def test_diagnostic_model_identity_uses_native_counts_without_python_views():
+    from aleathor.viewer.panel.session import _diagnostic_model_identity
+
+    class Native:
+        cell_count = 450648
+        surface_count = 633916
+
+    class LargeModel:
+        title = "E-lite"
+        _sys = Native()
+
+        @property
+        def cells(self):
+            raise AssertionError("cell wrappers must not be materialized")
+
+        @property
+        def surfaces(self):
+            raise AssertionError("surface wrappers must not be materialized")
+
+    assert _diagnostic_model_identity(LargeModel()) == {
+        "kind": "runtime_counts", "title": "E-lite",
+        "cell_count": 450648, "surface_count": 633916,
+        "geometry_revision": 0}
+
+
+def test_diagnostic_model_identity_hashes_source_and_rejects_changes(tmp_path):
+    import hashlib
+    import pytest
+
+    from aleathor.viewer.panel.session import (
+        _diagnostic_model_identity, _file_stat_identity)
+
+    class Native:
+        cell_count = 2
+        surface_count = 3
+
+    class LoadedModel:
+        title = "loaded"
+        _sys = Native()
+        _source_format = "mcnp"
+        _source_sha256 = None
+
+    source = tmp_path / "model.mcnp"
+    source.write_bytes(b"loaded geometry\n")
+    model = LoadedModel()
+    model._source_path = str(source)
+    model._source_stat = _file_stat_identity(source)
+
+    assert _diagnostic_model_identity(model) == {
+        "kind": "source_sha256", "source_format": "mcnp",
+        "sha256": hashlib.sha256(b"loaded geometry\n").hexdigest(),
+        "cell_count": 2, "surface_count": 3, "geometry_revision": 0}
+
+    changed = LoadedModel()
+    changed._source_path = str(source)
+    changed._source_stat = _file_stat_identity(source)
+    source.write_bytes(b"changed geometry with a different size\n")
+    with pytest.raises(ValueError, match="changed after"):
+        _diagnostic_model_identity(changed)
+
+
 def test_session_selects_a_critical_finding_without_inventing_component_area(simple_model):
     from aleathor.viewer import SliceViewer
     from aleathor.viewer.panel.session import SliceSession
@@ -613,9 +1174,11 @@ def test_session_selects_a_critical_finding_without_inventing_component_area(sim
     finding = {
         "category": "overlap", "subtype": "overlap",
         "evidence_level": "sampled_point", "complete": True,
-        "universe_id": 0, "current_cell_id": 1, "after_cell_id": -1,
+        "universe_id": 0, "current_cell_id": 1, "after_cell_id": 2,
         "source_surface_id": 7, "primary_surface_id": 7,
         "uv": (0.0, 0.0), "world_point": (0.0, 0.0, 0.0),
+        "point": (1.0, 2.0, 3.0), "direction": (0.0, 1.0, 0.0),
+        "owner_cell_ids": [2],
         "tile_index": 0,
     }
     session.transition_diagnostic_report = {
@@ -632,6 +1195,16 @@ def test_session_selects_a_critical_finding_without_inventing_component_area(sim
     assert "overlap · overlap" in session.diagnostic_detail_text
     assert "Repeated exact-identity witnesses:** 2" in session.diagnostic_detail_text
     assert "Critical tile sources:** transition component 3" in session.diagnostic_detail_text
+    assert "ALEATHOR SLICE GEOMETRY DIAGNOSTIC" in \
+        session.diagnostic_selected_evidence_text
+    assert "universe_local_point=(1, 2, 3)" in \
+        session.diagnostic_selected_evidence_text
+    assert "universe_local_direction=(0, 1, 0)" in \
+        session.diagnostic_selected_evidence_text
+    assert "# C1 (current)" in session.diagnostic_selected_cards_text
+    assert "# C2 (after, after owner)" in session.diagnostic_selected_cards_text
+    assert "# S7 (source, primary)" in session.diagnostic_selected_cards_text
+    assert "normalized MCNP-style" in session.diagnostic_selected_cards_text
 
 
 def test_session_rechecks_selected_critical_finding_in_its_local_universe():
@@ -706,6 +1279,394 @@ def test_bounded_viewer_diagnostics_cap_the_fast_grid(simple_model):
     assert resolution[0] * resolution[1] <= 100
     assert resolution[0] / resolution[1] == 2.0
 
+
+def test_bounded_viewer_publishes_only_current_verification_progress(
+        simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(32, 32)))
+    session._diagnostic_generation = 4
+    session.diagnostic_running = True
+
+    session._publish_diagnostic_progress(4, 9, 57)
+    assert session.status_text == \
+        "Screen complete · verification page 9 of 57 completed…"
+    session._publish_diagnostic_progress(3, 10, 57)
+    assert session.status_text == \
+        "Screen complete · verification page 9 of 57 completed…"
+
+
+def test_viewer_full_arrangement_action_requires_screen_and_resumes_pages(
+        simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(16, 16)))
+    session.apply(record_history=False)
+
+    session.run_slice_arrangement_verification()
+    assert "Screen the visible slice" in session.status_text
+
+    config = session.committed_config
+    coarse = simple_model.analysis.screen_slice_transitions(
+        axis="z", value=0.0, bounds=config.bounds,
+        horizontal_rays=2, vertical_rays=2)
+    session.transition_diagnostic_report = coarse
+    session.diagnostic_report = {
+        "components": [], "incomplete": False,
+        "published_component_count": 0, "provisional_pixels": 0,
+    }
+    session.diagnostic_arrangement_tile_span = 10.0
+    session.diagnostic_max_critical_tiles = 1
+    session.diagnostic_arrangement_batches = 1
+    snapshots = []
+
+    work = session._arrangement_work()
+    cancelled = session._compute_arrangement_verification(
+        *work, cancelled=lambda: True)
+    assert cancelled["verification_stop_reason"] == "cancelled"
+    assert cancelled["verification_tiles_processed"] == 0
+    assert cancelled["verification_tiles_queued"] == 4
+    session._publish_arrangement_diagnostics(cancelled)
+    assert "cancelled; progress was retained" in session.status_text
+
+    first = session._compute_arrangement_verification(
+        *work, batch_complete=lambda report:
+        snapshots.append((report["verification_tiles_processed"],
+                          report["verification_tiles_queued"])))
+    session._publish_arrangement_diagnostics(first)
+
+    assert snapshots == [(1, 3)]
+    assert first["verification_scope"] == "full_view"
+    assert first["verification_tiles_processed"] == 1
+    assert first["verification_tiles_queued"] == 3
+    assert first["arrangement_complete"] is False
+    assert "paused with 3 page(s) queued" in session.status_text
+
+    session.run_slice_arrangement_verification()
+    second = session.transition_diagnostic_report
+    assert second["verification_tiles_processed"] == 2
+    assert second["verification_tiles_queued"] == 2
+    assert second["verification_plan"] == first["verification_plan"]
+
+    session.diagnostic_arrangement_batches = 0
+    session.run_slice_arrangement_verification()
+    complete = session.transition_diagnostic_report
+    assert complete["arrangement_complete"] is True
+    assert complete["verified_arrangement_page_count"] == 4
+    assert complete["verification_tiles_queued"] == 0
+    assert "sampled occurrence discovery" in session.status_text
+    assert "clean verdict is unavailable" in session.diagnostic_summary_text
+    assert "Arrangement pages: **4 completed**" in \
+        session.diagnostic_summary_text
+
+
+def test_guided_diagnostic_action_tracks_scan_verify_resume_retry_and_rescan(
+        simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    assert session.diagnostic_primary_action()["action"] == "scan"
+
+    session.transition_diagnostic_report = {"verification_scope": "components"}
+    assert session.diagnostic_primary_action() == {
+        "action": "verify", "label": "Verify full 2D arrangement",
+        "disabled": False}
+
+    session.transition_diagnostic_report = {
+        "verification_scope": "full_view", "verification_has_more": True,
+        "arrangement_complete": False}
+    assert session.diagnostic_primary_action()["action"] == "resume"
+
+    session.transition_diagnostic_report = {
+        "verification_scope": "full_view", "verification_has_more": False,
+        "arrangement_complete": False}
+    assert session.diagnostic_primary_action()["action"] == "retry"
+
+    session.transition_diagnostic_report["arrangement_complete"] = True
+    assert session.diagnostic_primary_action()["action"] == "scan"
+    assert session.diagnostic_primary_action()["label"] == \
+        "Run geometry check again"
+
+    session.diagnostic_running = True
+    assert session.diagnostic_primary_action() == {
+        "action": "running", "label": "Geometry check running…",
+        "disabled": True}
+
+
+def test_geometry_edit_marks_diagnostic_evidence_stale_and_blocks_trust(
+        simple_model):
+    import pytest
+    import aleathor as ath
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    session.diagnostic_report = {
+        "incomplete": False, "published_component_count": 0,
+        "provisional_pixels": 0, "components": []}
+    session.transition_diagnostic_report = {
+        "verification_scope": "full_view", "arrangement_complete": True,
+        "critical_findings": []}
+    session._diagnostic_geometry_revision = simple_model.geometry_revision
+    session.diagnostic_summary_text = "**2D arrangement verified.**"
+
+    simple_model.add_cell(-ath.Sphere(30, 0, 0, radius=1), cell_id=30)
+
+    assert session.diagnostic_stale is True
+    assert "Results stale · geometry changed" in session.diagnostic_summary_text
+    assert session.diagnostic_primary_action() == {
+        "action": "scan", "label": "Geometry changed · run check again",
+        "disabled": False}
+    with pytest.raises(ValueError, match="stale"):
+        session.diagnostic_receipt()
+    with pytest.raises(ValueError, match="stale"):
+        session.arrangement_checkpoint()
+
+
+def test_geometry_revision_ignores_non_geometric_cell_edits(simple_model):
+    revision = simple_model.geometry_revision
+    cell = simple_model.get_cell(1)
+    cell.material = 2
+    cell.density = 3.0
+    cell.name = "renamed"
+    cell.importance["neutron"] = 0.5
+    assert simple_model.geometry_revision == revision
+
+    cell.fill = 7
+    assert simple_model.geometry_revision == revision + 1
+    simple_model.remove_cell(2)
+    assert simple_model.geometry_revision == revision + 2
+
+
+def test_guided_diagnostic_action_runs_async_screen_then_arrangement(simple_model):
+    from queue import Queue
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    session.apply(record_history=False)
+    callbacks = Queue()
+    session.set_diagnostic_dispatcher(callbacks.put)
+
+    def finish_current_action():
+        while session.diagnostic_running:
+            callbacks.get(timeout=15.0)()
+
+    session.start_guided_geometry_check()
+    finish_current_action()
+    assert session.diagnostic_primary_action()["action"] == "verify"
+
+    session.start_guided_geometry_check()
+    finish_current_action()
+    assert session.transition_diagnostic_report["arrangement_complete"] is True
+    assert session.diagnostic_primary_action()["action"] == "scan"
+
+
+def test_automatic_checkpoint_name_follows_model_and_slice_but_preserves_user_path(
+        simple_model):
+    from dataclasses import replace
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    session._ensure_automatic_checkpoint_filename()
+    first = session.diagnostic_checkpoint_filename
+    assert first.startswith("geometry_arrangement_")
+    assert first.endswith(".json")
+
+    session.committed_config = replace(
+        session.committed_config, bounds=(-9.0, 9.0, -10.0, 10.0))
+    session._ensure_automatic_checkpoint_filename()
+    assert session.diagnostic_checkpoint_filename != first
+
+    session.diagnostic_checkpoint_filename = "chosen/checkpoint.json"
+    session.committed_config = replace(
+        session.committed_config, bounds=(-8.0, 8.0, -10.0, 10.0))
+    session._ensure_automatic_checkpoint_filename()
+    assert session.diagnostic_checkpoint_filename == "chosen/checkpoint.json"
+
+
+def test_arrangement_checkpoint_round_trip_resumes_in_a_fresh_session(
+        simple_model, tmp_path, monkeypatch):
+    import json
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel import session as session_module
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(16, 16)))
+    session.apply(record_history=False)
+    config = session.committed_config
+    session.transition_diagnostic_report = \
+        simple_model.analysis.screen_slice_transitions(
+            axis="z", value=0.0, bounds=config.bounds,
+            horizontal_rays=2, vertical_rays=2)
+    session.diagnostic_report = {
+        "components": [], "incomplete": False,
+        "published_component_count": 0, "provisional_pixels": 0,
+    }
+    session.diagnostic_arrangement_tile_span = 10.0
+    session.diagnostic_max_critical_tiles = 1
+    session.diagnostic_arrangement_batches = 1
+    session.run_slice_arrangement_verification()
+    partial = session.transition_diagnostic_report
+    assert partial["verification_tiles_processed"] == 1
+
+    filename = tmp_path / "arrangement"
+    session.diagnostic_checkpoint_filename = str(filename)
+    session.export_arrangement_checkpoint()
+    document = json.loads((tmp_path / "arrangement.json").read_text())
+    assert document["schema"] == \
+        "aleathor.slice-arrangement-checkpoint.v1"
+    assert document["transition_report"]["verification_tiles_processed"] == 1
+    assert "critical_findings" in document["transition_report"]
+    assert session._arrangement_checkpoint_armed is True
+    session.clear_bounded_diagnostics()
+    assert session._arrangement_checkpoint_armed is False
+
+    restored = SliceSession(SliceViewer(simple_model, pixel_size=(16, 16)))
+    restored.apply(record_history=False)
+    restored.diagnostic_checkpoint_filename = str(filename)
+    restored.load_arrangement_checkpoint()
+    loaded = restored.transition_diagnostic_report
+    assert loaded["verification_tiles_processed"] == 1
+    assert loaded["verification_plan"] == partial["verification_plan"]
+    assert isinstance(loaded["verification_plan"]["bounds"], tuple)
+    assert "resume when ready" in restored.status_text
+
+    restored.diagnostic_arrangement_tile_span = 10.0
+    restored.diagnostic_max_critical_tiles = 1
+    restored.diagnostic_arrangement_batches = 0
+    autosaves = []
+    real_write_json = session_module.write_json
+
+    def record_write(path, data):
+        autosaves.append(data["transition_report"][
+            "verification_tiles_processed"])
+        real_write_json(path, data)
+
+    clock = iter((0.0, 31.0, 62.0, 93.0))
+    monkeypatch.setattr(session_module, "write_json", record_write)
+    monkeypatch.setattr(session_module, "perf_counter", lambda: next(clock))
+    restored.run_slice_arrangement_verification()
+    assert restored.transition_diagnostic_report["arrangement_complete"] is True
+    assert restored.transition_diagnostic_report[
+        "verification_tiles_processed"] == 4
+    assert autosaves == [2, 3, 4]
+    persisted = json.loads((tmp_path / "arrangement.json").read_text())
+    assert persisted["transition_report"]["verification_tiles_processed"] == 4
+
+
+def test_arrangement_checkpoint_rejects_a_different_view(simple_model, tmp_path):
+    from dataclasses import replace
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(16, 16)))
+    session.apply(record_history=False)
+    session.transition_diagnostic_report = {
+        "verification_scope": "full_view", "verification_plan": {}}
+    session.diagnostic_checkpoint_filename = str(tmp_path / "arrangement.json")
+    session.export_arrangement_checkpoint()
+
+    restored = SliceSession(SliceViewer(simple_model, pixel_size=(16, 16)))
+    restored.apply(record_history=False)
+    restored.committed_config = replace(
+        restored.committed_config, bounds=(-9.0, 10.0, -10.0, 10.0))
+    restored.diagnostic_checkpoint_filename = str(tmp_path / "arrangement.json")
+    restored.load_arrangement_checkpoint()
+
+    assert restored.transition_diagnostic_report is None
+    assert "different slice view" in restored.status_text
+
+
+def test_arrangement_autosave_failure_keeps_newly_verified_progress(
+        simple_model, tmp_path, monkeypatch):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel import session as session_module
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(16, 16)))
+    session.apply(record_history=False)
+    config = session.committed_config
+    session.transition_diagnostic_report = \
+        simple_model.analysis.screen_slice_transitions(
+            axis="z", value=0.0, bounds=config.bounds,
+            horizontal_rays=2, vertical_rays=2)
+    session.diagnostic_report = {
+        "components": [], "incomplete": False,
+        "published_component_count": 0, "provisional_pixels": 0,
+    }
+    session.diagnostic_arrangement_tile_span = 10.0
+    session.diagnostic_max_critical_tiles = 1
+    session.diagnostic_arrangement_batches = 1
+    session.run_slice_arrangement_verification()
+    assert session.transition_diagnostic_report[
+        "verification_tiles_processed"] == 1
+    session.diagnostic_checkpoint_filename = str(tmp_path / "arrangement.json")
+    session.export_arrangement_checkpoint()
+
+    def fail_write(_path, _data):
+        raise OSError("disk unavailable")
+
+    monkeypatch.setattr(session_module, "write_json", fail_write)
+    session.run_slice_arrangement_verification()
+
+    assert session.transition_diagnostic_report[
+        "verification_tiles_processed"] == 2
+    assert "Checkpoint autosave failed: disk unavailable" in session.status_text
+
+
+def test_bounded_viewer_quality_profiles_respect_advanced_caps(simple_model):
+    from dataclasses import replace
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(32, 32)))
+    config = replace(session.committed_config,
+                     bounds=(-150.0, 150.0, -150.0, 150.0))
+
+    fast = session._transition_diagnostic_policy(config)
+    assert fast["ray_count"] == 31
+    assert fast["tile_span"] == 1.0
+    assert fast["local_rays"] == 4
+    assert fast["batch_limit"] == 1
+    assert fast["max_workers"] == 1
+
+    session.diagnostic_quality = "Balanced"
+    balanced = session._transition_diagnostic_policy(config)
+    assert balanced["ray_count"] == 121
+    assert balanced["tile_span"] == 0.2
+    assert balanced["local_rays"] == 8
+    assert balanced["batch_limit"] == 0
+    assert balanced["max_workers"] == 2
+
+    session.diagnostic_quality = "Thorough"
+    thorough = session._transition_diagnostic_policy(config)
+    assert thorough["ray_count"] == 301
+    assert thorough["tile_span"] == 0.1
+    assert thorough["local_rays"] == 12
+    assert thorough["batch_limit"] == 0
+    assert thorough["max_workers"] == 4
+
+    session.diagnostic_transition_rays = 20
+    session.diagnostic_critical_tile_span = 0.05
+    session.diagnostic_max_curves_per_tile = 100
+    session.diagnostic_max_workers = 2
+    session.diagnostic_parallel_scratch_bytes = 100 * 1024 * 1024
+    capped = session._transition_diagnostic_policy(config)
+    assert capped["ray_count"] == 20
+    assert capped["tile_span"] == 0.05
+    assert capped["max_curves_per_tile"] == 100
+    assert capped["max_workers"] == 2
+    assert capped["max_parallel_scratch_bytes"] == 100 * 1024 * 1024
 
 def test_bounded_viewer_deep_scan_retains_the_viewport_result():
     import aleathor as ath
@@ -1199,6 +2160,30 @@ def test_panel_slice_viewer_is_a_notebook_composable_panel_component(simple_mode
     assert component.__panel__() is component.__panel__()
 
 
+def test_lost_particle_report_is_a_standalone_panel_component():
+    import panel as pn
+
+    from aleathor import lost_particle_report_view
+
+    component = lost_particle_report_view(_lost_particle_viewer_report())
+
+    assert isinstance(component, pn.viewable.Viewer)
+    assert pn.panel(component) is not None
+    assert component.__panel__().get_root() is not None
+    assert component.selected_group_index == 0
+    assert "Gap · 2 occurrence(s)" in component.detail.object
+    assert list(component.finding.options.values()) == [0, 1]
+
+    component.finding_filter.value = "Confirmed errors"
+    assert list(component.finding.options.values()) == [0]
+    component.finding_filter.value = "All findings"
+    component.finding.value = 1
+    assert component.selected_group_index == 1
+    assert "Reported Cell Contains Neither Side" in component.detail.object
+
+    component.close()
+
+
 def test_panel_lifecycle_close_is_idempotent(simple_model):
     from aleathor.viewer import SliceViewer
     from aleathor.viewer.panel.component import PanelSliceViewer
@@ -1216,8 +2201,26 @@ def test_panel_lifecycle_close_is_idempotent(simple_model):
     component = PanelSliceViewer(owned_session)
     component.close()
     component.close()
-
     assert owned_session._closed is True
+
+
+def test_bokeh_plot_close_tolerates_callbacks_detached_by_panel(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.plot import BokehSlicePlot
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    session.apply(record_history=False)
+    plot = BokehSlicePlot(session)
+    plot.show()
+    plot.diagnostics.selected.remove_on_change(
+        "indices", plot._diagnostic_selection_callback)
+
+    plot.close()
+
+    assert plot._closed is True
+    assert plot.session is None
+    session.close()
 
 
 def test_bokeh_plot_close_detaches_owned_event_callbacks():
@@ -1238,7 +2241,7 @@ def test_bokeh_plot_close_detaches_owned_event_callbacks():
     assert plot._event_callbacks == []
 
 
-def test_slice_viewer_show_replaces_and_closes_previous_component(simple_model):
+def test_slice_viewer_show_reuses_the_live_component(simple_model):
     from aleathor.viewer import SliceViewer
 
     viewer = SliceViewer(simple_model, pixel_size=(8, 8))
@@ -1247,10 +2250,18 @@ def test_slice_viewer_show_replaces_and_closes_previous_component(simple_model):
 
     second = viewer.show()
 
-    assert first is not second
+    assert second is first
+    assert first_session._closed is False
+    assert first_context._closed is False
+    assert viewer._component is first
+
+    viewer.close()
+    third = viewer.show()
+
+    assert third is not first
     assert first_session._closed is True
     assert first_context._closed is True
-    assert viewer._component is second
+    assert viewer._component is third
 
 
 def test_panel_close_releases_control_widget_watchers(simple_model):
@@ -1299,6 +2310,22 @@ def test_panel_selectors_update_dynamic_controls_on_first_change(simple_model):
     display[0].value = "Ray trace"
     assert session.render_method == "Ray trace"
     assert display[1][0].name == "Ray rows"
+
+
+def test_panel_exposes_one_opinionated_geometry_diagnostic_workflow(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.component import PanelSliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    session.apply(record_history=False)
+    component = PanelSliceViewer(session)
+    component.__panel__()
+    diagnostics = component._bokeh_view.rail[0][0][5]
+
+    assert diagnostics[0].object == "#### Bounded geometry diagnostics"
+    assert all(getattr(item, "name", None) != "Ray validation"
+               for item in diagnostics)
 
 
 def test_frontend_context_is_conservative_and_not_view_configuration():
@@ -1463,6 +2490,25 @@ def test_frontend_context_retains_unattached_updates_and_reports_safe_diagnostic
     assert diagnostics["observed_capabilities"]["fullscreen"] is True
     assert diagnostics["delivery_path"] == "notebook_push"
     assert "VSCODE_PID" not in repr(diagnostics)
+
+
+def test_frontend_context_selects_live_notebook_widget_transport():
+    from aleathor.viewer.panel.context import (
+        FrontendCapabilities, FrontendContext)
+
+    jupyter = FrontendContext(FrontendCapabilities(
+        runtime="notebook", notebook_push=True))
+    vscode = FrontendContext(FrontendCapabilities(
+        runtime="notebook", host_hint="vscode", notebook_push=True))
+    static = FrontendContext(FrontendCapabilities(
+        runtime="notebook", notebook_push=False))
+    server = FrontendContext(FrontendCapabilities(
+        runtime="server", notebook_push=True))
+
+    assert jupyter.panel_notebook_comms == "ipywidgets"
+    assert vscode.panel_notebook_comms == "vscode"
+    assert static.panel_notebook_comms is None
+    assert server.panel_notebook_comms is None
 
 
 def test_server_context_uses_document_delivery_without_needing_browser_attachment():

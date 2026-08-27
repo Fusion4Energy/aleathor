@@ -421,5 +421,7 @@ For runnable, end-to-end examples, see `examples/` in the repository:
 - `examples/04_visualization.ipynb` — slices, multi-view, arbitrary planes, and ray-path bar charts (`trace.plot()`).
 - `examples/05_advanced.ipynb` — surface gallery, volume estimation, mixtures, sub-region extraction, void generation, validation, and backend configuration.
 - `examples/06_nuclear_data.ipynb` — `aleathor.nucdata`: pointwise XS, multigroup collapse, Doppler broadening, MC sampling.
+- `examples/13_coverage_diagnostics.ipynb` — lower-level exact ownership, ray coverage, and required-domain semantics.
+- `examples/15_jupyter_geometry_diagnostics.ipynb` — recommended interactive pre-MCNP slice checking, full 2D verification, certification, and checkpoints.
 - `examples/cheatsheet.py` — the entire public API in one file as a quick reference.
 - `examples/README.md` — index of the above plus an OpenMC ↔ aleathor mapping table.

@@ -434,6 +434,55 @@ static PyObject* AleaTHORSystem_surface_reference_stats(AleaTHORSystemObject* se
         "memory_bytes", (Py_ssize_t)s.memory_bytes);
 }
 
+static PyObject* AleaTHORSystem_surface_cell_references(
+        AleaTHORSystemObject* self, PyObject* args) {
+    int surface_id;
+    if (!PyArg_ParseTuple(args, "i", &surface_id)) return NULL;
+    if (ensure_query_acceleration(self) < 0) return NULL;
+
+    size_t count = 0;
+    if (alea_surface_cell_references(
+            self->sys, surface_id, NULL, 0, &count) < 0) {
+        PyErr_SetString(PyExc_RuntimeError, alea_error());
+        return NULL;
+    }
+    alea_surface_cell_reference_t* refs = NULL;
+    if (count > 0) {
+        refs = PyMem_Malloc(count * sizeof(*refs));
+        if (!refs) return PyErr_NoMemory();
+        size_t copied_count = 0;
+        if (alea_surface_cell_references(
+                self->sys, surface_id, refs, count, &copied_count) < 0) {
+            PyMem_Free(refs);
+            PyErr_SetString(PyExc_RuntimeError, alea_error());
+            return NULL;
+        }
+        count = copied_count;
+    }
+
+    PyObject* result = PyList_New((Py_ssize_t)count);
+    if (!result) {
+        PyMem_Free(refs);
+        return NULL;
+    }
+    for (size_t i = 0; i < count; i++) {
+        PyObject* item = Py_BuildValue(
+            "{s:I,s:i,s:i,s:i}",
+            "cell_index", refs[i].cell_index,
+            "cell_id", refs[i].cell_id,
+            "universe_id", refs[i].universe_id,
+            "sense", (int)refs[i].sense);
+        if (!item) {
+            Py_DECREF(result);
+            PyMem_Free(refs);
+            return NULL;
+        }
+        PyList_SET_ITEM(result, (Py_ssize_t)i, item);
+    }
+    PyMem_Free(refs);
+    return result;
+}
+
 static PyObject* AleaTHORSystem_get_universe(AleaTHORSystemObject* self, PyObject* args) {
     int universe_id;
 

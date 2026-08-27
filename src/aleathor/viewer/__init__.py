@@ -17,6 +17,12 @@ from .selection import SelectionSet, SelectedPoint
 from .ray_slice import RaySliceResult, RaySliceValidationResult, trace_ray_slice, validate_ray_slice
 from .viewer import SliceViewer, viewer
 
+
+def lost_particle_report_view(report):
+    """Create a standalone notebook component for an analyzed MCNP report."""
+    from .lost_particle_report import lost_particle_report_view as build
+    return build(report)
+
 __all__ = [
     "ViewerState",
     "SlicePlane",
@@ -31,4 +37,5 @@ __all__ = [
     "SliceRenderService",
     "SliceViewer",
     "viewer",
+    "lost_particle_report_view",
 ]

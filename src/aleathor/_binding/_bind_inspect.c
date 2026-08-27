@@ -382,6 +382,57 @@ static PyObject* AleaTHORSystem_surface_node(AleaTHORSystemObject* self, PyObjec
     return PyLong_FromUnsignedLong(sense > 0 ? pos_node : neg_node);
 }
 
+static int inspect_parse_vec3(PyObject* object, double out[3],
+                              const char* name) {
+    PyObject* sequence = PySequence_Fast(object, name);
+    if (!sequence) return -1;
+    if (PySequence_Fast_GET_SIZE(sequence) != 3) {
+        Py_DECREF(sequence);
+        PyErr_Format(PyExc_ValueError, "%s must contain exactly 3 values", name);
+        return -1;
+    }
+    for (Py_ssize_t index = 0; index < 3; ++index) {
+        out[index] = PyFloat_AsDouble(PySequence_Fast_GET_ITEM(sequence, index));
+        if (PyErr_Occurred()) {
+            Py_DECREF(sequence);
+            return -1;
+        }
+    }
+    Py_DECREF(sequence);
+    return 0;
+}
+
+static PyObject* AleaTHORSystem_surface_project_along(
+        AleaTHORSystemObject* self, PyObject* args) {
+    int surface_id;
+    PyObject *point_obj, *direction_obj;
+    if (!PyArg_ParseTuple(args, "iOO", &surface_id, &point_obj, &direction_obj))
+        return NULL;
+    if (!self->sys) {
+        PyErr_SetString(PyExc_RuntimeError, "System not initialized");
+        return NULL;
+    }
+    double point[3], direction[3];
+    if (inspect_parse_vec3(point_obj, point, "point") < 0 ||
+        inspect_parse_vec3(direction_obj, direction, "direction") < 0)
+        return NULL;
+    double parameter, projected[3];
+    alea_primitive_type_t primitive_type = 0;
+    int rc = alea_surface_project_along(
+        self->sys, surface_id, point, direction, &parameter, projected,
+        &primitive_type);
+    if (rc < 0) {
+        PyErr_SetString(PyExc_ValueError,
+                        "invalid direction or unknown surface ID");
+        return NULL;
+    }
+    if (rc == 0) Py_RETURN_NONE;
+    return Py_BuildValue("{s:d,s:(ddd),s:i}",
+                         "trajectory_parameter", parameter,
+                         "point", projected[0], projected[1], projected[2],
+                         "primitive_type", (int)primitive_type);
+}
+
 static PyObject* AleaTHORSystem_surface_id_at(AleaTHORSystemObject* self, PyObject* args) {
     Py_ssize_t idx;
     if (!PyArg_ParseTuple(args, "n", &idx)) return NULL;

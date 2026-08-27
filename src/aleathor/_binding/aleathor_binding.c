@@ -805,6 +805,10 @@ static PyMethodDef AleaTHORSystem_methods[] = {
      "surface_find(surface_id) -> int or None\n\nFind surface index by MCNP surface ID."},
     {"surface_node", (PyCFunction)AleaTHORSystem_surface_node, METH_VARARGS,
      "surface_node(surface_id, sense) -> node_id or None\n\nGet node by surface ID and sense (-1 or +1)."},
+    {"surface_project_along", (PyCFunction)AleaTHORSystem_surface_project_along,
+     METH_VARARGS,
+     "surface_project_along(surface_id, point, direction) -> dict or None\n\n"
+     "Project onto the exact surface along the nearest signed line intersection."},
     {"surface_id_at", (PyCFunction)AleaTHORSystem_surface_id_at, METH_VARARGS,
      "surface_id_at(idx) -> int\n\nGet the surface ID at storage index `idx` in [0, surface_count)."},
     {"get_surface_ids", (PyCFunction)AleaTHORSystem_get_surface_ids, METH_NOARGS,
@@ -876,6 +880,28 @@ static PyMethodDef AleaTHORSystem_methods[] = {
     {"volume_path_at_point", (PyCFunction)AleaTHORSystem_volume_path_at_point, METH_VARARGS,
      "volume_path_at_point(x, y, z) -> dict or None\n\n"
      "Resolve a world-space point to its concrete hierarchical volume path."},
+    {"volume_path_resolve_at_point", (PyCFunction)AleaTHORSystem_volume_path_resolve_at_point, METH_VARARGS,
+     "volume_path_resolve_at_point(x, y, z) -> dict or None\n\n"
+     "Resolve one structural hierarchy path without global path enumeration."},
+    {"volume_path_resolve_cell_at_point",
+     (PyCFunction)AleaTHORSystem_volume_path_resolve_cell_at_point, METH_VARARGS,
+     "volume_path_resolve_cell_at_point(x, y, z, cell_id, universe_id) -> dict\n\n"
+     "Resolve zero, one, or multiple occurrences of a specified hierarchy cell."},
+    {"volume_path_resolve_cell_point_sets",
+     (PyCFunction)AleaTHORSystem_volume_path_resolve_cell_point_sets,
+     METH_VARARGS | METH_KEYWORDS,
+     "volume_path_resolve_cell_point_sets(point_sets, requested_workers=0, "
+     "max_parallel_scratch_bytes=67108864) -> dict\n\n"
+     "Resolve and aggregate independent point sets for specified hierarchy cells."},
+    {"volume_path_resolve_cell_from_transform_evidence",
+     (PyCFunction)AleaTHORSystem_volume_path_resolve_cell_from_transform_evidence,
+     METH_VARARGS,
+     "volume_path_resolve_cell_from_transform_evidence(cell_id, universe_id, "
+     "world_point, world_direction, local_point, local_direction, "
+     "world_point_precision, world_direction_precision, local_point_precision, "
+     "local_direction_precision) -> dict\n\n"
+     "Resolve a hierarchy occurrence from corresponding coordinate frames "
+     "without requiring cell containment."},
     {"query_acceleration_stats", (PyCFunction)AleaTHORSystem_query_acceleration_stats, METH_NOARGS,
      "query_acceleration_stats() -> dict\n\n"
      "Inspect the built query-acceleration structure.\n"
@@ -883,6 +909,9 @@ static PyMethodDef AleaTHORSystem_methods[] = {
     {"surface_reference_stats", (PyCFunction)AleaTHORSystem_surface_reference_stats, METH_NOARGS,
      "surface_reference_stats() -> dict\n\n"
      "Inspect the exact MCNP surface-card to cell-reference CSR."},
+    {"surface_cell_references", (PyCFunction)AleaTHORSystem_surface_cell_references, METH_VARARGS,
+     "surface_cell_references(surface_id) -> list[dict]\n\n"
+     "Return exact MCNP surface-card references from the reverse index."},
     {"remove_cells_by_volume", (PyCFunction)AleaTHORSystem_remove_cells_by_volume, METH_VARARGS,
      "remove_cells_by_volume(volumes, threshold) -> int\n\n"
      "Remove cells whose estimated volume is below threshold.\n"
@@ -995,6 +1024,12 @@ static PyMethodDef AleaTHORSystem_methods[] = {
      "Stream bounded horizontal/vertical slice rays, discard valid transitions, "
      "and retain only transition or requested all-owner coverage findings with "
      "bounded component links, resource, and completion statistics."},
+    {"transition_slice_screen_batch",
+     (PyCFunction)AleaTHORSystem_transition_slice_screen_batch,
+     METH_VARARGS | METH_KEYWORDS,
+     "transition_slice_screen_batch(origin, normal, up, bounds, options=None, "
+     "requested_workers=0, max_parallel_scratch_bytes=0) -> dict\n\n"
+     "Screen bounded page views with deterministic OpenMP ordinal output."},
 
     /* Grid overlap check */
     {"check_grid_overlaps", (PyCFunction)AleaTHORSystem_check_grid_overlaps,

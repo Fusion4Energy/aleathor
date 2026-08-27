@@ -180,6 +180,15 @@ def test_coverage_at_keeps_competing_terminal_owners_at_unequal_depths():
     assert sorted(owner["cell_id"] for owner in coverage["owners"]) == [1, 3]
     assert {hit["cell_id"] for hit in coverage["hits"]} == {1, 2, 3}
 
+    local_scan = model.slice.local_coverage_components(
+        axis="z", value=0.0, bounds=(-1.0, 1.0, -1.0, 1.0),
+        resolution=(8, 8), required_domain=(-1.0, 1.0, -1.0, 1.0))
+    assert local_scan["report"]["incomplete"] is False
+    assert local_scan["report"]["incomplete_point_count"] == 0
+    assert local_scan["report"]["component_count"] == 1
+    assert local_scan["report"]["components"][0]["category"] == "overlap"
+    assert local_scan["report"]["components"][0]["owner_cell_ids"] == [1, 3]
+
     local = model.get_universe(8).coverage_at(0.0, 0.0, 0.0)
     assert local["kind"] == "unique"
     assert [owner["cell_id"] for owner in local["owners"]] == [3]
@@ -190,6 +199,24 @@ def test_coverage_at_keeps_competing_terminal_owners_at_unequal_depths():
     outside = model.get_universe(8).coverage_at(3.0, 0.0, 0.0)
     assert outside["kind"] == "gap"
     assert outside["owners"] == []
+
+
+def test_local_coverage_owner_cap_is_reported_incomplete():
+    import aleathor as ath
+
+    model = ath.Model()
+    sphere = ath.Sphere(0.0, 0.0, 0.0, radius=2.0)
+    for cell_id in range(1, 34):
+        model.add_cell(region=-sphere, cell_id=cell_id, material=1)
+
+    report = model.slice.local_coverage_components(
+        axis="z", value=0.0, bounds=(-1.0, 1.0, -1.0, 1.0),
+        resolution=(4, 4), required_domain=(-1.0, 1.0, -1.0, 1.0))["report"]
+
+    assert report["incomplete"] is True
+    assert report["incomplete_point_count"] == 16
+    assert report["native_stats"]["truncated_fallbacks"] == 16
+    assert report["components"] == []
 
 
 def test_check_transition_uses_exact_surface_adjacency_and_tied_evidence():
@@ -387,9 +414,18 @@ def test_transition_slice_screen_streams_findings_with_explicit_limits():
         assert {"tile_index", "point_index", "source_cell_id",
                 "source_surface_id", "source_occurrence_key",
                 "source_universe_occurrence_key", "uv", "world_point",
-                "probe_direction", "probe_radius"} <= finding.keys()
+                "probe_direction", "probe_radius", "boundary_pieces",
+                "boundary_evidence_truncated"} <= finding.keys()
+        assert finding["boundary_pieces"]
+        assert "source" in finding["boundary_pieces"][0]["roles"]
+    assert critical["critical_boundary_evidence_count"] <= \
+        critical["critical_finding_count"]
+    assert "omitted_critical_boundary_evidence_count" in critical
     assert critical["critical_curve_pair_candidate_count"] > 0
     assert critical["critical_curve_pair_tested_count"] > 0
+    assert "critical_pair_algebraic_point_count" in critical
+    assert critical["critical_pair_domain_rejection_count"] <= \
+        critical["critical_pair_algebraic_point_count"]
     assert critical["critical_sector_witness_count"] > 0
     assert critical["critical_tile_count"] == 1
     assert critical["critical_tiles"][0]["sources"] == [
@@ -398,6 +434,24 @@ def test_transition_slice_screen_streams_findings_with_explicit_limits():
         (-0.1, -0.85))
     assert critical["critical_tiles"][0]["uv_max"] == pytest.approx(
         (0.1, 0.85))
+
+    evidence_limited = broken_model.analysis.screen_slice_transitions(
+        axis="z", value=0.0, bounds=(-2.0, 2.0, -1.0, 1.0),
+        horizontal_rays=4, vertical_rays=0,
+        enable_critical_refinement=True, critical_tile_padding=0.1,
+        max_critical_boundary_evidence=1)
+    assert evidence_limited["critical_complete"] is True
+    assert evidence_limited["critical_finding_count"] == \
+        critical["critical_finding_count"]
+    assert [finding["kind"] for finding in
+            evidence_limited["critical_findings"]] == [
+                finding["kind"] for finding in critical["critical_findings"]]
+    assert evidence_limited["critical_boundary_evidence_count"] == 1
+    assert evidence_limited[
+        "omitted_critical_boundary_evidence_count"] == \
+        critical["critical_finding_count"] - 1
+    assert sum(bool(finding["boundary_pieces"])
+               for finding in evidence_limited["critical_findings"]) == 1
 
     critical_limited = broken_model.analysis.screen_slice_transitions(
         axis="z", value=0.0, bounds=(-2.0, 2.0, -1.0, 1.0),
@@ -408,6 +462,351 @@ def test_transition_slice_screen_streams_findings_with_explicit_limits():
     assert critical_limited["critical_stop_reason"] == \
         "max_critical_scratch_bytes"
     assert critical_limited["critical_tiles"] == []
+
+
+def test_transition_component_verification_is_paginated_and_interruptible():
+    model = ath.Model()
+    left = ath.Plane(1.0, 0.0, 0.0, 0.0, surface_id=941)
+    right = ath.Plane(1.0, 0.0, 0.0, 0.0, surface_id=942)
+    model.add_cell(region=-left, cell_id=141)
+    model.add_cell(region=+right, cell_id=142)
+    bounds = (-2.0, 2.0, -1.0, 1.0)
+    coarse = model.analysis.screen_slice_transitions(
+        axis="z", value=0.0, bounds=bounds,
+        horizontal_rays=4, vertical_rays=0)
+    original_critical_findings = list(coarse["critical_findings"])
+    progress = []
+
+    verified = model.analysis.verify_slice_transition_components(
+        coarse, axis="z", value=0.0, bounds=bounds,
+        max_tile_span=0.5, max_tiles=16,
+        priority_points=((0.0, 0.0),),
+        progress=lambda done, total: progress.append((done, total)))
+
+    assert coarse["critical_findings"] == original_critical_findings
+    assert verified["screen_complete"] is True
+    assert verified["verification_complete"] is True
+    assert verified["complete"] is True
+    assert verified["verification_stop_reason"] == "none"
+    assert verified["verification_component_count"] == 1
+    assert verified["verification_priority_point_count"] == 1
+    assert verified["verification_tile_count"] == 5
+    assert verified["verification_tiles_processed"] == 5
+    assert progress == [(1, 5), (2, 5), (3, 5), (4, 5), (5, 5)]
+    first_tile = verified["critical_tiles"][0]
+    assert first_tile["sources"] == [{
+        "kind": "priority_point", "index": 0,
+        "seed_finding_indices": [-1]}]
+    assert all(tile["processed"] and tile["complete"]
+               for tile in verified["critical_tiles"])
+    assert all(tile["uv_max"][0] - tile["uv_min"][0] <= 0.5
+               and tile["uv_max"][1] - tile["uv_min"][1] <= 0.5
+               for tile in verified["critical_tiles"])
+    assert verified["critical_findings"]
+    assert all(finding["tile_index"] ==
+               finding["verification_tile_index"]
+               for finding in verified["critical_findings"])
+    assert all("native_tile_index" in finding
+               for finding in verified["critical_findings"])
+
+    parallel = model.analysis.verify_slice_transition_components(
+        coarse, axis="z", value=0.0, bounds=bounds,
+        max_tile_span=0.5, max_tiles=16,
+        priority_points=((0.0, 0.0),), max_workers=4,
+        max_parallel_scratch_bytes=32 * 1024 * 1024)
+    assert parallel["verification_complete"] is True
+    assert parallel["verification_parallel_batch_count"] == 1
+    assert 1 <= parallel["verification_peak_parallel_workers"] <= 4
+    assert parallel["verification_peak_parallel_scratch_bytes"] <= \
+        32 * 1024 * 1024
+    assert parallel["critical_findings"] == verified["critical_findings"]
+
+    capped = model.analysis.verify_slice_transition_components(
+        coarse, axis="z", value=0.0, bounds=bounds,
+        max_tile_span=0.5, max_tiles=2)
+    assert capped["screen_complete"] is True
+    assert capped["verification_complete"] is False
+    assert capped["verification_stop_reason"] == "max_tiles"
+    assert capped["verification_tile_count"] == 4
+    assert len(capped["critical_tiles"]) == 2
+    assert capped["verification_next_tile_offset"] == 2
+    assert capped["verification_has_more"] is True
+    assert capped["omitted_verification_tile_candidate_count"] == 2
+
+    resumed = model.analysis.verify_slice_transition_components(
+        capped, axis="z", value=0.0, bounds=bounds,
+        max_tile_span=0.5, max_tiles=2, resume=True)
+    assert resumed["verification_complete"] is True
+    assert resumed["verification_stop_reason"] == "none"
+    assert resumed["verification_next_tile_offset"] is None
+    assert resumed["verification_has_more"] is False
+    assert resumed["verification_tiles_processed"] == 4
+    assert len(resumed["critical_tiles"]) == 4
+    assert len(resumed["verification_pages"]) == 4
+
+    completed_pages = []
+    cancelled = model.analysis.verify_slice_transition_components(
+        coarse, axis="z", value=0.0, bounds=bounds,
+        max_tile_span=0.5, max_tiles=16,
+        cancelled=lambda: bool(completed_pages),
+        progress=lambda done, _total: completed_pages.append(done))
+    assert cancelled["verification_complete"] is False
+    assert cancelled["verification_stop_reason"] == "cancelled"
+    assert cancelled["verification_tiles_processed"] == 1
+    assert cancelled["verification_next_tile_offset"] == 1
+    assert len(cancelled["verification_pages"]) == 1
+    assert len(cancelled["critical_tiles"]) == 1
+
+
+def test_clean_priority_page_is_complete_without_a_suspicious_native_tile():
+    model = ath.Model()
+    boundary = ath.Plane(1.0, 0.0, 0.0, 0.0, surface_id=951)
+    model.add_cell(region=-boundary, cell_id=151)
+    model.add_cell(region=+boundary, cell_id=152)
+    bounds = (-2.0, 2.0, -1.0, 1.0)
+    coarse = model.analysis.screen_slice_transitions(
+        axis="z", value=0.0, bounds=bounds,
+        horizontal_rays=4, vertical_rays=4)
+
+    verified = model.analysis.verify_slice_transition_components(
+        coarse, axis="z", value=0.0, bounds=bounds,
+        max_tile_span=0.5, max_tiles=1,
+        priority_points=((1.0, 0.0),))
+
+    assert verified["screen_complete"] is True
+    assert verified["verification_complete"] is True
+    assert verified["verification_stop_reason"] == "none"
+    assert verified["verification_tiles_processed"] == 1
+    assert verified["verification_pages"][0]["critical_tile_count"] == 0
+    assert verified["critical_findings"] == []
+
+
+def test_full_view_arrangement_finds_defect_between_coarse_rays_and_resumes():
+    model = ath.Model()
+    primary = ath.Plane(1.0, 0.0, 0.0, 0.0, surface_id=961)
+    duplicate = ath.Plane(1.0, 0.0, 0.0, 0.0, surface_id=962)
+    lower = ath.Plane(0.0, 1.0, 0.0, 0.11, surface_id=963)
+    upper = ath.Plane(0.0, 1.0, 0.0, 0.13, surface_id=964)
+    narrow_band = +lower & -upper
+    model.add_cell(region=-primary & narrow_band, cell_id=161)
+    model.add_cell(region=+duplicate & narrow_band, cell_id=162)
+    bounds = (-1.1, 0.9, -1.0, 1.0)
+
+    coarse = model.analysis.screen_slice_transitions(
+        axis="z", value=0.0, bounds=bounds,
+        horizontal_rays=2, vertical_rays=0)
+    assert coarse["complete"] is True
+    assert coarse["findings"] == []
+    assert coarse["components"] == []
+
+    first = model.analysis.verify_slice_arrangement(
+        coarse, axis="z", value=0.0, bounds=bounds,
+        max_tile_span=1.0, max_tiles=2)
+    assert first["verification_scope"] == "full_view"
+    assert first["critical_scope"] == "paginated_full_view_arrangement"
+    assert first["verification_plan"]["grid_shape"] == (2, 2)
+    assert first["verification_tile_count"] == 4
+    assert first["verification_tiles_processed"] == 2
+    assert first["verified_arrangement_page_count"] == 2
+    assert first["arrangement_base_tiles_queued"] == 2
+    assert first["verification_has_more"] is True
+    assert first["arrangement_complete"] is False
+    assert all(tile["sources"][0]["kind"] == "full_view"
+               for tile in first["critical_tiles"])
+
+    complete = model.analysis.verify_slice_arrangement(
+        first, axis="z", value=0.0, bounds=bounds,
+        max_tile_span=1.0, max_tiles=2, resume=True)
+    assert complete["verification_complete"] is True
+    assert complete["arrangement_complete"] is True
+    assert complete["verification_stop_reason"] == "none"
+    assert complete["verification_tiles_processed"] == 4
+    assert complete["verified_arrangement_page_count"] == 4
+    assert complete["arrangement_base_tiles_queued"] == 0
+    assert complete["incomplete_verification_page_count"] == 0
+    assert any(finding["kind"] == "non_adjacent_transition" and
+               finding["current_cell_id"] == 161 and
+               finding["after_cell_id"] == 162 and
+               finding["primary_surface_id"] == 961
+               for finding in complete["critical_findings"])
+
+    parallel = model.analysis.verify_slice_arrangement(
+        coarse, axis="z", value=0.0, bounds=bounds,
+        max_tile_span=1.0, max_tiles=4, max_workers=2,
+        max_parallel_scratch_bytes=48 * 1024 * 1024)
+    assert parallel["arrangement_complete"] is True
+    assert 1 <= parallel["verification_peak_parallel_workers"] <= 2
+    assert parallel["critical_findings"] == complete["critical_findings"]
+
+
+def test_full_view_implicit_plan_visits_centre_rows_and_columns_first():
+    from aleathor.model import _FullViewTilePlan
+
+    plan = _FullViewTilePlan((0.0, 4.0, 0.0, 4.0), 1.0)
+
+    assert plan.u_count == plan.v_count == 4
+    assert [plan[index]["base_grid_index"] for index in range(8)] == [
+        5, 6, 4, 7, 9, 10, 8, 11]
+    assert plan[0]["uv_min"] == (1.0, 1.0)
+    assert plan[1]["uv_min"] == (2.0, 1.0)
+    assert plan[-1]["uv_min"] == (3.0, 3.0)
+
+
+def test_component_verification_retries_witness_center_and_keeps_incomplete_receipt(
+        monkeypatch):
+    model = ath.Model()
+    analysis = model.analysis
+    calls = []
+
+    def fake_screen(_self, **options):
+        rays = options["horizontal_rays"]
+        calls.append(rays)
+        return {
+            "complete": True,
+            "stop_reason": "none",
+            "critical_complete": True,
+            "critical_stop_reason": "none",
+            "critical_tiles": ([] if rays % 2 == 0 else [{}]),
+            "critical_findings": [],
+            "peak_critical_scratch_bytes": 0,
+        }
+
+    monkeypatch.setattr(type(analysis), "screen_slice_transitions", fake_screen)
+    coarse = {
+        "complete": True,
+        "stop_reason": "none",
+        "components": [{
+            "uv_min": (0.0, 0.0), "uv_max": (0.5, 0.5),
+            "first_finding_index": 0, "finding_count": 2,
+            "complete": True, "category": "transition",
+        }],
+        "findings": [{"uv": (0.0, 0.0)}, {"uv": (0.5, 0.5)}],
+        "coverage_components": [],
+        "coverage_findings": [],
+    }
+    verified = analysis.verify_slice_transition_components(
+        coarse, axis="z", value=0.0, bounds=(-1.0, 1.0, -1.0, 1.0),
+        max_tile_span=0.2, max_tiles=1, rays_per_tile=8)
+
+    assert calls == [8, 9]
+    assert verified["verification_complete"] is False
+    assert verified["verification_stop_reason"] == "max_tiles"
+    assert verified["verification_centered_retry_count"] == 1
+    assert verified["verification_pages"][0]["witness_centered_retry"] is True
+
+    # An incompleteness retained by an earlier batch must remain visible when
+    # the final batch itself is clean.
+    verified["incomplete_verification_page_count"] = 1
+    resumed = analysis.verify_slice_transition_components(
+        verified, axis="z", value=0.0,
+        bounds=(-1.0, 1.0, -1.0, 1.0), max_tile_span=0.2,
+        max_tiles=1, rays_per_tile=8, resume=True)
+    assert calls == [8, 9, 8, 9]
+    assert resumed["verification_complete"] is False
+    assert resumed["verification_stop_reason"] == "incomplete_pages"
+    assert resumed["verification_centered_retry_count"] == 2
+
+
+def test_full_view_arrangement_subdivides_resource_saturated_pages(monkeypatch):
+    model = ath.Model()
+    analysis = model.analysis
+    calls = []
+
+    def fake_screen(_self, **options):
+        bounds = tuple(options["bounds"])
+        calls.append(bounds)
+        width = bounds[1] - bounds[0]
+        complete = width <= 1.0
+        return {
+            "complete": True,
+            "stop_reason": "none",
+            "critical_complete": complete,
+            "critical_stop_reason": (
+                "none" if complete else "max_curves_per_tile"),
+            "critical_tiles": [{}],
+            "critical_findings": [],
+            "peak_critical_scratch_bytes": 1024,
+        }
+
+    monkeypatch.setattr(type(analysis), "screen_slice_transitions", fake_screen)
+    coarse = {
+        "complete": True, "stop_reason": "none",
+        "components": [], "findings": [],
+        "coverage_components": [], "coverage_findings": [],
+    }
+    first = analysis.verify_slice_arrangement(
+        coarse, axis="z", value=0.0, bounds=(-1.0, 1.0, -1.0, 1.0),
+        max_tile_span=2.0, max_tiles=1,
+        max_subdivision_depth=2, min_tile_span=0.25)
+
+    assert calls == [(-1.0, 1.0, -1.0, 1.0)]
+    assert first["verification_tiles_processed"] == 1
+    assert first["verification_tile_count"] == 5
+    assert first["verification_tiles_queued"] == 4
+    assert first["arrangement_pending_tile_count"] == 4
+    assert first["subdivided_verification_page_count"] == 1
+    assert first["verified_arrangement_page_count"] == 0
+    assert first["incomplete_verification_page_count"] == 0
+    assert first["critical_tiles"][0]["subdivided"] is True
+    assert first["arrangement_complete"] is False
+
+    cancelled = analysis.verify_slice_arrangement(
+        first, axis="z", value=0.0, bounds=(-1.0, 1.0, -1.0, 1.0),
+        max_tile_span=2.0, max_tiles=4, resume=True,
+        max_subdivision_depth=2, min_tile_span=0.25,
+        cancelled=lambda: True)
+    assert cancelled["verification_stop_reason"] == "cancelled"
+    assert cancelled["verification_tiles_processed"] == 1
+    assert cancelled["arrangement_pending_tile_count"] == 4
+
+    complete = analysis.verify_slice_arrangement(
+        cancelled, axis="z", value=0.0,
+        bounds=(-1.0, 1.0, -1.0, 1.0),
+        max_tile_span=2.0, max_tiles=4, resume=True,
+        max_subdivision_depth=2, min_tile_span=0.25)
+
+    assert complete["verification_tiles_processed"] == 5
+    assert complete["verification_tile_count"] == 5
+    assert complete["verification_tiles_queued"] == 0
+    assert complete["arrangement_pending_tiles"] == []
+    assert complete["subdivided_verification_page_count"] == 1
+    assert complete["verified_arrangement_page_count"] == 4
+    assert complete["incomplete_verification_page_count"] == 0
+    assert complete["verification_stop_reason"] == "none"
+    assert complete["arrangement_complete"] is True
+    assert all(page["complete"] or page["subdivided"]
+               for page in complete["verification_pages"])
+
+
+def test_full_view_arrangement_keeps_terminal_incomplete_page(monkeypatch):
+    model = ath.Model()
+    analysis = model.analysis
+
+    monkeypatch.setattr(type(analysis), "screen_slice_transitions",
+                        lambda _self, **_options: {
+                            "complete": True,
+                            "stop_reason": "none",
+                            "critical_complete": False,
+                            "critical_stop_reason": "unsupported_curve",
+                            "critical_tiles": [{}],
+                            "critical_findings": [],
+                            "peak_critical_scratch_bytes": 1024,
+                        })
+    coarse = {
+        "complete": True, "stop_reason": "none",
+        "components": [], "findings": [],
+        "coverage_components": [], "coverage_findings": [],
+    }
+    result = analysis.verify_slice_arrangement(
+        coarse, axis="z", value=0.0, bounds=(-1.0, 1.0, -1.0, 1.0),
+        max_tile_span=2.0, max_tiles=1, max_subdivision_depth=4)
+
+    assert result["verification_has_more"] is False
+    assert result["subdivided_verification_page_count"] == 0
+    assert result["incomplete_verification_page_count"] == 1
+    assert result["verification_stop_reason"] == "incomplete_pages"
+    assert result["arrangement_complete"] is False
+
 
 def test_transition_slice_screen_samples_coverage_without_global_sweep(
         overlap_model, gap_model):
