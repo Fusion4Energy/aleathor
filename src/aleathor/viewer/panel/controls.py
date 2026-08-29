@@ -47,7 +47,7 @@ class SliceControls:
         """Build an exact-ID lookup that keeps catalogue data server-side."""
         pn, vm = self.pn, self.vm
         title = kind.title()
-        query = pn.widgets.TextInput(name="{} ID".format(title), placeholder="Enter an exact ID", width=230)
+        query = pn.widgets.TextInput(label="{} ID".format(title), placeholder="Enter an exact ID", width=230)
         matches = pn.Column(pn.pane.Markdown("Enter an ID to look it up."), sizing_mode="stretch_width")
 
         def update_matches(event=None):
@@ -56,7 +56,7 @@ class SliceControls:
                 message = "Enter an exact ID to look it up." if not query.value.strip() else "No matching {}.".format(kind)
                 matches.objects = [pn.pane.Markdown(message)]
                 return
-            button = pn.widgets.Button(name="{} {}".format(title, identifier), width=230)
+            button = pn.widgets.Button(label="{} {}".format(title, identifier), width=230)
 
             def select_item(_event, item_id=identifier):
                 vm.select_catalog_item(kind, item_id)
@@ -110,7 +110,7 @@ class SliceControls:
             _vector_widgets(vm, "origin"), _vector_widgets(vm, "normal", "N"),
             _vector_widgets(vm, "up", "V"),
         )
-        flip_normal = pn.widgets.Button(name="Flip normal", width=140)
+        flip_normal = pn.widgets.Button(label="Flip normal", width=140)
         flip_normal.on_click(lambda _event: vm.flip_custom_plane_normal())
         manual_fields.append(flip_normal)
         mcnp_basis_fields = pn.Column(
@@ -135,13 +135,13 @@ class SliceControls:
         )
         pick_buttons = []
         for index in range(1, 3):
-            button = pn.widgets.Button(name="Pick from plot", width=140)
+            button = pn.widgets.Button(label="Pick from plot", width=140)
             button.on_click(lambda _event, point_index=index: vm.pick_plane_point(point_index))
             pick_buttons.append((index, button))
             two_point_fields.append(pn.Column(
                 _vector_widgets(vm, "point{}".format(index), "Point {}".format(index)), button))
         for index in range(1, 4):
-            button = pn.widgets.Button(name="Pick from plot", width=140)
+            button = pn.widgets.Button(label="Pick from plot", width=140)
             button.on_click(lambda _event, point_index=index: vm.pick_plane_point(point_index))
             pick_buttons.append((index, button))
             point_fields.append(pn.Column(
@@ -150,8 +150,8 @@ class SliceControls:
         def update_pick_buttons(_event=None):
             active = vm.picking_plane_point
             for index, button in pick_buttons:
-                button.name = "Click the plot…" if active == index else "Pick from plot"
-                button.button_type = "primary" if active == index else "default"
+                button.label = "Click the plot…" if active == index else "Pick from plot"
+                button.color = "primary" if active == index else "default"
 
         fields_by_mode = {
             "Coordinate plane": axis_fields,
@@ -216,33 +216,33 @@ class SliceControls:
         pn, vm = self.pn, self.vm
         action = vm.diagnostic_primary_action()
         run = pn.widgets.Button(
-            name=action["label"], button_type="warning", width=230,
+            label=action["label"], color="warning", width=230,
             disabled=action["disabled"])
-        deep = pn.widgets.Button(name="Deep scan selected component", width=230, disabled=True)
-        recheck = pn.widgets.Button(name="Recheck selected boundary", width=230, disabled=True)
+        deep = pn.widgets.Button(label="Deep scan selected component", width=230, disabled=True)
+        recheck = pn.widgets.Button(label="Recheck selected boundary", width=230, disabled=True)
         focus_first = pn.widgets.Button(
-            name="Focus highest-priority finding", width=230, disabled=True)
-        cancel = pn.widgets.Button(name="Cancel geometry check", width=230, disabled=True)
-        clear = pn.widgets.Button(name="Clear geometry results", width=230)
-        export_receipt = pn.widgets.Button(name="Export diagnostic receipt", width=230)
+            label="Focus highest-priority finding", width=230, disabled=True)
+        cancel = pn.widgets.Button(label="Cancel geometry check", width=230, disabled=True)
+        clear = pn.widgets.Button(label="Clear geometry results", width=230)
+        export_receipt = pn.widgets.Button(label="Export diagnostic receipt", width=230)
         save_checkpoint = pn.widgets.Button(
-            name="Save arrangement checkpoint", width=230, disabled=True)
+            label="Save arrangement checkpoint", width=230, disabled=True)
         load_checkpoint = pn.widgets.Button(
-            name="Load arrangement checkpoint", width=230)
+            label="Load arrangement checkpoint", width=230)
         summary = pn.pane.Markdown(
             vm.diagnostic_summary_text, sizing_mode="stretch_width",
             css_classes=["aleathor-diagnostic-summary"])
         detail = pn.pane.Markdown(vm.diagnostic_detail_text, sizing_mode="stretch_width")
         evidence_text = pn.widgets.TextAreaInput(
-            name="Local diagnostic receipt", value=vm.diagnostic_selected_evidence_text,
+            label="Local diagnostic receipt", value=vm.diagnostic_selected_evidence_text,
             height=190, width=230)
         cards_text = pn.widgets.TextAreaInput(
-            name="Involved MCNP-style cards", value=vm.diagnostic_selected_cards_text,
+            label="Involved MCNP-style cards", value=vm.diagnostic_selected_cards_text,
             height=240, width=230)
         copy_evidence = pn.widgets.Button(
-            name="Copy local evidence", width=230)
+            label="Copy local evidence", width=230)
         copy_cards = pn.widgets.Button(
-            name="Copy involved cards", width=230)
+            label="Copy involved cards", width=230)
 
         clipboard_code = """
 const value = target.value ?? ""
@@ -308,9 +308,9 @@ if (navigator.clipboard && window.isSecureContext) {
         update_selected_actions()
         def update_primary_action(_event=None):
             action = vm.diagnostic_primary_action()
-            run.name = action["label"]
+            run.label = action["label"]
             run.disabled = action["disabled"]
-            run.button_type = (
+            run.color = (
                 "primary" if action["action"] in {"verify", "resume"}
                 else "warning")
 
@@ -354,7 +354,7 @@ if (navigator.clipboard && window.isSecureContext) {
                         if vm.diagnostic_selected_component_index >= 0 else
                         ("critical", vm.diagnostic_selected_critical_index))
             for key, button in result_buttons.items():
-                button.button_type = "primary" if key == selected else "default"
+                button.color = "primary" if key == selected else "default"
 
         def update_results(_event=None):
             catalog = diagnostic_result_catalog(
@@ -369,7 +369,7 @@ if (navigator.clipboard && window.isSecureContext) {
             objects = []
             for row in rows:
                 button = pn.widgets.Button(
-                    name=row["label"], width=230, align="start",
+                    label=row["label"], width=230, align="start",
                     disabled=vm.diagnostic_stale)
                 button.on_click(lambda _event, source=row["source"],
                                 index=row["index"]:
@@ -505,11 +505,11 @@ if (navigator.clipboard && window.isSecureContext) {
         pn, vm = self.pn, self.vm
         saved_views = pn.pane.Markdown(vm.saved_views_text, sizing_mode="stretch_width", min_width=0)
         self._watch(vm, lambda event: setattr(saved_views, "object", event.new), "saved_views_text")
-        save_view = pn.widgets.Button(name="Save named view")
-        restore_view = pn.widgets.Button(name="Restore view")
-        delete_view = pn.widgets.Button(name="Delete view")
-        save_config = pn.widgets.Button(name="Save JSON configuration")
-        load_config = pn.widgets.Button(name="Load JSON configuration")
+        save_view = pn.widgets.Button(label="Save named view")
+        restore_view = pn.widgets.Button(label="Restore view")
+        delete_view = pn.widgets.Button(label="Delete view")
+        save_config = pn.widgets.Button(label="Save JSON configuration")
+        load_config = pn.widgets.Button(label="Load JSON configuration")
         save_view.on_click(lambda _event: vm.save_named_view())
         restore_view.on_click(lambda _event: vm.restore_named_view())
         delete_view.on_click(lambda _event: vm.delete_named_view())
@@ -544,7 +544,7 @@ if (navigator.clipboard && window.isSecureContext) {
         viewport = pn.Column(
             _select_widget(vm, "viewport_mode", "Edit viewport as", self._watch),
             viewport_fields)
-        zoom_in, zoom_out = pn.widgets.Button(name="Zoom in"), pn.widgets.Button(name="Zoom out")
+        zoom_in, zoom_out = pn.widgets.Button(label="Zoom in"), pn.widgets.Button(label="Zoom out")
         zoom_in.on_click(lambda _event: vm.zoom(0.5))
         zoom_out.on_click(lambda _event: vm.zoom(2.0))
         viewport.append(pn.Row(zoom_in, zoom_out))
@@ -569,20 +569,20 @@ if (navigator.clipboard && window.isSecureContext) {
             _string_widget(vm, "selection_group", "Selection group", self._watch),
             _string_widget(vm, "selection_export_filename", "CSV file", self._watch),
         )
-        save_group = pn.widgets.Button(name="Save group")
-        delete_group = pn.widgets.Button(name="Delete group")
-        clear_selection = pn.widgets.Button(name="Clear")
+        save_group = pn.widgets.Button(label="Save group")
+        delete_group = pn.widgets.Button(label="Delete group")
+        clear_selection = pn.widgets.Button(label="Clear")
         save_group.on_click(lambda _event: vm.save_selection_group())
         delete_group.on_click(lambda _event: vm.delete_selection_group())
         clear_selection.on_click(lambda _event: self._clear_selection())
-        export_csv = pn.widgets.Button(name="Export CSV")
+        export_csv = pn.widgets.Button(label="Export CSV")
         export_csv.on_click(lambda _event: vm.export_selection_csv())
         inspect.extend([pn.Row(save_group, delete_group), pn.Row(clear_selection, export_csv)])
         return inspect
 
     def _export_controls(self):
         pn, vm = self.pn, self.vm
-        export = pn.widgets.Button(name="Save high-quality PNG", button_type="primary")
+        export = pn.widgets.Button(label="Save high-quality PNG", color="primary")
         export.on_click(lambda _event: vm.export_png())
         return pn.Column(
             pn.pane.Markdown("Apply changes before exporting a new draft view."),
@@ -594,7 +594,7 @@ if (navigator.clipboard && window.isSecureContext) {
 def _select_widget(vm, name, title, watch):
     parameter = vm.param[name]
     widget = pn.widgets.Select(
-        name=title, options=parameter.objects, value=getattr(vm, name), width=230)
+        label=title, options=parameter.objects, value=getattr(vm, name), width=230)
 
     def update_model(event):
         if getattr(vm, name) != event.new:
@@ -619,7 +619,7 @@ def _number_widget(vm, name, title, width=230):
 
 
 def _string_widget(vm, name, title, watch):
-    widget = pn.widgets.TextInput(name=title, value=getattr(vm, name), width=230)
+    widget = pn.widgets.TextInput(label=title, value=getattr(vm, name), width=230)
 
     def update_model(event):
         if getattr(vm, name) != event.new:
@@ -668,7 +668,7 @@ def build_controls(view):
     )
     accordion = pn.Accordion(
         *sections, active=[0], toggle=True, width=275, css_classes=["aleathor-panel-controls"])
-    apply_changes = pn.widgets.Button(name="Apply changes", button_type="primary", width=230)
+    apply_changes = pn.widgets.Button(label="Apply changes", color="primary", width=230)
     # Apply is sent as one browser-side request containing the current label
     # mode.  In notebook comms, a Select change and a closely following button
     # event can otherwise arrive out of order and make the label mode appear

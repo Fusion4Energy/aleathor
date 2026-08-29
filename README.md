@@ -41,7 +41,7 @@ pip install -e .
 
 Requirements:
 
-- Python >= 3.9
+- Python >= 3.10
 - a C11 compiler
 - the platform build tool: `make` on Linux/macOS, Visual Studio Build Tools on
   Windows, or an activated conda compiler environment
@@ -167,4 +167,3 @@ Local documentation files:
 ## Development Note
 
 This package was developed with support from AI tools.
-

@@ -108,9 +108,9 @@ class PanelBokehView:
             styles={"overflow-wrap": "anywhere"})
         self.legend_title = pn.pane.Markdown("**Color legend**", width=80)
         self.legend_content = pn.pane.HTML(sizing_mode="stretch_width", min_width=0)
-        self.legend_search = pn.widgets.TextInput(name="Exact ID", placeholder="Find visible ID", width=145)
-        self.legend_previous = pn.widgets.Button(name="Previous", width=82)
-        self.legend_next = pn.widgets.Button(name="Next", width=64)
+        self.legend_search = pn.widgets.TextInput(label="Exact ID", placeholder="Find visible ID", width=145)
+        self.legend_previous = pn.widgets.Button(label="Previous", width=82)
+        self.legend_next = pn.widgets.Button(label="Next", width=64)
         self.legend_page_text = pn.pane.HTML(min_width=70)
         self.legend_controls = pn.Row(
             self.legend_search, self.legend_previous, self.legend_next, self.legend_page_text,
@@ -172,7 +172,7 @@ class PanelBokehView:
         self.main = pn.FlexBox(
             self.rail, self.stage, flex_wrap="nowrap", align_items="flex-start", gap="12px",
             css_classes=["aleathor-panel-main"], sizing_mode="stretch_width")
-        toggle = pn.widgets.Toggle(name="Controls", value=True)
+        toggle = pn.widgets.Toggle(label="Controls", value=True)
         self._watch(toggle, lambda event: setattr(self.rail, "visible", event.new), "value")
         # The Python watcher keeps Panel state authoritative. The local update
         # also preserves the fullscreen cross-axis stretch while the rail is
@@ -213,12 +213,12 @@ requestAnimationFrame(() => requestAnimationFrame(() => {
 
     def _topbar(self, toggle):
         pn = self.pn
-        back = pn.widgets.Button(name="Back")
-        forward = pn.widgets.Button(name="Forward")
+        back = pn.widgets.Button(label="Back")
+        forward = pn.widgets.Button(label="Forward")
         back.disabled, forward.disabled = not self.vm.can_go_back, not self.vm.can_go_forward
-        refresh = pn.widgets.Button(name="Refresh", button_type="primary")
-        reset = pn.widgets.Button(name="Reset view")
-        fullscreen = pn.widgets.Button(name="Fullscreen")
+        refresh = pn.widgets.Button(label="Refresh", color="primary")
+        reset = pn.widgets.Button(label="Reset view")
+        fullscreen = pn.widgets.Button(label="Fullscreen")
         rendering = pn.indicators.LoadingSpinner(value=False, size=22, width=22, height=22)
         back.on_click(lambda _event: self.vm.go_history(-1))
         forward.on_click(lambda _event: self.vm.go_history(1))

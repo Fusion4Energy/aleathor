@@ -4960,16 +4960,21 @@ class Model:
             MCNP input file contents.
         """
         self._ensure_sys()
-        # Use temporary file approach for now
+        # The native exporter opens the path itself.  Close the temporary file
+        # first so that it can be reopened on Windows, where NamedTemporaryFile
+        # otherwise keeps an exclusive handle to the file.
+        import os
         import tempfile
         with tempfile.NamedTemporaryFile(mode='w', suffix='.inp', delete=False) as f:
-            self.export_mcnp(f.name)
-            f.flush()
-            with open(f.name, 'r') as rf:
+            temporary_path = f.name
+
+        try:
+            self.export_mcnp(temporary_path)
+            with open(temporary_path, 'r') as rf:
                 content = rf.read()
-            import os
-            os.unlink(f.name)
             return content
+        finally:
+            os.unlink(temporary_path)
 
     # =========================================================================
     # Mesh Export

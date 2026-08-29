@@ -49,7 +49,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python-version: ["3.9", "3.12", "3.13", "3.14"]
+        python-version: ["3.10", "3.12", "3.13", "3.14"]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -60,6 +60,7 @@ jobs:
       - name: Install and test
         run: |
           pip install -e ".[test]"
+          python -c "import aleathor, _alea; print(_alea.__file__); assert aleathor.HAS_NATIVE"
           pytest tests -v
 
   test-macos:

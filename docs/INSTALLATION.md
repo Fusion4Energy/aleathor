@@ -214,7 +214,7 @@ disabled.
 
 Install:
 
-- Python 3.9 or newer
+- Python 3.10 or newer
 - Visual Studio 2019 or newer, or Build Tools for Visual Studio
 - the C++ x64 toolset
 - the Windows SDK

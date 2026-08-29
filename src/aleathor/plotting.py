@@ -714,8 +714,7 @@ def plot_ray_slice(model: 'Model', axis: str = 'z', value: float = 0,
     n = max(len(categories), 1)
     category_colors = (_model_color_registry(model).colors_for(color_by, categories)
                        if len(categories) else ['white'])
-    cmap = ListedColormap(category_colors)
-    cmap.set_bad('white')
+    cmap = ListedColormap(category_colors).with_extremes(bad='white')
     if ax is None:
         _, ax = plt.subplots()
     ax.imshow(image, origin='lower', extent=bounds, aspect='equal', cmap=cmap,
@@ -1513,8 +1512,8 @@ def plot_slice_filled(grid_result: Dict[str, Any],
             # placeholder color and region so Matplotlib can render the
             # entirely masked image (and therefore its white ``bad`` color).
             n_categories = max(len(category_values), 1)
-            cmap_obj = ListedColormap(category_colors or ['white'])
-            cmap_obj.set_bad(color='white')
+            cmap_obj = ListedColormap(
+                category_colors or ['white']).with_extremes(bad='white')
             norm = BoundaryNorm(np.arange(-0.5, n_categories + 0.5),
                                 n_categories)
             im = ax.imshow(plot_data, origin='lower', extent=extent,
@@ -1529,8 +1528,7 @@ def plot_slice_filled(grid_result: Dict[str, Any],
                 )
         else:
             # Continuous fields use the selected colormap as a scalar map.
-            cmap_obj = plt.colormaps.get_cmap(cmap).copy()
-            cmap_obj.set_bad(color='white')
+            cmap_obj = plt.colormaps.get_cmap(cmap).with_extremes(bad='white')
             im = ax.imshow(masked_data, origin='lower', extent=extent,
                            aspect='equal', cmap=cmap_obj,
                            interpolation='nearest')

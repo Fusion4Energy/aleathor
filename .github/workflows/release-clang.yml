@@ -4,7 +4,7 @@
 
 # Self-contained Windows wheels built with the LLVM clang-cl toolchain.
 #
-# Two variants are produced for cp39..cp314 (win_amd64):
+# Two variants are produced for cp310..cp314 (win_amd64):
 #   * openmp - libalea compiled with clang-cl /openmp; delvewheel vendors
 #              libomp.dll into the wheel, so no external OpenMP runtime is
 #              needed at install time (contrast with the conda-zip approach in
@@ -83,7 +83,7 @@ jobs:
         env:
           # Override the pyproject [tool.cibuildwheel] config, which skips
           # win_amd64 (Windows is handled by release.yml's conda/msvc jobs).
-          CIBW_BUILD: "cp39-* cp310-* cp311-* cp312-* cp313-* cp314-*"
+          CIBW_BUILD: "cp310-* cp311-* cp312-* cp313-* cp314-*"
           CIBW_SKIP: "*-win32"
           CIBW_ENVIRONMENT_WINDOWS: ${{ matrix.cibw_env }}
           CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: 'delvewheel repair -w {dest_dir} {wheel} --add-path "C:\Program Files\LLVM\bin"'

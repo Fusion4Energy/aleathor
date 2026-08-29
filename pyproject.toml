@@ -4,11 +4,11 @@ version = "0.2.0"
 description = "Python library for debugging Constructive Solid Geometry (CSG) models for MCNP and OpenMC"
 readme = "README.md"
 license = "EUPL-1.2"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 dependencies = [
     "matplotlib>=3.5",
     "numpy>=1.20",
-    "panel>=1.4",
+    "panel>=1.9",
     "bokeh>=3.4",
     "jupyter_bokeh>=4.0.4",
     "ipykernel>=6.0",
@@ -21,7 +21,6 @@ classifiers = [
     "Intended Audience :: Science/Research",
     "Programming Language :: C",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -72,7 +71,7 @@ source = ["aleathor"]
 omit = ["*/tests/*"]
 
 [tool.cibuildwheel]
-build = "cp39-* cp310-* cp311-* cp312-* cp313-* cp314-*"
+build = "cp310-* cp311-* cp312-* cp313-* cp314-*"
 skip = "*-win32 *-win_amd64 *-manylinux_i686 *-musllinux_*"
 environment = { PORTABLE = "1", MPLBACKEND = "Agg" }
 test-requires = "pytest"

@@ -55,14 +55,14 @@ class LostParticleReportView(pn.viewable.Viewer):
         self.summary = pn.pane.Markdown(
             lost_particle_summary_text(report), sizing_mode="stretch_width")
         self.finding_filter = pn.widgets.Select(
-            name="Show", options=list(LOST_PARTICLE_FILTERS),
+            label="Show", options=list(LOST_PARTICLE_FILTERS),
             value="All findings", width=180)
         self.search = pn.widgets.TextInput(
-            name="Cell, surface, universe or type",
+            label="Cell, surface, universe or type",
             placeholder="Filter findings…", width=300)
         initial = lost_particle_group_catalog(report)
         self.finding = pn.widgets.Select(
-            name="Grouped finding", options={}, sizing_mode="stretch_width")
+            label="Grouped finding", options={}, sizing_mode="stretch_width")
         self.detail = pn.pane.Markdown(
             "Select a grouped finding to inspect its evidence.",
             sizing_mode="stretch_width", height=230,
