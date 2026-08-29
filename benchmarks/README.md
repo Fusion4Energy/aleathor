@@ -1,5 +1,11 @@
 # Performance benchmarks
 
+`benchmark_cell_simplification.py` measures large associative intersections,
+multi-branch union coverage, deterministic worker scaling, and a deliberately
+inconclusive coincident-boundary proof. It also measures a 32-cell,
+four-universe native batch to expose outer-cell parallel scaling. It uses dry
+runs, so repeated samples do not mutate the benchmark geometry.
+
 Run the maintained geometry-rendering benchmark locally with:
 
 ```bash
@@ -31,6 +37,21 @@ thresholds noisy. Commit or enforce a baseline only on a pinned performance
 runner. Cross-section plotting is intentionally excluded from this default
 suite because it requires a representative licensed ACE library; add a
 separate data-pinned benchmark when that dataset is available in CI.
+
+## Parallel void generation
+
+Compare serial and bounded OpenMP octree classification on a deterministic
+array of solid spheres:
+
+```bash
+PYTHONPATH=src python benchmarks/benchmark_void_generation.py \
+  --cells 27 --depth 6 --workers 4 --repeats 3
+```
+
+The benchmark drops each uncommitted `VoidResult` between repetitions so the
+transactional CSG additions are rolled back. It verifies exact box ordering
+between serial and parallel runs and prints the selected-worker statistics.
+Build AleaTHOR with `USE_OPENMP=1` before testing more than one worker.
 
 ## Large-model geometry diagnostics
 

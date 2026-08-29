@@ -36,6 +36,30 @@ static PyObject* AleaTHORVoidResult_get_box_count(AleaTHORVoidResultObject* self
     return PyLong_FromSize_t(alea_void_count(self->result));
 }
 
+static PyObject* AleaTHORVoidResult_get_execution_stats(
+        AleaTHORVoidResultObject* self, void* closure) {
+    (void)closure;
+    if (!self->result) {
+        PyErr_SetString(PyExc_RuntimeError, "Result not initialized");
+        return NULL;
+    }
+    alea_void_execution_stats_t stats;
+    if (alea_void_get_execution_stats(self->result, &stats) != 0) {
+        PyErr_SetString(PyExc_RuntimeError, alea_error());
+        return NULL;
+    }
+    return Py_BuildValue(
+        "{s:K,s:K,s:K,s:K,s:K,s:K}",
+        "requested_workers", (unsigned long long)stats.requested_workers,
+        "actual_workers", (unsigned long long)stats.actual_workers,
+        "frontier_task_count", (unsigned long long)stats.frontier_task_count,
+        "parallel_batch_count", (unsigned long long)stats.parallel_batch_count,
+        "scratch_bytes_per_worker",
+            (unsigned long long)stats.scratch_bytes_per_worker,
+        "reserved_parallel_scratch_bytes",
+            (unsigned long long)stats.reserved_parallel_scratch_bytes);
+}
+
 static PyObject* AleaTHORVoidResult_get_box(AleaTHORVoidResultObject* self, PyObject* args) {
     size_t index;
     if (!PyArg_ParseTuple(args, "n", &index)) return NULL;
@@ -148,6 +172,8 @@ static PyObject* AleaTHORVoidResult_add_graveyard(AleaTHORVoidResultObject* self
 
 static PyGetSetDef AleaTHORVoidResult_getsetters[] = {
     {"box_count", (getter)AleaTHORVoidResult_get_box_count, NULL, "Number of void boxes", NULL},
+    {"execution_stats", (getter)AleaTHORVoidResult_get_execution_stats, NULL,
+     "Parallel execution statistics", NULL},
     {NULL}
 };
 
@@ -187,14 +213,18 @@ static PyObject* mod_generate_void(PyObject* self, PyObject* args, PyObject* kwd
     int max_depth = 8;
     double min_size = 0.1;
     int probes_per_axis = 3;
+    Py_ssize_t workers = 0;
+    unsigned long long max_parallel_scratch_bytes = 64ULL * 1024ULL * 1024ULL;
     static char* kwlist[] = {
-        "system", "bounds", "max_depth", "min_size", "probes_per_axis", "bounds_region", NULL
+        "system", "bounds", "max_depth", "min_size", "probes_per_axis",
+        "bounds_region", "workers", "max_parallel_scratch_bytes", NULL
     };
 
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O!|OidiO", kwlist,
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O!|OidiOnK", kwlist,
                                      &AleaTHORSystemType, &sys_obj,
                                      &bounds_obj, &max_depth, &min_size, &probes_per_axis,
-                                     &bounds_region_obj)) {
+                                     &bounds_region_obj, &workers,
+                                     &max_parallel_scratch_bytes)) {
         return NULL;
     }
 
@@ -205,6 +235,10 @@ static PyObject* mod_generate_void(PyObject* self, PyObject* args, PyObject* kwd
 
     if (bounds_obj != Py_None && bounds_region_obj != Py_None) {
         PyErr_SetString(PyExc_ValueError, "bounds and bounds_region are mutually exclusive");
+        return NULL;
+    }
+    if (workers < 0) {
+        PyErr_SetString(PyExc_ValueError, "workers must be non-negative");
         return NULL;
     }
 
@@ -238,26 +272,26 @@ static PyObject* mod_generate_void(PyObject* self, PyObject* args, PyObject* kwd
         bounds_region = (alea_node_id_t)node_id;
     }
 
-    /* Configure via system config */
-    alea_config_t orig_cfg = alea_get_config(sys_obj->sys);
-    alea_config_t cfg = orig_cfg;
-    cfg.void_max_depth = max_depth;
-    cfg.void_min_size = min_size;
-    cfg.void_probes_per_axis = probes_per_axis;
-    alea_set_config(sys_obj->sys, &cfg);
+    alea_void_options_t options;
+    alea_void_options_init(&options);
+    options.max_depth = max_depth;
+    options.min_size = min_size;
+    options.probes_per_axis = probes_per_axis;
+    options.requested_workers = (size_t)workers;
+    options.max_parallel_scratch_bytes =
+        (uint64_t)max_parallel_scratch_bytes;
 
     void_result_t* result;
     sighandler_func old_sigint = install_sigint();
     Py_BEGIN_ALLOW_THREADS
     if (bounds_region != ALEA_NODE_ID_INVALID) {
-        result = alea_void_generate_in_region(sys_obj->sys, bounds_region);
+        result = alea_void_generate_in_region_ex(
+            sys_obj->sys, bounds_region, &options);
     } else {
-        result = alea_void_generate_in_bbox(sys_obj->sys, bounds_ptr);
+        result = alea_void_generate_in_bbox_ex(
+            sys_obj->sys, bounds_ptr, &options);
     }
     Py_END_ALLOW_THREADS
-
-    /* Restore original config */
-    alea_set_config(sys_obj->sys, &orig_cfg);
 
     if (restore_sigint(old_sigint)) {
         if (result) alea_void_free(result);
@@ -265,7 +299,9 @@ static PyObject* mod_generate_void(PyObject* self, PyObject* args, PyObject* kwd
     }
 
     if (!result) {
-        PyErr_SetString(PyExc_RuntimeError, "Failed to generate void");
+        const char* detail = alea_error();
+        PyErr_SetString(PyExc_RuntimeError,
+                        detail && detail[0] ? detail : "Failed to generate void");
         return NULL;
     }
 

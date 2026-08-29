@@ -27,6 +27,74 @@ except ImportError:
     _alea = None
 
 
+@dataclass(frozen=True)
+class CellVolumeEstimate:
+    """Deterministic octree estimate of one cell's universe-local volume."""
+
+    cell_id: int
+    universe_id: int
+    method: str
+    volume: float
+    lower_bound: float
+    upper_bound: float
+    unresolved_volume: float
+    relative_uncertainty: float
+    bounds: Tuple[float, float, float, float, float, float]
+    bounds_source: str
+    complete_cell_domain: bool
+    converged: bool
+    resource_limit_reached: bool
+    bounds_search_expansions: int
+    requested_workers: int
+    actual_workers: int
+    stats: Dict[str, int]
+
+
+@dataclass(frozen=True)
+class CellSimplificationResult:
+    """Receipt for a proof-assisted, universe-local cell simplification."""
+
+    cell_id: int
+    universe_id: int
+    method: str
+    changed: bool
+    applied: bool
+    proven_empty: bool
+    complete: bool
+    root_node: int
+    bounds: Tuple[float, float, float, float, float, float]
+    bounds_source: str
+    bounds_verified: bool
+    bounds_assumption: str
+    last_limit: str
+    witness: Optional[Tuple[float, float, float]]
+    requested_workers: int
+    actual_workers: int
+    frontier_task_count: int
+    stats: Dict[str, int]
+
+
+@dataclass(frozen=True)
+class ModelSimplificationResult:
+    """Aggregate receipt for an ordered batch of cell simplifications."""
+
+    method: str
+    changed: bool
+    applied: bool
+    complete: bool
+    selected_cells: int
+    changed_cells: int
+    applied_cells: int
+    proven_empty_cells: int
+    complete_cells: int
+    inconclusive_cells: int
+    requested_workers: int
+    actual_workers: int
+    parallel_batch_count: int
+    reserved_parallel_scratch_bytes: int
+    cells: Tuple[CellSimplificationResult, ...]
+
+
 def _coerce_universe_id(value) -> Optional[int]:
     """Coerce a universe-like value to a positive universe ID, or ``None``.
 
@@ -281,6 +349,228 @@ class Cell:
             return self._model._sys.cell_expr(self._index,
                                               union_op=" | ", inter_op=" ", compl_op="~")
         return self._model._sys.cell_expr(self._index)
+
+    def estimate_volume(
+        self,
+        method: str = "octree",
+        *,
+        bounds: Optional[Tuple[float, float, float, float, float, float]] = None,
+        relative_tolerance: float = 1e-3,
+        absolute_tolerance: float = 0.0,
+        max_depth: int = 10,
+        min_size: float = 0.0,
+        samples_per_axis: int = 2,
+        workers: int = 0,
+        max_parallel_scratch_bytes: int = 64 * 1024 * 1024,
+    ) -> CellVolumeEstimate:
+        """Estimate this cell definition's volume in its own universe.
+
+        ``bounds`` is optional. When supplied it is the universe-local
+        integration domain and the returned volume is clipped to that box.
+        Without it, finite cell bounds are used or discovered automatically.
+        """
+        if method != "octree":
+            raise ValueError("method must be 'octree'")
+
+        def real_number(name: str, value: Any) -> float:
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise TypeError(f"{name} must be a real number")
+            result = float(value)
+            if not math.isfinite(result):
+                raise ValueError(f"{name} must be finite")
+            return result
+
+        def nonnegative_number(name: str, value: Any) -> float:
+            result = real_number(name, value)
+            if result < 0.0:
+                raise ValueError(f"{name} must be non-negative")
+            return result
+
+        def nonnegative_integer(name: str, value: Any) -> int:
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(f"{name} must be an integer")
+            if value < 0:
+                raise ValueError(f"{name} must be non-negative")
+            return value
+
+        relative_tolerance = nonnegative_number(
+            "relative_tolerance", relative_tolerance)
+        absolute_tolerance = nonnegative_number(
+            "absolute_tolerance", absolute_tolerance)
+        min_size = nonnegative_number("min_size", min_size)
+        max_depth = nonnegative_integer("max_depth", max_depth)
+        workers = nonnegative_integer("workers", workers)
+        max_parallel_scratch_bytes = nonnegative_integer(
+            "max_parallel_scratch_bytes", max_parallel_scratch_bytes)
+        samples_per_axis = nonnegative_integer(
+            "samples_per_axis", samples_per_axis)
+        if not 1 <= samples_per_axis <= 32:
+            raise ValueError("samples_per_axis must be between 1 and 32")
+
+        normalized_bounds = None
+        if bounds is not None:
+            if isinstance(bounds, (str, bytes)):
+                raise TypeError("bounds must be a sequence of six real numbers")
+            try:
+                values = tuple(bounds)
+            except TypeError as exc:
+                raise TypeError(
+                    "bounds must be a sequence of six real numbers") from exc
+            if len(values) != 6:
+                raise ValueError("bounds must contain exactly six values")
+            normalized_bounds = tuple(
+                real_number(f"bounds[{i}]", value)
+                for i, value in enumerate(values))
+            if not (normalized_bounds[0] < normalized_bounds[1]
+                    and normalized_bounds[2] < normalized_bounds[3]
+                    and normalized_bounds[4] < normalized_bounds[5]):
+                raise ValueError("each bounds minimum must be less than its maximum")
+
+        info = self._get_info()
+        self._model._ensure_sys()
+        raw = self._model._sys.estimate_cell_volume(
+            self._index,
+            bounds=normalized_bounds,
+            relative_tolerance=relative_tolerance,
+            absolute_tolerance=absolute_tolerance,
+            max_depth=max_depth,
+            min_size=min_size,
+            samples_per_axis=samples_per_axis,
+            workers=workers,
+            max_parallel_scratch_bytes=max_parallel_scratch_bytes,
+        )
+        return CellVolumeEstimate(
+            cell_id=info['cell_id'],
+            universe_id=info['universe_id'],
+            method="octree",
+            volume=raw['volume'],
+            lower_bound=raw['lower_bound'],
+            upper_bound=raw['upper_bound'],
+            unresolved_volume=raw['unresolved_volume'],
+            relative_uncertainty=raw['relative_uncertainty'],
+            bounds=tuple(raw['bounds']),
+            bounds_source=raw['bounds_source'],
+            complete_cell_domain=bool(raw['complete_cell_domain']),
+            converged=bool(raw['converged']),
+            resource_limit_reached=bool(raw['resource_limit_reached']),
+            bounds_search_expansions=raw['bounds_search_expansions'],
+            requested_workers=raw['requested_workers'],
+            actual_workers=raw['actual_workers'],
+            stats=dict(raw['stats']),
+        )
+
+    def simplify(
+        self,
+        method: str = "octree_proof",
+        *,
+        bounds: Optional[Tuple[float, float, float, float, float, float]] = None,
+        apply: bool = False,
+        max_depth: int = 12,
+        max_nodes: int = 250_000,
+        max_patterns: int = 64,
+        max_candidates: int = 256,
+        workers: int = 0,
+        max_parallel_scratch_bytes: int = 64 * 1024 * 1024,
+    ) -> CellSimplificationResult:
+        """Discover and certify a simpler definition of this cell.
+
+        Candidate expressions are inferred from spatial sign patterns, then
+        accepted only when an interval-octree proof shows that their symmetric
+        difference from the current expression is empty. The default is a
+        read-only dry run; pass ``apply=True`` to install certified changes.
+
+        The operation is local to the cell's own universe. Explicit ``bounds``
+        are a caller assertion that the box is a complete proof domain, not a
+        clipping box. ``bounds_verified`` reports whether AleaTHOR could also
+        verify that assertion from conservative support bounds.
+        """
+        if method != "octree_proof":
+            raise ValueError("method must be 'octree_proof'")
+        if not isinstance(apply, bool):
+            raise TypeError("apply must be a bool")
+
+        def nonnegative_integer(name: str, value: Any, *, positive=False) -> int:
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(f"{name} must be an integer")
+            if value < (1 if positive else 0):
+                qualifier = "positive" if positive else "non-negative"
+                raise ValueError(f"{name} must be {qualifier}")
+            return value
+
+        max_depth = nonnegative_integer("max_depth", max_depth)
+        max_nodes = nonnegative_integer("max_nodes", max_nodes, positive=True)
+        max_patterns = nonnegative_integer("max_patterns", max_patterns)
+        max_candidates = nonnegative_integer(
+            "max_candidates", max_candidates, positive=True)
+        workers = nonnegative_integer("workers", workers)
+        max_parallel_scratch_bytes = nonnegative_integer(
+            "max_parallel_scratch_bytes", max_parallel_scratch_bytes)
+
+        normalized_bounds = None
+        if bounds is not None:
+            if isinstance(bounds, (str, bytes)):
+                raise TypeError("bounds must be a sequence of six real numbers")
+            try:
+                values = tuple(bounds)
+            except TypeError as exc:
+                raise TypeError(
+                    "bounds must be a sequence of six real numbers") from exc
+            if len(values) != 6:
+                raise ValueError("bounds must contain exactly six values")
+            normalized = []
+            for i, value in enumerate(values):
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    raise TypeError(f"bounds[{i}] must be a real number")
+                value = float(value)
+                if not math.isfinite(value):
+                    raise ValueError(f"bounds[{i}] must be finite")
+                normalized.append(value)
+            normalized_bounds = tuple(normalized)
+            if not (normalized_bounds[0] < normalized_bounds[1]
+                    and normalized_bounds[2] < normalized_bounds[3]
+                    and normalized_bounds[4] < normalized_bounds[5]):
+                raise ValueError("each bounds minimum must be less than its maximum")
+
+        info = self._get_info()
+        self._model._ensure_sys()
+        raw = self._model._sys.simplify_cell_proven(
+            self._index,
+            bounds=normalized_bounds,
+            apply=apply,
+            max_depth=max_depth,
+            max_nodes=max_nodes,
+            max_patterns=max_patterns,
+            max_candidates=max_candidates,
+            workers=workers,
+            max_parallel_scratch_bytes=max_parallel_scratch_bytes,
+        )
+        if raw['applied']:
+            from .io import _ImportedRegion
+            self._model._regions[info['cell_id']] = _ImportedRegion(
+                self._model._sys, raw['root_node'])
+            self._invalidate_cache()
+            self._model._mark_geometry_changed()
+        witness = raw['witness']
+        return CellSimplificationResult(
+            cell_id=info['cell_id'],
+            universe_id=info['universe_id'],
+            method="octree_proof",
+            changed=bool(raw['changed']),
+            applied=bool(raw['applied']),
+            proven_empty=bool(raw['proven_empty']),
+            complete=bool(raw['complete']),
+            root_node=raw['root_node'],
+            bounds=tuple(raw['bounds']),
+            bounds_source=raw['bounds_source'],
+            bounds_verified=bool(raw['bounds_verified']),
+            bounds_assumption=raw['bounds_assumption'],
+            last_limit=raw['last_limit'],
+            witness=None if witness is None else tuple(witness),
+            requested_workers=raw['requested_workers'],
+            actual_workers=raw['actual_workers'],
+            frontier_task_count=raw['frontier_task_count'],
+            stats=dict(raw['stats']),
+        )
 
     def _get_info(self) -> Dict[str, Any]:
         """Get cell info from C system (cached)."""
@@ -1005,6 +1295,11 @@ class VoidResult:
     def box_count(self) -> int:
         """Number of void boxes."""
         return self._c_result.box_count
+
+    @property
+    def execution_stats(self) -> Dict[str, int]:
+        """Worker selection and bounded-scratch facts for generation."""
+        return dict(self._c_result.execution_stats)
 
     def __len__(self) -> int:
         return self._c_result.box_count

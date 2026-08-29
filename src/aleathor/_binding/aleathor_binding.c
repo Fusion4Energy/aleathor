@@ -867,16 +867,18 @@ static PyMethodDef AleaTHORSystem_methods[] = {
     {"compute_bounding_sphere", (PyCFunction)AleaTHORSystem_compute_bounding_sphere, METH_VARARGS,
      "compute_bounding_sphere(tol=1.0) -> (cx, cy, cz, radius)\n\n"
      "Compute a tight bounding sphere for the entire model."},
-    {"estimate_cell_volumes", (PyCFunction)AleaTHORSystem_estimate_cell_volumes,
-     METH_VARARGS | METH_KEYWORDS,
-     "estimate_cell_volumes(ox, oy, oz, radius, n_rays) -> dict\n\n"
-     "Estimate cell volumes using random ray tracing (Cauchy-Crofton method).\n"
-     "Returns dict with 'volumes' and 'rel_errors' lists."},
-    {"estimate_path_volumes", (PyCFunction)AleaTHORSystem_estimate_path_volumes, METH_VARARGS,
-     "estimate_path_volumes(n_rays) -> dict\n\n"
-     "Estimate volumes per concrete hierarchical placement (volume path).\n"
+    {"estimate_volumes", (PyCFunction)AleaTHORSystem_estimate_volumes, METH_VARARGS,
+     "estimate_volumes(n_rays) -> dict\n\n"
+     "Estimate physical volumes per concrete hierarchical placement.\n"
      "Returns dict with 'volumes', 'rel_errors'\n"
      "and 'paths' (one path-identity dict per entry)."},
+    {"estimate_cell_volume", (PyCFunction)AleaTHORSystem_estimate_cell_volume,
+     METH_VARARGS | METH_KEYWORDS,
+     "estimate_cell_volume(cell_index, bounds=None, relative_tolerance=1e-3,\n"
+     "                     absolute_tolerance=0, max_depth=10, min_size=0,\n"
+     "                     samples_per_axis=2, workers=0,\n"
+     "                     max_parallel_scratch_bytes=67108864) -> dict\n\n"
+     "Estimate one universe-local cell CSG volume with a deterministic octree."},
     {"volume_path_at_point", (PyCFunction)AleaTHORSystem_volume_path_at_point, METH_VARARGS,
      "volume_path_at_point(x, y, z) -> dict or None\n\n"
      "Resolve a world-space point to its concrete hierarchical volume path."},
@@ -912,11 +914,6 @@ static PyMethodDef AleaTHORSystem_methods[] = {
     {"surface_cell_references", (PyCFunction)AleaTHORSystem_surface_cell_references, METH_VARARGS,
      "surface_cell_references(surface_id) -> list[dict]\n\n"
      "Return exact MCNP surface-card references from the reverse index."},
-    {"remove_cells_by_volume", (PyCFunction)AleaTHORSystem_remove_cells_by_volume, METH_VARARGS,
-     "remove_cells_by_volume(volumes, threshold) -> int\n\n"
-     "Remove cells whose estimated volume is below threshold.\n"
-     "Returns number of cells removed."},
-
     /* BBox tightening */
     {"tighten_cell_bbox", (PyCFunction)AleaTHORSystem_tighten_cell_bbox, METH_VARARGS,
      "tighten_cell_bbox(cell_index, tol=1.0) -> (xmin, xmax, ymin, ymax, zmin, zmax)\n\n"
@@ -1070,6 +1067,20 @@ static PyMethodDef AleaTHORSystem_methods[] = {
     {"simplify_all_cells", (PyCFunction)AleaTHORSystem_simplify_all_cells, METH_NOARGS,
      "simplify_all_cells() -> dict\n\nSimplify all CSG cells and remove proven-empty cells.\n"
      "Returns dict with simplification statistics."},
+    {"simplify_cell_proven", (PyCFunction)AleaTHORSystem_simplify_cell_proven,
+     METH_VARARGS | METH_KEYWORDS,
+     "simplify_cell_proven(cell_index, bounds=None, apply=False, max_depth=12,\n"
+     "                     max_nodes=250000, max_patterns=64,\n"
+     "                     max_candidates=256, workers=0,\n"
+     "                     max_parallel_scratch_bytes=67108864) -> dict\n\n"
+     "Discover a simpler cell expression and apply it only after an exact proof."},
+    {"simplify_cells_proven", (PyCFunction)AleaTHORSystem_simplify_cells_proven,
+     METH_VARARGS | METH_KEYWORDS,
+     "simplify_cells_proven(cell_indices, bounds=None, apply=False, max_depth=12,\n"
+     "                      max_nodes=250000, max_patterns=64,\n"
+     "                      max_candidates=256, workers=0,\n"
+     "                      max_parallel_scratch_bytes=67108864) -> dict\n\n"
+     "Analyze cells in parallel and transactionally apply exact simplifications."},
 
     /* Numerical BBox tightening */
     {"tighten_cell_bbox_numerical", (PyCFunction)AleaTHORSystem_tighten_cell_bbox_numerical, METH_VARARGS,
@@ -1094,6 +1105,18 @@ static PyMethodDef AleaTHORSystem_methods[] = {
      "  'material_ids', 'cell_ids': flat lists (nx*ny*nz, Z-major)\n"
      "  'x_nodes', 'y_nodes', 'z_nodes': node positions (n+1 each)\n"
      "  'nx', 'ny', 'nz': grid dimensions."},
+    {"mesh_sample_configured", (PyCFunction)AleaTHORSystem_mesh_sample_configured, METH_O,
+     "mesh_sample_configured(options) -> dict\n\n"
+     "Sample a structured mesh with configurable sampling and retained fields."},
+    {"mesh_export_configured", (PyCFunction)AleaTHORSystem_mesh_export_configured, METH_VARARGS,
+     "mesh_export_configured(filename, options) -> None\n\n"
+     "Sample and export a structured mesh with configurable diagnostic fields."},
+    {"mesh_sample_adaptive", (PyCFunction)AleaTHORSystem_mesh_sample_adaptive, METH_O,
+     "mesh_sample_adaptive(options) -> dict\n\n"
+     "Build a nonconforming adaptive octree mesh."},
+    {"mesh_export_adaptive", (PyCFunction)AleaTHORSystem_mesh_export_adaptive, METH_VARARGS,
+     "mesh_export_adaptive(filename, options) -> None\n\n"
+     "Build and export a nonconforming adaptive octree mesh."},
 
     {NULL}
 };

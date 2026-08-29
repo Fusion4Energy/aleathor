@@ -1,0 +1,53 @@
+# Notebook examples
+
+The notebooks are ordered by workflow, not by API module. Every geometry
+notebook is self-contained or uses data committed to this repository. Run a
+notebook from either the repository root or the `examples/` directory.
+
+| Notebook | Focus | External data |
+|---|---|---|
+| `01_getting_started.ipynb` | Build, query, plot, and export a model | None |
+| `02_loading_and_querying.ipynb` | Load MCNP, inspect collections, and filter cells | Repository test model |
+| `03_cell_mutation.ipynb` | Live cell/material mutation and a parameter study | None |
+| `04_visualization.ipynb` | Axis-aligned and arbitrary slices, views, and traces | None |
+| `05_advanced.ipynb` | Surfaces, volume estimates, mixtures, configuration, and voids | None |
+| `06_nuclear_data.ipynb` | ACE-backed microscopic and macroscopic cross sections | Optional `ALEATHOR_XSDIR` |
+| `07_jupyter_viewer.ipynb` | Interactive Panel/Bokeh slice viewer | None |
+| `08_trace_and_trace_many.ipynb` | Hierarchical single and batched ray tracing | None |
+| `09_plot_ray_slice.ipynb` | Ray-traced slices and error overlays | Repository example model |
+| `12_render_3d.ipynb` | Native CPU rendering and auxiliary image buffers | None |
+| `13_coverage_diagnostics.ipynb` | Exact ownership and coverage-domain semantics | None |
+| `14_filtering.ipynb` | Declarative `CellCollection` filtering | None |
+| `15_jupyter_geometry_diagnostics.ipynb` | Guided, certifiable 2-D geometry checks | None |
+| `16_lost_particle_analysis.ipynb` | MCNP `outp` parsing and focused lost-particle triage | None |
+
+The missing numbers 10 and 11 are intentional. Those files were developer
+scratch notebooks: one duplicated the plotting and rendering tutorials using
+local production files, while the other demonstrated the private `model._sys`
+interface. Public workflows now live in notebooks 08, 09, 12, and 13.
+
+## Running the examples
+
+Use the environment in which aleathor is installed, select its Jupyter kernel,
+and choose **Run All**. Plot and widget results are deliberately not committed;
+this avoids stale binary/widget payloads and makes the code itself reviewable.
+
+The nuclear-data notebook is safe to run without an ACE installation. To enable
+its dataset-dependent sections:
+
+```bash
+export ALEATHOR_XSDIR=/path/to/ace/xsdir
+jupyter lab
+```
+
+If the library uses a suffix other than `.80c`, also set
+`ALEATHOR_U235_ZAID`, `ALEATHOR_U238_ZAID`, and `ALEATHOR_O16_ZAID`.
+
+Maintainers can run the static notebook contract with:
+
+```bash
+python scripts/check_notebook_examples.py
+```
+
+Add `--execute` to run every code cell in a fresh kernel. The execution check
+uses the installed `python3` Jupyter kernel and does not modify the notebooks.

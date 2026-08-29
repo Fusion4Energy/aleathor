@@ -364,6 +364,24 @@ mesh = model.mesh.sample(
 
 materials = mesh["material_ids"]
 cells = mesh["cell_ids"]
+mixed = mesh["mixed_flags"]
+fractions = mesh["dominant_fractions"]
+```
+
+Use deterministic stratified or adaptive composition estimates, select retained
+diagnostics, or provide nonuniform node positions:
+
+```python
+mesh = model.mesh.sample(
+    x_nodes=(-10, -5, -1, 0, 1, 5, 10),
+    y_nodes=(-10, 0, 10),
+    z_nodes=(-10, 0, 10),
+    sampling_mode="adaptive",
+    target_error=0.02,
+    workers=0,
+    fields=("material_ids", "cell_ids", "mixed_flags",
+            "dominant_fractions", "estimated_errors"),
+)
 ```
 
 Export to Gmsh or VTK:
@@ -387,6 +405,24 @@ model.mesh.export(
 )
 ```
 
+Build a nonconforming adaptive octree when refinement should also change the
+mesh topology:
+
+```python
+adaptive = model.mesh.sample_adaptive(
+    bounds=(-10, 10, -10, 10, -10, 10),
+    max_grid_depth=4,
+    max_cells=250_000,
+)
+
+leaf_bounds = adaptive["bounds"][adaptive["is_leaf"].astype(bool)]
+
+model.mesh.export_adaptive(
+    "geometry-adaptive.msh",
+    bounds=(-10, 10, -10, 10, -10, 10),
+)
+```
+
 ## 13. Advanced Operations
 
 These are useful once you are working on larger or imported models:
@@ -397,7 +433,30 @@ model.repair.expand_macrobodies()
 model.repair.tighten_bboxes(tolerance=1.0)
 ```
 
-`simplify()` rewrites CSG trees; `expand_macrobodies()` turns MCNP macrobodies into primitive surfaces where supported; `tighten_bboxes()` improves cell bounding boxes used by spatial queries.
+`model.repair.simplify()` performs fast symbolic rewrites over all cells. For
+spatial simplification with explicit equivalence proofs, first run a read-only
+model proposal and then opt into one transactional mutation:
+
+```python
+proposal = model.repair.simplify(
+    method="octree_proof",
+    universe=0,       # optional universe-local definition filter
+    workers=4,
+)
+if proposal.changed and proposal.complete:
+    applied = model.repair.simplify(
+        method="octree_proof", universe=0, workers=4, apply=True)
+```
+
+Use `cells=[10, 20]` to select cell IDs. For an unbounded definition whose
+complete domain you know, pass a per-cell assertion such as
+`bounds={10: (-5, 5, -5, 5, -5, 5)}`. For a single definition, the equivalent
+convenience API is `model.cells[10].simplify()`.
+
+The octree is only a proof mechanism; it does not approximate the geometry.
+`expand_macrobodies()` turns MCNP macrobodies into primitive surfaces where
+supported; `tighten_bboxes()` improves cell bounding boxes used by spatial
+queries.
 
 ## 14. Logging
 
@@ -420,8 +479,14 @@ For runnable, end-to-end examples, see `examples/` in the repository:
 - `examples/03_cell_mutation.ipynb` — mutation, FILLs, and a density parameter study via ray tracing.
 - `examples/04_visualization.ipynb` — slices, multi-view, arbitrary planes, and ray-path bar charts (`trace.plot()`).
 - `examples/05_advanced.ipynb` — surface gallery, volume estimation, mixtures, sub-region extraction, void generation, validation, and backend configuration.
-- `examples/06_nuclear_data.ipynb` — `aleathor.nucdata`: pointwise XS, multigroup collapse, Doppler broadening, MC sampling.
+- `examples/06_nuclear_data.ipynb` — optional ACE-backed pointwise and macroscopic cross sections.
+- `examples/07_jupyter_viewer.ipynb` — self-contained interactive Panel/Bokeh slice viewer.
+- `examples/08_trace_and_trace_many.ipynb` — hierarchical single and batched ray tracing.
+- `examples/09_plot_ray_slice.ipynb` — ray-traced slices and diagnostic overlays.
+- `examples/12_render_3d.ipynb` — native CPU rendering and auxiliary image buffers.
 - `examples/13_coverage_diagnostics.ipynb` — lower-level exact ownership, ray coverage, and required-domain semantics.
+- `examples/14_filtering.ipynb` — declarative cell filtering and collection helpers.
 - `examples/15_jupyter_geometry_diagnostics.ipynb` — recommended interactive pre-MCNP slice checking, full 2D verification, certification, and checkpoints.
+- `examples/16_lost_particle_analysis.ipynb` — parse MCNP `outp` lost-particle records and diagnose them against a model.
 - `examples/cheatsheet.py` — the entire public API in one file as a quick reference.
 - `examples/README.md` — index of the above plus an OpenMC ↔ aleathor mapping table.

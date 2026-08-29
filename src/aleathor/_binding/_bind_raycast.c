@@ -536,55 +536,117 @@ static PyObject* AleaTHORSystem_compute_bounding_sphere(AleaTHORSystemObject* se
     return Py_BuildValue("(dddd)", cx, cy, cz, radius);
 }
 
-static PyObject* AleaTHORSystem_estimate_cell_volumes(AleaTHORSystemObject* self, PyObject* args, PyObject* kwds) {
-    double ox, oy, oz, radius;
-    int n_rays;
-    static char* kwlist[] = {"ox", "oy", "oz", "radius", "n_rays", NULL};
-
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "ddddi", kwlist,
-                                     &ox, &oy, &oz, &radius, &n_rays)) return NULL;
-    if (!self->sys) { PyErr_SetString(PyExc_RuntimeError, "System not initialized"); return NULL; }
-
-    /* Per-cell-definition volume is only meaningful when every cell appears
-     * once (a geometry without fills/lattices, or one that has been flattened).
-     * When a cell definition is placed at many locations the per-definition
-     * total has no single physical meaning; use estimate_path_volumes for
-     * per-placement volumes instead. */
-    size_t count = alea_cell_count(self->sys);
-    double* volumes = calloc(count, sizeof(double));
-    double* rel_errors = calloc(count, sizeof(double));
-    if (!volumes || !rel_errors) {
-        free(volumes); free(rel_errors);
-        return PyErr_NoMemory();
+static const char* cell_volume_bounds_source_name(
+        alea_cell_volume_bounds_source_t source) {
+    switch (source) {
+        case ALEA_CELL_VOLUME_BOUNDS_EXPLICIT: return "explicit";
+        case ALEA_CELL_VOLUME_BOUNDS_STORED: return "stored";
+        case ALEA_CELL_VOLUME_BOUNDS_PLANE_CONSTRAINTS: return "plane_constraints";
+        case ALEA_CELL_VOLUME_BOUNDS_ADAPTIVE_SEARCH: return "adaptive_search";
+        default: return "unknown";
     }
+}
 
-    int result;
-    sighandler_func old_sigint = install_sigint();
-    Py_BEGIN_ALLOW_THREADS
-    result = alea_estimate_cell_volumes(self->sys, ox, oy, oz, radius, n_rays,
-                                            volumes, rel_errors);
-    Py_END_ALLOW_THREADS
-    if (restore_sigint(old_sigint)) {
-        free(volumes); free(rel_errors);
+static int parse_cell_volume_bounds(PyObject* obj, alea_bbox_t* bounds) {
+    PyObject* seq = PySequence_Fast(obj, "bounds must be a sequence of six numbers");
+    if (!seq) return -1;
+    if (PySequence_Fast_GET_SIZE(seq) != 6) {
+        Py_DECREF(seq);
+        PyErr_SetString(PyExc_ValueError, "bounds must contain exactly six values");
+        return -1;
+    }
+    double values[6];
+    for (Py_ssize_t i = 0; i < 6; i++) {
+        values[i] = PyFloat_AsDouble(PySequence_Fast_GET_ITEM(seq, i));
+        if (PyErr_Occurred()) { Py_DECREF(seq); return -1; }
+    }
+    Py_DECREF(seq);
+    *bounds = (alea_bbox_t){values[0], values[1], values[2],
+                            values[3], values[4], values[5]};
+    return 0;
+}
+
+static PyObject* AleaTHORSystem_estimate_cell_volume(
+        AleaTHORSystemObject* self, PyObject* args, PyObject* kwds) {
+    Py_ssize_t cell_index, workers = 0;
+    PyObject* bounds_obj = Py_None;
+    double relative_tolerance = 1e-3, absolute_tolerance = 0.0, min_size = 0.0;
+    int max_depth = 10, samples_per_axis = 2;
+    unsigned long long max_parallel_scratch_bytes = 64u * 1024u * 1024u;
+    static char* kwlist[] = {
+        "cell_index", "bounds", "relative_tolerance", "absolute_tolerance",
+        "max_depth", "min_size", "samples_per_axis", "workers",
+        "max_parallel_scratch_bytes", NULL
+    };
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "n|OddidinK", kwlist,
+            &cell_index, &bounds_obj, &relative_tolerance, &absolute_tolerance,
+            &max_depth, &min_size, &samples_per_axis, &workers,
+            &max_parallel_scratch_bytes)) return NULL;
+    if (!self->sys) {
+        PyErr_SetString(PyExc_RuntimeError, "System not initialized");
+        return NULL;
+    }
+    if (cell_index < 0 || workers < 0) {
+        PyErr_SetString(PyExc_ValueError, "cell_index and workers must be non-negative");
         return NULL;
     }
 
-    if (result < 0) {
-        free(volumes); free(rel_errors);
+    alea_cell_volume_options_t options;
+    alea_cell_volume_options_init(&options);
+    options.relative_tolerance = relative_tolerance;
+    options.absolute_tolerance = absolute_tolerance;
+    options.max_depth = max_depth;
+    options.min_size = min_size;
+    options.samples_per_axis = samples_per_axis;
+    options.requested_workers = (size_t)workers;
+    options.max_parallel_scratch_bytes = (uint64_t)max_parallel_scratch_bytes;
+    if (bounds_obj != Py_None) {
+        if (parse_cell_volume_bounds(bounds_obj, &options.bounds) != 0) return NULL;
+        options.has_bounds = true;
+    }
+
+    alea_cell_volume_result_t result;
+    int rc;
+    sighandler_func old_sigint = install_sigint();
+    Py_BEGIN_ALLOW_THREADS
+    rc = alea_cell_estimate_volume(self->sys, (size_t)cell_index, &options, &result);
+    Py_END_ALLOW_THREADS
+    if (restore_sigint(old_sigint)) return NULL;
+    if (rc != 0) {
         PyErr_SetString(PyExc_RuntimeError, alea_error());
         return NULL;
     }
 
-    PyObject* vol_list = PyList_New(count);
-    PyObject* err_list = PyList_New(count);
-    for (size_t i = 0; i < count; i++) {
-        PyList_SET_ITEM(vol_list, i, PyFloat_FromDouble(volumes[i]));
-        PyList_SET_ITEM(err_list, i, PyFloat_FromDouble(rel_errors[i]));
-    }
-    free(volumes);
-    free(rel_errors);
-
-    return Py_BuildValue("{s:N, s:N}", "volumes", vol_list, "rel_errors", err_list);
+    PyObject* stats = Py_BuildValue(
+        "{s:n,s:n,s:n,s:n,s:n,s:n,s:K,s:K}",
+        "total_nodes", (Py_ssize_t)result.total_nodes,
+        "inside_nodes", (Py_ssize_t)result.inside_nodes,
+        "outside_nodes", (Py_ssize_t)result.outside_nodes,
+        "unresolved_leaf_nodes", (Py_ssize_t)result.unresolved_leaf_nodes,
+        "max_depth_reached", (Py_ssize_t)result.max_depth_reached,
+        "frontier_task_count", (Py_ssize_t)result.frontier_task_count,
+        "scratch_bytes_per_worker", (unsigned long long)result.scratch_bytes_per_worker,
+        "reserved_parallel_scratch_bytes",
+            (unsigned long long)result.reserved_parallel_scratch_bytes);
+    if (!stats) return NULL;
+    return Py_BuildValue(
+        "{s:d,s:d,s:d,s:d,s:d,s:(dddddd),s:s,s:O,s:O,s:O,s:n,s:n,s:n,s:N}",
+        "volume", result.volume,
+        "lower_bound", result.lower_bound,
+        "upper_bound", result.upper_bound,
+        "unresolved_volume", result.unresolved_volume,
+        "relative_uncertainty", result.relative_uncertainty,
+        "bounds", result.bounds.min_x, result.bounds.max_x,
+            result.bounds.min_y, result.bounds.max_y,
+            result.bounds.min_z, result.bounds.max_z,
+        "bounds_source", cell_volume_bounds_source_name(result.bounds_source),
+        "complete_cell_domain", result.complete_cell_domain ? Py_True : Py_False,
+        "converged", result.converged ? Py_True : Py_False,
+        "resource_limit_reached", result.resource_limit_reached ? Py_True : Py_False,
+        "bounds_search_expansions", (Py_ssize_t)result.bounds_search_expansions,
+        "requested_workers", (Py_ssize_t)result.requested_workers,
+        "actual_workers", (Py_ssize_t)result.actual_workers,
+        "stats", stats);
 }
 
 /* Convert a concrete hierarchical volume path to a Python dict describing its
@@ -654,7 +716,7 @@ static PyObject* volume_path_to_dict(const alea_volume_path_t* p) {
         "world_to_local", world_to_local);
 }
 
-static PyObject* AleaTHORSystem_estimate_path_volumes(AleaTHORSystemObject* self, PyObject* args) {
+static PyObject* AleaTHORSystem_estimate_volumes(AleaTHORSystemObject* self, PyObject* args) {
     int n_rays;
     if (!PyArg_ParseTuple(args, "i", &n_rays)) return NULL;
     if (!self->sys) { PyErr_SetString(PyExc_RuntimeError, "System not initialized"); return NULL; }
@@ -677,7 +739,7 @@ static PyObject* AleaTHORSystem_estimate_path_volumes(AleaTHORSystemObject* self
     int result;
     sighandler_func old_sigint = install_sigint();
     Py_BEGIN_ALLOW_THREADS
-    result = alea_estimate_path_volumes(self->sys, n_rays, volumes, rel_errors);
+    result = alea_estimate_volumes(self->sys, n_rays, volumes, rel_errors);
     Py_END_ALLOW_THREADS
     if (restore_sigint(old_sigint)) {
         free(volumes); free(rel_errors); free(paths);
@@ -1057,31 +1119,6 @@ static PyObject* AleaTHORSystem_volume_path_resolve_cell_from_transform_evidence
         Py_INCREF(path_dict);
     }
     return Py_BuildValue("{s:s,s:N}", "status", status, "path", path_dict);
-}
-
-static PyObject* AleaTHORSystem_remove_cells_by_volume(AleaTHORSystemObject* self, PyObject* args) {
-    PyObject* vol_list;
-    double threshold;
-    if (!PyArg_ParseTuple(args, "O!d", &PyList_Type, &vol_list, &threshold)) return NULL;
-    if (!self->sys) { PyErr_SetString(PyExc_RuntimeError, "System not initialized"); return NULL; }
-
-    Py_ssize_t count = PyList_Size(vol_list);
-    double* volumes = malloc(count * sizeof(double));
-    if (!volumes) return PyErr_NoMemory();
-
-    for (Py_ssize_t i = 0; i < count; i++) {
-        volumes[i] = PyFloat_AsDouble(PyList_GetItem(vol_list, i));
-    }
-    if (PyErr_Occurred()) { free(volumes); return NULL; }
-
-    int result = alea_remove_cells_by_volume(self->sys, volumes, threshold);
-    free(volumes);
-
-    if (result < 0) {
-        PyErr_SetString(PyExc_RuntimeError, alea_error());
-        return NULL;
-    }
-    return PyLong_FromLong(result);
 }
 
 /* ============================================================================

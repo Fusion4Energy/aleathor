@@ -393,7 +393,7 @@ static PyMethodDef mod_methods[] = {
     {"load_openmc_string", mod_load_openmc_string, METH_VARARGS,
      "load_openmc_string(input) -> System\n\nLoad OpenMC from XML string."},
     {"generate_void", (PyCFunction)mod_generate_void, METH_VARARGS | METH_KEYWORDS,
-     "generate_void(system, bounds=None, max_depth=8, min_size=0.1, probes_per_axis=3, bounds_region=None) -> VoidResult\n\n"
+     "generate_void(system, bounds=None, max_depth=8, min_size=0.1, probes_per_axis=3, bounds_region=None, workers=0, max_parallel_scratch_bytes=67108864) -> VoidResult\n\n"
      "Generate void regions using octree algorithm."},
     {"version", mod_version, METH_NOARGS,
      "version() -> str\n\nGet library version string."},

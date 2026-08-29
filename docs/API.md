@@ -885,46 +885,93 @@ ath.write_serpent(model, filename) -> None
 
 ## Mesh API
 
-### model.mesh.export
+The mesh API supports uniform and nonuniform structured rectilinear grids plus
+nonconforming adaptive octree grids. Composition values are deterministic point
+sampling estimates, not exact material volumes. Flat structured arrays use X as
+the fastest-varying index.
 
-```python
-model.mesh.export(
-    filename: str,
-    nx: int = 10, ny: int = 10, nz: int = 10,
-    bounds: Tuple[float, ...] = None,   # (xmin, xmax, ymin, ymax, zmin, zmax), None = auto
-    format: str = "gmsh",                # "gmsh" or "vtk"
-    void_material_id: int = 0,
-    auto_pad: float = 0.01,
-) -> None
-```
-
-Export the geometry as a structured hexahedral mesh. Each element is assigned the material ID at its center. Bounds are auto-detected from cell bounding boxes if not given.
-
-Supported formats:
-- `"gmsh"`: Gmsh `.msh` v2.2 ASCII — can be opened in Gmsh for visualization
-- `"vtk"`: VTK legacy `.vtk` ASCII — can be opened in ParaView
+Sampling modes are `"center"`, `"corners"`, `"subcell"`, `"stratified"`, and
+`"adaptive"`. The adaptive estimator increases samples within each structured
+voxel until `target_error` or a configured limit is reached.
 
 ### model.mesh.sample
 
 ```python
-model.mesh.sample(
-    nx: int = 10, ny: int = 10, nz: int = 10,
-    bounds: Tuple[float, ...] = None,
-    void_material_id: int = 0,
-    auto_pad: float = 0.01,
-) -> dict
+mesh = model.mesh.sample(
+    nx=10, ny=10, nz=10,
+    bounds = None,                       # None infers the root-world AABB
+    x_nodes = None, y_nodes = None, z_nodes = None,
+    sampling_mode="subcell",
+    subsamples_per_axis=2,
+    mixed_threshold=0.0,
+    target_error=0.05,
+    max_refine_depth=3,
+    max_samples_per_voxel=32768,
+    max_total_samples=0,                 # zero means unlimited
+    sampling_seed=0x6A09E667F3BCC909,
+    workers=1,                           # zero uses the runtime default
+    fields = None,                       # None retains every result field
+)
 ```
 
-Sample the geometry on a structured mesh without writing to file. Returns a dict:
+`material_ids` is the dominant sampled material. `cell_ids` is the dominant cell
+within that material. Ties choose the lowest material/cell ID and are recorded in
+`tie_flags`.
 
-| Key | Type | Description |
-|-----|------|-------------|
-| `material_ids` | `numpy.ndarray` (`intc`) | Material at each element (nx*ny*nz, Z-major order) |
-| `cell_ids` | `numpy.ndarray` (`intc`) | Cell ID at each element |
-| `x_nodes` | `list[float]` | X node positions (nx+1 values) |
-| `y_nodes` | `list[float]` | Y node positions (ny+1 values) |
-| `z_nodes` | `list[float]` | Z node positions (nz+1 values) |
-| `nx`, `ny`, `nz` | `int` | Grid dimensions |
+Available `fields` names are `material_ids`, `cell_ids`, `mixed_flags`,
+`dominant_fractions`, `sampled_fractions`, `sample_counts`, `tie_flags`,
+`estimated_errors`, and `refinement_flags`. Sampled fractions use a packed
+representation: voxel `i` owns the slice
+`fraction_offsets[i]:fraction_offsets[i + 1]` of `fraction_material_ids` and
+`fraction_values`.
+
+Pass one or more node arrays for a nonuniform grid. The corresponding dimension
+is inferred from the array length.
+
+### model.mesh.export
+
+```python
+model.mesh.export(
+    "geometry.vtk",
+    nx=10, ny=10, nz=10,
+    bounds = None,
+    format="vtk",                        # "gmsh" or "vtk"
+    sampling_mode="adaptive",
+    export_fields=("mixed_flags", "dominant_fractions", "sample_counts"),
+)
+```
+
+The structured exporter accepts the same grid and estimator options as `sample`.
+Available `export_fields` are `mixed_flags`, `dominant_fractions`, `tie_flags`,
+`sample_counts`, `material_fractions`, `estimated_errors`, and
+`refinement_flags`. Dense material fractions are protected by
+`max_fraction_materials` (default 64).
+
+### Adaptive octree grids
+
+```python
+grid = model.mesh.sample_adaptive(
+    nx=1, ny=1, nz=1,
+    bounds=(-10, 10, -10, 10, -10, 10),
+    max_grid_depth=4,
+    max_cells=1_000_000,
+    refine_mixed=True,
+    refine_high_error=True,
+)
+
+model.mesh.export_adaptive(
+    "adaptive.msh",
+    bounds=(-10, 10, -10, 10, -10, 10),
+    format="gmsh",
+)
+```
+
+Adaptive results contain aligned NumPy arrays for all internal and leaf cells:
+`ids`, `parent_ids`, `child_ids`, `levels`, `is_leaf`, `flags`, `bounds`,
+`material_ids`, `cell_ids`, `mixed_flags`, `tie_flags`, `refinement_flags`,
+`dominant_fractions`, `estimated_errors`, and `sample_counts`. IDs are one-based;
+zero parent/child IDs are sentinels. `export_adaptive` writes leaf cells as an
+unstructured Gmsh 2.2 or VTK legacy hexahedral grid.
 
 ---
 
@@ -1008,29 +1055,18 @@ model.analysis.bounding_sphere(tolerance: float = 1.0)
 
 Compute a tight bounding sphere. Returns `(cx, cy, cz, radius)`.
 
-### model.analysis.estimate_cell_volumes
+### model.analysis.estimate_volumes
 
 ```python
-model.analysis.estimate_cell_volumes(
-    n_rays: int = 100000,
-    center: Tuple[float, float, float] = None,  # Auto-computed if None
-    radius: float = None,                         # Auto-computed if None
-) -> dict
+model.analysis.estimate_volumes(n_rays: int = 100000) -> dict
 ```
 
-Estimate cell volumes using random ray tracing (Cauchy-Crofton method). Returns `{'volumes': list, 'rel_errors': list}` indexed by cell index.
-
-If `center` or `radius` are not given, a bounding sphere is computed automatically.
-
-Per-cell volume is only meaningful when every cell appears once, i.e. a geometry **without fills/lattices** (or one that has been flattened). When a cell definition is instantiated at many placements its per-definition total has no single physical meaning; for such models use [`estimate_path_volumes`](#modelanalysisestimate_path_volumes) (per-placement volumes), or flatten the geometry first.
-
-### model.analysis.estimate_path_volumes
-
-```python
-model.analysis.estimate_path_volumes(n_rays: int = 100000) -> dict
-```
-
-Estimate volumes per concrete hierarchical placement (volume path). Query acceleration is prepared automatically if needed. Returns `{'volumes': list, 'rel_errors': list, 'paths': list}`, where each `paths` entry is a dict describing that placement (`path_id`, `cell_id`, `material_id`, `universe_id`, `depth`, `ancestor_cell_indices`, `ancestor_universe_ids`, `lattice_steps`, ...).
+Estimate physical volumes using Cauchy-Crofton random ray tracing. Query
+acceleration and the bounding sphere are prepared automatically. Returns
+`{'volumes': list, 'rel_errors': list, 'paths': list}`. Each path describes one
+concrete placement and includes its `path_id`, `cell_id`, material, universe,
+fill ancestry, transform, and lattice coordinates. This identity remains
+unambiguous when a cell definition is reused in fills or lattices.
 
 ### model.analysis.volume_path_at_point
 
@@ -1038,15 +1074,8 @@ Estimate volumes per concrete hierarchical placement (volume path). Query accele
 model.analysis.volume_path_at_point(x: float, y: float, z: float) -> dict | None
 ```
 
-Resolve a world-space point to its concrete volume path (same identity as `estimate_path_volumes`), or `None` if no cell contains the point.
-
-### model.analysis.remove_cells_by_volume
-
-```python
-model.analysis.remove_cells_by_volume(volumes: list, threshold: float) -> int
-```
-
-Compute a tight bounding sphere for the model.
+Resolve a world-space point to its concrete volume path (the same identity used
+by `estimate_volumes`), or `None` if no cell contains the point.
 
 ---
 
@@ -1061,6 +1090,8 @@ model.void.generate(
     min_size: float = 0.1,
     probes_per_axis: int = 3,
     region: Region = None,
+    workers: int = 0,
+    max_parallel_scratch_bytes: int = 64 * 1024 * 1024,
 ) -> VoidResult
 ```
 
@@ -1068,12 +1099,20 @@ Find empty space in the geometry using octree decomposition. Identifies axis-ali
 
 Use `bounds` for an axis-aligned bbox. Use `region` to supply an existing finite CSG region, such as `-outer_box` or `-outer_sphere`; this lets void merging reuse that region instead of generating a new box clip.
 
+Octree classification uses bounded OpenMP workers when the installed extension
+was built with OpenMP. `workers=0` requests the runtime maximum and `workers=1`
+forces serial classification. A zero `max_parallel_scratch_bytes` also forces
+the serial path. Candidate ordering and CSG construction remain serial, so
+parallel scheduling does not change generated boxes, surfaces, or later cell
+IDs. Do not mutate the same model from another thread while generation runs.
+
 ### VoidResult
 
 | Property / Method | Returns | Description |
 |---|---|---|
 | `len(voids)` | `int` | Number of void boxes |
 | `voids.box_count` | `int` | Number of void boxes |
+| `voids.execution_stats` | `dict` | Requested/actual workers, frontier tasks, batches, and bounded scratch |
 | `voids[i]` | `tuple` | Get box by index `(xmin, xmax, ymin, ymax, zmin, zmax)` |
 | `voids.get_box(i)` | `tuple` | Get box by index |
 | `voids.get_boxes()` | `list[tuple]` | All boxes |
@@ -1123,9 +1162,25 @@ Expand all fills in a universe. After flattening, all cells are in the specified
 
 ```python
 model.repair.simplify() -> dict
+model.repair.simplify(
+    method="octree_proof",
+    *,
+    cells=None,
+    universe=None,
+    bounds=None,
+    apply=False,
+    max_depth=12,
+    max_nodes=250_000,
+    max_patterns=64,
+    max_candidates=256,
+    workers=0,
+    max_parallel_scratch_bytes=64 * 1024 * 1024,
+) -> ModelSimplificationResult
 ```
 
-Run full CSG simplification on all cells. Applies complement elimination, double-negation removal, idempotent/absorption reductions, subtree deduplication, and more. Returns a dict with statistics:
+With no arguments, run the fast symbolic simplifier on all cells. It applies complement
+elimination, double-negation removal, idempotent/absorption reductions, subtree
+deduplication, and more. This mutating mode returns a dict with statistics:
 
 | Key | Type | Meaning |
 |-----|------|---------|
@@ -1143,6 +1198,20 @@ Run full CSG simplification on all cells. Applies complement elimination, double
 | `union_branches_absorbed` | `int` | Union branches absorbed |
 | `union_common_factors` | `int` | Common factors extracted from unions |
 | `union_branches_subsumed` | `int` | Union branches subsumed |
+
+With `method="octree_proof"`, run the exact proof-assisted simplifier over all
+cell definitions, or select definitions by cell ID/`Cell` with `cells=` and by
+their local universe with `universe=`. The default is a read-only dry run.
+Independent cells are analyzed in parallel; `apply=True` materializes every
+certified result before publishing any root, then invalidates geometry caches
+once. Results retain selection order.
+
+`bounds` is a mapping from cell ID (or `Cell`) to a six-value bounding box. Each
+box is the caller's assertion of a complete proof domain for that cell, not a
+clipping box. Cells omitted from the mapping use automatic support discovery.
+The returned `ModelSimplificationResult` contains aggregate counts and an
+ordered `cells` tuple of `CellSimplificationResult` proof receipts. Certified
+empty cells are reported but are not deleted.
 
 ---
 
@@ -1239,7 +1308,69 @@ cell.contains(x: float, y: float, z: float) -> bool
 cell.fill_with(universe, transform: int = 0) -> None
 cell.unfill() -> None
 cell.expr(style: str = "mcnp") -> str  # Get CSG expression string ("mcnp" or "openmc")
+cell.estimate_volume(
+    method: str = "octree",
+    *,
+    bounds: tuple[float, float, float, float, float, float] | None = None,
+    relative_tolerance: float = 1e-3,
+    absolute_tolerance: float = 0.0,
+    max_depth: int = 10,
+    min_size: float = 0.0,
+    samples_per_axis: int = 2,
+    workers: int = 0,
+    max_parallel_scratch_bytes: int = 67108864,
+) -> CellVolumeEstimate
+
+cell.simplify(
+    method: str = "octree_proof",
+    *,
+    bounds: tuple[float, float, float, float, float, float] | None = None,
+    apply: bool = False,
+    max_depth: int = 12,
+    max_nodes: int = 250000,
+    max_patterns: int = 64,
+    max_candidates: int = 256,
+    workers: int = 0,
+    max_parallel_scratch_bytes: int = 67108864,
+) -> CellSimplificationResult
 ```
+
+`estimate_volume()` evaluates the cell definition in its own universe-local
+coordinates. It is deterministic and read-only. For bounded cells it uses the
+cell's finite CSG bounding box; otherwise it tries plane-constraint and adaptive
+bound discovery. Pass `bounds=(xmin, xmax, ymin, ymax, zmin, zmax)` to override
+discovery or deliberately compute a clipped volume for an unbounded cell.
+
+The result includes the sampled `volume`, conservative `lower_bound` and
+`upper_bound`, `unresolved_volume`, `converged`, `resource_limit_reached`, the
+integration `bounds` and their source, and traversal/parallel statistics.
+`complete_cell_domain` is false when explicit bounds do not enclose the entire
+cell, or when adaptive search isolated an envelope without proving global
+boundedness. This cell-local
+quantity is distinct from `model.analysis.estimate_volumes()`, which estimates
+each concrete placement in the global filled/lattice hierarchy.
+
+`simplify()` is an exact, proof-assisted operation on the cell definition in
+its own universe. Spatial sign patterns propose cheaper associative union or
+intersection expressions; a candidate is accepted only if a deterministic
+interval-octree proof certifies its symmetric difference with the current
+expression as empty. It never replaces geometry with voxels and has no
+approximation or tolerance mode.
+
+The default is a read-only dry run. `changed=True, applied=False` means a
+certified rewrite was found but not installed. With `apply=True`, the certified
+root is installed transactionally and the cell's Python region view and query
+caches are refreshed. A disproven proposal includes a deterministic `witness`;
+an exhausted proof remains unchanged and reports `complete=False` plus a
+`last_limit` such as `"depth"`, `"nodes"`, or `"domain"`.
+`proven_empty=True` reports an empty definition but never deletes the cell;
+cell removal remains an explicit model-repair decision.
+
+For this method explicit `bounds` are not clipping bounds. They assert that the
+box contains the complete support relevant to the equivalence proof. The
+receipt reports `bounds_source="explicit"`,
+`bounds_assumption="caller_asserted_complete_domain"`, and whether the library
+could independently verify the assertion in `bounds_verified`.
 
 ---
 

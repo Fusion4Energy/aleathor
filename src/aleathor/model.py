@@ -26,7 +26,8 @@ except ImportError:
 
 # Import collection classes
 from .collections import (
-    CellCollection, Cell, TraceResult, TraceSegment, VoidResult,
+    CellCollection, Cell, CellSimplificationResult, ModelSimplificationResult,
+    TraceResult, TraceSegment, VoidResult,
     _coerce_universe_id,
 )
 
@@ -1047,45 +1048,237 @@ class SliceApi:
         return check_grid_overlaps(self._model, grid_result, universe_depth)
 
 
+_MESH_RESULT_FIELDS = {
+    "material_ids": 1 << 0,
+    "cell_ids": 1 << 1,
+    "mixed_flags": 1 << 2,
+    "dominant_fractions": 1 << 3,
+    "sampled_fractions": 1 << 4,
+    "sample_counts": 1 << 5,
+    "tie_flags": 1 << 6,
+    "estimated_errors": 1 << 7,
+    "refinement_flags": 1 << 8,
+}
+
+_MESH_EXPORT_FIELDS = {
+    "mixed_flags": 1 << 0,
+    "dominant_fractions": 1 << 1,
+    "tie_flags": 1 << 2,
+    "sample_counts": 1 << 3,
+    "material_fractions": 1 << 4,
+    "estimated_errors": 1 << 5,
+    "refinement_flags": 1 << 6,
+}
+
+_DEFAULT_MESH_EXPORT_FIELDS = tuple(
+    name for name in _MESH_EXPORT_FIELDS if name != "material_fractions")
+
+
+def _mesh_field_mask(fields: Optional[Sequence[str]], available: Mapping[str, int],
+                     kind: str) -> int:
+    if fields is None:
+        fields = tuple(available)
+    if isinstance(fields, str):
+        fields = (fields,)
+    mask = 0
+    unknown = []
+    for field_name in fields:
+        if field_name not in available:
+            unknown.append(field_name)
+        else:
+            mask |= available[field_name]
+    if unknown:
+        choices = ", ".join(sorted(available))
+        raise ValueError(f"unknown mesh {kind} field(s) {unknown!r}; choose from {choices}")
+    return mask
+
+
 class MeshApi:
-    """Structured mesh operations for a model."""
+    """Structured and adaptive mesh operations for a model."""
 
     def __init__(self, model: 'Model'):
         self._model = model
 
-    def export(self, filename: Union[str, Path], nx: int = 10, ny: int = 10,
-               nz: int = 10,
-               bounds: Optional[Tuple[float, float, float, float, float, float]] = None,
-               format: str = "gmsh", void_material_id: int = 0,
-               auto_pad: float = 0.01) -> None:
-        """Export geometry as a structured mesh."""
-        model = self._model
-        model._ensure_sys()
-        kwargs = dict(filename=str(filename), nx=nx, ny=ny, nz=nz,
-                      format=format, void_material_id=void_material_id,
-                      auto_pad=auto_pad)
+    @staticmethod
+    def _options(
+        nx: int, ny: int, nz: int,
+        bounds: Optional[Tuple[float, float, float, float, float, float]],
+        x_nodes: Optional[Sequence[float]],
+        y_nodes: Optional[Sequence[float]],
+        z_nodes: Optional[Sequence[float]],
+        format: str, void_material_id: int, auto_pad: float,
+        sampling_mode: str, subsamples_per_axis: int,
+        mixed_threshold: float, target_error: float,
+        max_refine_depth: int, max_samples_per_voxel: int,
+        max_total_samples: int, sampling_seed: int, workers: int,
+    ) -> Dict[str, Any]:
+        nodes = {"x_nodes": x_nodes, "y_nodes": y_nodes, "z_nodes": z_nodes}
+        dimensions = {"x_nodes": nx, "y_nodes": ny, "z_nodes": nz}
+        for name, values in nodes.items():
+            if values is not None:
+                values = tuple(values)
+                if len(values) < 2:
+                    raise ValueError(f"{name} must contain at least two values")
+                nodes[name] = values
+                dimensions[name] = len(values) - 1
+        options: Dict[str, Any] = {
+            "nx": dimensions["x_nodes"],
+            "ny": dimensions["y_nodes"],
+            "nz": dimensions["z_nodes"],
+            "format": format,
+            "void_material_id": void_material_id,
+            "auto_pad": auto_pad,
+            "sampling_mode": sampling_mode,
+            "subsamples_per_axis": subsamples_per_axis,
+            "mixed_threshold": mixed_threshold,
+            "target_error": target_error,
+            "max_refine_depth": max_refine_depth,
+            "max_samples_per_voxel": max_samples_per_voxel,
+            "max_total_samples": max_total_samples,
+            "sampling_seed": sampling_seed,
+            "workers": workers,
+            **{name: values for name, values in nodes.items() if values is not None},
+        }
         if bounds is not None:
-            kwargs.update(x_min=bounds[0], x_max=bounds[1],
-                          y_min=bounds[2], y_max=bounds[3],
-                          z_min=bounds[4], z_max=bounds[5])
-        model._sys.mesh_export(**kwargs)
+            if len(bounds) != 6:
+                raise ValueError("bounds must contain (xmin, xmax, ymin, ymax, zmin, zmax)")
+            options.update(x_min=bounds[0], x_max=bounds[1],
+                           y_min=bounds[2], y_max=bounds[3],
+                           z_min=bounds[4], z_max=bounds[5],
+                           bounds_mode="explicit")
+        elif not any(values is not None for values in nodes.values()):
+            options["bounds_mode"] = "auto"
+        return options
 
-    def sample(self, nx: int = 10, ny: int = 10, nz: int = 10,
-               bounds: Optional[Tuple[float, float, float, float, float, float]] = None,
-               void_material_id: int = 0,
-               auto_pad: float = 0.01) -> Dict[str, Any]:
-        """Sample geometry on a structured mesh."""
+    def export(
+        self, filename: Union[str, Path], nx: int = 10, ny: int = 10,
+        nz: int = 10,
+        bounds: Optional[Tuple[float, float, float, float, float, float]] = None,
+        format: str = "gmsh", void_material_id: int = 0,
+        auto_pad: float = 0.01, *,
+        x_nodes: Optional[Sequence[float]] = None,
+        y_nodes: Optional[Sequence[float]] = None,
+        z_nodes: Optional[Sequence[float]] = None,
+        sampling_mode: str = "subcell", subsamples_per_axis: int = 2,
+        mixed_threshold: float = 0.0, target_error: float = 0.05,
+        max_refine_depth: int = 3, max_samples_per_voxel: int = 32768,
+        max_total_samples: int = 0,
+        sampling_seed: int = 0x6A09E667F3BCC909, workers: int = 1,
+        export_fields: Optional[Sequence[str]] = _DEFAULT_MESH_EXPORT_FIELDS,
+        max_fraction_materials: int = 64,
+    ) -> None:
+        """Sample and export a structured rectilinear mesh.
+
+        ``sampling_mode`` accepts ``"center"``, ``"corners"``, ``"subcell"``,
+        ``"stratified"``, or ``"adaptive"``. Custom node arrays create a
+        nonuniform rectilinear grid. Export fields control the optional Gmsh/VTK
+        cell-data arrays; include ``"material_fractions"`` to write dense
+        per-material sampled fractions.
+        """
         model = self._model
         model._ensure_sys()
-        kwargs = dict(nx=nx, ny=ny, nz=nz,
-                      void_material_id=void_material_id,
-                      auto_pad=auto_pad)
-        if bounds is not None:
-            kwargs.update(x_min=bounds[0], x_max=bounds[1],
-                          y_min=bounds[2], y_max=bounds[3],
-                          z_min=bounds[4], z_max=bounds[5])
-        result = model._sys.mesh_sample(_as_buffers=True, **kwargs)
-        return result
+        options = self._options(
+            nx, ny, nz, bounds, x_nodes, y_nodes, z_nodes, format,
+            void_material_id, auto_pad, sampling_mode, subsamples_per_axis,
+            mixed_threshold, target_error, max_refine_depth,
+            max_samples_per_voxel, max_total_samples, sampling_seed, workers)
+        options["export_fields"] = _mesh_field_mask(
+            export_fields, _MESH_EXPORT_FIELDS, "export")
+        options["max_fraction_materials"] = max_fraction_materials
+        model._sys.mesh_export_configured(str(filename), options)
+
+    def sample(
+        self, nx: int = 10, ny: int = 10, nz: int = 10,
+        bounds: Optional[Tuple[float, float, float, float, float, float]] = None,
+        void_material_id: int = 0, auto_pad: float = 0.01, *,
+        x_nodes: Optional[Sequence[float]] = None,
+        y_nodes: Optional[Sequence[float]] = None,
+        z_nodes: Optional[Sequence[float]] = None,
+        sampling_mode: str = "subcell", subsamples_per_axis: int = 2,
+        mixed_threshold: float = 0.0, target_error: float = 0.05,
+        max_refine_depth: int = 3, max_samples_per_voxel: int = 32768,
+        max_total_samples: int = 0,
+        sampling_seed: int = 0x6A09E667F3BCC909, workers: int = 1,
+        fields: Optional[Sequence[str]] = None,
+    ) -> Dict[str, Any]:
+        """Sample geometry on a structured rectilinear mesh.
+
+        Result arrays are flat with X varying fastest. ``fields`` selects
+        retained arrays; ``None`` retains every available result, including
+        packed sampled material fractions.
+        """
+        model = self._model
+        model._ensure_sys()
+        options = self._options(
+            nx, ny, nz, bounds, x_nodes, y_nodes, z_nodes, "gmsh",
+            void_material_id, auto_pad, sampling_mode, subsamples_per_axis,
+            mixed_threshold, target_error, max_refine_depth,
+            max_samples_per_voxel, max_total_samples, sampling_seed, workers)
+        options["fields"] = _mesh_field_mask(fields, _MESH_RESULT_FIELDS, "result")
+        return model._sys.mesh_sample_configured(options)
+
+    def sample_adaptive(
+        self, nx: int = 1, ny: int = 1, nz: int = 1,
+        bounds: Optional[Tuple[float, float, float, float, float, float]] = None,
+        void_material_id: int = 0, auto_pad: float = 0.01, *,
+        x_nodes: Optional[Sequence[float]] = None,
+        y_nodes: Optional[Sequence[float]] = None,
+        z_nodes: Optional[Sequence[float]] = None,
+        sampling_mode: str = "adaptive", subsamples_per_axis: int = 2,
+        mixed_threshold: float = 0.0, target_error: float = 0.05,
+        max_refine_depth: int = 3, max_samples_per_voxel: int = 32768,
+        max_total_samples: int = 0,
+        sampling_seed: int = 0x6A09E667F3BCC909, workers: int = 1,
+        max_grid_depth: int = 4, max_cells: int = 1_000_000,
+        refine_mixed: bool = True, refine_high_error: bool = True,
+    ) -> Dict[str, Any]:
+        """Build a nonconforming adaptive octree grid.
+
+        The returned arrays contain both internal and leaf cells. Stable IDs are
+        one-based; ``parent_ids == 0`` identifies roots and ``child_ids == 0``
+        identifies absent children.
+        """
+        model = self._model
+        model._ensure_sys()
+        options = self._options(
+            nx, ny, nz, bounds, x_nodes, y_nodes, z_nodes, "gmsh",
+            void_material_id, auto_pad, sampling_mode, subsamples_per_axis,
+            mixed_threshold, target_error, max_refine_depth,
+            max_samples_per_voxel, max_total_samples, sampling_seed, workers)
+        options.update(max_grid_depth=max_grid_depth, max_cells=max_cells,
+                       refine_mixed=refine_mixed,
+                       refine_high_error=refine_high_error)
+        return model._sys.mesh_sample_adaptive(options)
+
+    def export_adaptive(
+        self, filename: Union[str, Path], nx: int = 1, ny: int = 1,
+        nz: int = 1,
+        bounds: Optional[Tuple[float, float, float, float, float, float]] = None,
+        format: str = "gmsh", void_material_id: int = 0,
+        auto_pad: float = 0.01, *,
+        x_nodes: Optional[Sequence[float]] = None,
+        y_nodes: Optional[Sequence[float]] = None,
+        z_nodes: Optional[Sequence[float]] = None,
+        sampling_mode: str = "adaptive", subsamples_per_axis: int = 2,
+        mixed_threshold: float = 0.0, target_error: float = 0.05,
+        max_refine_depth: int = 3, max_samples_per_voxel: int = 32768,
+        max_total_samples: int = 0,
+        sampling_seed: int = 0x6A09E667F3BCC909, workers: int = 1,
+        max_grid_depth: int = 4, max_cells: int = 1_000_000,
+        refine_mixed: bool = True, refine_high_error: bool = True,
+    ) -> None:
+        """Build and export adaptive leaf cells as an unstructured hex grid."""
+        model = self._model
+        model._ensure_sys()
+        options = self._options(
+            nx, ny, nz, bounds, x_nodes, y_nodes, z_nodes, format,
+            void_material_id, auto_pad, sampling_mode, subsamples_per_axis,
+            mixed_threshold, target_error, max_refine_depth,
+            max_samples_per_voxel, max_total_samples, sampling_seed, workers)
+        options.update(max_grid_depth=max_grid_depth, max_cells=max_cells,
+                       refine_mixed=refine_mixed,
+                       refine_high_error=refine_high_error)
+        model._sys.mesh_export_adaptive(str(filename), options)
 
 
 class IdApi:
@@ -1132,11 +1325,214 @@ class RepairApi:
         self._model._sys.flatten_universe(universe_id)
         self._model._mark_geometry_changed()
 
-    def simplify(self) -> Dict[str, Any]:
+    def simplify(
+        self,
+        method: str = "symbolic",
+        *,
+        cells=None,
+        universe=None,
+        bounds: Optional[Mapping[Any, Sequence[float]]] = None,
+        apply: bool = False,
+        max_depth: int = 12,
+        max_nodes: int = 250_000,
+        max_patterns: int = 64,
+        max_candidates: int = 256,
+        workers: int = 0,
+        max_parallel_scratch_bytes: int = 64 * 1024 * 1024,
+    ) -> Union[Dict[str, Any], ModelSimplificationResult]:
+        """Simplify model cell definitions.
+
+        ``method="symbolic"`` retains the existing mutating algebraic pass.
+        ``method="octree_proof"`` analyzes an ordered cell selection in
+        parallel and defaults to a read-only dry run. Certified changes are
+        installed as one native transaction when ``apply=True``.
+
+        ``cells`` contains cell IDs or :class:`Cell` objects. ``universe``
+        filters that selection by the cell-definition universe. ``bounds`` is
+        an optional mapping from cell ID (or :class:`Cell`) to a caller-asserted
+        complete proof domain.
+        """
         self._model._ensure_sys()
-        result = self._model._sys.simplify_all_cells()
-        self._model._mark_geometry_changed()
-        return result
+        if method == "symbolic":
+            if (cells is not None or universe is not None or bounds is not None
+                    or apply):
+                raise ValueError(
+                    "selectors, bounds, and apply are only valid for "
+                    "method='octree_proof'")
+            result = self._model._sys.simplify_all_cells()
+            self._model._mark_geometry_changed()
+            return result
+        if method != "octree_proof":
+            raise ValueError("method must be 'symbolic' or 'octree_proof'")
+        if not isinstance(apply, bool):
+            raise TypeError("apply must be a bool")
+
+        def integer_limit(name, value, *, positive=False):
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise TypeError(f"{name} must be an integer")
+            if value < (1 if positive else 0):
+                word = "positive" if positive else "non-negative"
+                raise ValueError(f"{name} must be {word}")
+            return value
+
+        max_depth = integer_limit("max_depth", max_depth)
+        max_nodes = integer_limit("max_nodes", max_nodes, positive=True)
+        max_patterns = integer_limit("max_patterns", max_patterns)
+        max_candidates = integer_limit(
+            "max_candidates", max_candidates, positive=True)
+        workers = integer_limit("workers", workers)
+        max_parallel_scratch_bytes = integer_limit(
+            "max_parallel_scratch_bytes", max_parallel_scratch_bytes)
+
+        if universe is not None:
+            if isinstance(universe, bool):
+                raise TypeError("universe must be an integer ID or Universe")
+            if not isinstance(universe, int) and hasattr(universe, "id"):
+                universe = universe.id
+            if not isinstance(universe, int) or isinstance(universe, bool):
+                raise TypeError("universe must be an integer ID or Universe")
+
+        if cells is None:
+            selected = list(self._model.cells)
+        else:
+            if isinstance(cells, (Cell, int)) and not isinstance(cells, bool):
+                cells = [cells]
+            elif isinstance(cells, (str, bytes)):
+                raise TypeError("cells must contain cell IDs or Cell objects")
+            try:
+                requested = list(cells)
+            except TypeError as exc:
+                raise TypeError(
+                    "cells must contain cell IDs or Cell objects") from exc
+            selected = []
+            for item in requested:
+                if isinstance(item, Cell):
+                    if item._model is not self._model:
+                        raise ValueError("selected Cell belongs to another model")
+                    cell = item
+                elif isinstance(item, int) and not isinstance(item, bool):
+                    cell = self._model.get_cell(item)
+                else:
+                    raise TypeError(
+                        "cells must contain cell IDs or Cell objects")
+                selected.append(cell)
+
+        snapshots = []
+        seen_indices = set()
+        for cell in selected:
+            info = cell._get_info()
+            if universe is not None and info["universe_id"] != universe:
+                continue
+            if cell._index in seen_indices:
+                raise ValueError(f"cell {info['cell_id']} was selected twice")
+            seen_indices.add(cell._index)
+            snapshots.append((cell, dict(info)))
+
+        if bounds is not None and not isinstance(bounds, Mapping):
+            raise TypeError("bounds must be a mapping from cell IDs to boxes")
+        bounds_by_id = {}
+        for key, box in (bounds or {}).items():
+            if isinstance(key, Cell):
+                if key._model is not self._model:
+                    raise ValueError("bounds Cell belongs to another model")
+                cell_id = key.id
+            elif isinstance(key, int) and not isinstance(key, bool):
+                cell_id = key
+            else:
+                raise TypeError("bounds keys must be cell IDs or Cell objects")
+            if cell_id in bounds_by_id:
+                raise ValueError(f"duplicate bounds for cell {cell_id}")
+            if isinstance(box, (str, bytes)):
+                raise TypeError("each bounds value must contain six real numbers")
+            try:
+                normalized = tuple(box)
+            except TypeError as exc:
+                raise TypeError(
+                    "each bounds value must contain six real numbers") from exc
+            if len(normalized) != 6:
+                raise ValueError("each bounds value must contain six values")
+            values = []
+            for value in normalized:
+                if isinstance(value, bool) or not isinstance(value, (int, float)):
+                    raise TypeError("bounds values must be real numbers")
+                value = float(value)
+                if not math.isfinite(value):
+                    raise ValueError("bounds values must be finite")
+                values.append(value)
+            normalized = tuple(values)
+            if not (normalized[0] < normalized[1]
+                    and normalized[2] < normalized[3]
+                    and normalized[4] < normalized[5]):
+                raise ValueError("each bounds minimum must be less than its maximum")
+            bounds_by_id[cell_id] = normalized
+        selected_ids = {info["cell_id"] for _, info in snapshots}
+        unused_bounds = set(bounds_by_id) - selected_ids
+        if unused_bounds:
+            raise ValueError(
+                f"bounds supplied for unselected cells: {sorted(unused_bounds)}")
+
+        raw = self._model._sys.simplify_cells_proven(
+            [cell._index for cell, _ in snapshots],
+            bounds=[bounds_by_id.get(info["cell_id"])
+                    for _, info in snapshots],
+            apply=apply,
+            max_depth=max_depth,
+            max_nodes=max_nodes,
+            max_patterns=max_patterns,
+            max_candidates=max_candidates,
+            workers=workers,
+            max_parallel_scratch_bytes=max_parallel_scratch_bytes,
+        )
+        receipts = []
+        for (cell, info), item in zip(snapshots, raw["results"]):
+            witness = item["witness"]
+            receipt = CellSimplificationResult(
+                cell_id=info["cell_id"],
+                universe_id=info["universe_id"],
+                method="octree_proof",
+                changed=bool(item["changed"]),
+                applied=bool(item["applied"]),
+                proven_empty=bool(item["proven_empty"]),
+                complete=bool(item["complete"]),
+                root_node=item["root_node"],
+                bounds=tuple(item["bounds"]),
+                bounds_source=item["bounds_source"],
+                bounds_verified=bool(item["bounds_verified"]),
+                bounds_assumption=item["bounds_assumption"],
+                last_limit=item["last_limit"],
+                witness=None if witness is None else tuple(witness),
+                requested_workers=item["requested_workers"],
+                actual_workers=item["actual_workers"],
+                frontier_task_count=item["frontier_task_count"],
+                stats=dict(item["stats"]),
+            )
+            receipts.append(receipt)
+            if receipt.applied:
+                from .io import _ImportedRegion
+                self._model._regions[info["cell_id"]] = _ImportedRegion(
+                    self._model._sys, receipt.root_node)
+                cell._invalidate_cache()
+        summary = raw["summary"]
+        if summary["applied_cells"]:
+            self._model._mark_geometry_changed()
+        return ModelSimplificationResult(
+            method="octree_proof",
+            changed=summary["changed_cells"] > 0,
+            applied=summary["applied_cells"] > 0,
+            complete=summary["inconclusive_cells"] == 0,
+            selected_cells=summary["selected_cells"],
+            changed_cells=summary["changed_cells"],
+            applied_cells=summary["applied_cells"],
+            proven_empty_cells=summary["proven_empty_cells"],
+            complete_cells=summary["complete_cells"],
+            inconclusive_cells=summary["inconclusive_cells"],
+            requested_workers=summary["requested_workers"],
+            actual_workers=summary["actual_workers"],
+            parallel_batch_count=summary["parallel_batch_count"],
+            reserved_parallel_scratch_bytes=(
+                summary["reserved_parallel_scratch_bytes"]),
+            cells=tuple(receipts),
+        )
 
     def split_union_cells(self):
         self._model._ensure_sys()
@@ -1185,10 +1581,30 @@ class VoidApi:
                  max_depth: int = 8,
                  min_size: float = 0.1,
                  probes_per_axis: int = 3,
-                 region: Optional['Region'] = None) -> 'VoidResult':
-        """Find empty space in the geometry using octree decomposition."""
+                 region: Optional['Region'] = None,
+                 workers: int = 0,
+                 max_parallel_scratch_bytes: int = 64 * 1024 * 1024,
+                 ) -> 'VoidResult':
+        """Find empty space using deterministic, bounded octree decomposition.
+
+        ``workers=0`` requests the OpenMP runtime maximum and ``workers=1``
+        forces serial classification. A zero parallel scratch budget also
+        selects the serial path. Candidate ordering and CSG materialization
+        remain serial so generated surface and cell IDs are deterministic.
+
+        Do not mutate this model from another thread while generation runs.
+        """
         if _alea is None:
             raise RuntimeError("C extension not available")
+        if isinstance(workers, bool) or not isinstance(workers, int):
+            raise TypeError("workers must be an integer")
+        if workers < 0:
+            raise ValueError("workers must be non-negative")
+        if (isinstance(max_parallel_scratch_bytes, bool) or
+                not isinstance(max_parallel_scratch_bytes, int)):
+            raise TypeError("max_parallel_scratch_bytes must be an integer")
+        if max_parallel_scratch_bytes < 0:
+            raise ValueError("max_parallel_scratch_bytes must be non-negative")
         model = self._model
         model._ensure_sys()
 
@@ -1209,6 +1625,8 @@ class VoidApi:
             min_size=min_size,
             probes_per_axis=probes_per_axis,
             bounds_region=bounds_region,
+            workers=workers,
+            max_parallel_scratch_bytes=max_parallel_scratch_bytes,
         )
         return VoidResult(model, c_result)
 
@@ -3352,44 +3770,21 @@ class AnalysisApi:
         self._model._ensure_sys()
         return self._model._sys.compute_bounding_sphere(tolerance)
 
-    def estimate_cell_volumes(self, n_rays=100000, center=None, radius=None):
-        """Estimate the volume of each cell definition.
-
-        Per-cell volume is only meaningful when every cell appears once, i.e. a
-        geometry without fills/lattices (or one that has been flattened). When a
-        cell definition is placed at many locations its per-definition total has
-        no single physical meaning; use :meth:`estimate_path_volumes` for
-        per-placement volumes instead.
-        """
-        model = self._model
-        model._ensure_query_caches()
-        if center is None or radius is None:
-            cx, cy, cz, r = self.bounding_sphere()
-            if center is None:
-                center = (cx, cy, cz)
-            if radius is None:
-                radius = r
-        ox, oy, oz = center
-        return model._sys.estimate_cell_volumes(ox, oy, oz, radius, n_rays)
-
-    def estimate_path_volumes(self, n_rays=100000):
-        """Estimate volumes per concrete hierarchical placement (volume path).
+    def estimate_volumes(self, n_rays=100000):
+        """Estimate physical volumes per concrete hierarchical placement.
 
         Returns a dict with ``volumes``, ``rel_errors`` and ``paths`` (one
-        path-identity dict per entry).
+        path-identity dict per entry). Path identity preserves fill ancestry,
+        transformations, and lattice coordinates when a cell definition is
+        reused at multiple physical placements.
         """
         self._model._ensure_query_caches()
-        return self._model._sys.estimate_path_volumes(n_rays)
+        return self._model._sys.estimate_volumes(n_rays)
 
     def volume_path_at_point(self, x, y, z):
         """Resolve a world-space point to its concrete volume path, or None."""
         self._model._ensure_query_caches()
         return self._model._sys.volume_path_at_point(x, y, z)
-
-    def remove_cells_by_volume(self, volumes, threshold):
-        self._model._ensure_sys()
-        return self._model._sys.remove_cells_by_volume(volumes, threshold)
-
 
 class BackendApi:
     """Low-level backend controls for a model."""

@@ -643,6 +643,279 @@ static PyObject* AleaTHORSystem_simplify_all_cells(AleaTHORSystemObject* self, P
     );
 }
 
+static const char* proof_bounds_source_name(alea_proof_bounds_source_t source) {
+    switch (source) {
+        case ALEA_PROOF_BOUNDS_STORED: return "stored";
+        case ALEA_PROOF_BOUNDS_PLANE_CONSTRAINTS: return "plane_constraints";
+        case ALEA_PROOF_BOUNDS_EXPLICIT: return "explicit";
+        default: return "unknown";
+    }
+}
+
+static const char* proof_limit_name(alea_proof_limit_t limit) {
+    switch (limit) {
+        case ALEA_PROOF_LIMIT_NONE: return "none";
+        case ALEA_PROOF_LIMIT_DEPTH: return "depth";
+        case ALEA_PROOF_LIMIT_NODES: return "nodes";
+        case ALEA_PROOF_LIMIT_MEMORY: return "memory";
+        case ALEA_PROOF_LIMIT_DOMAIN: return "domain";
+        case ALEA_PROOF_LIMIT_UNSUPPORTED: return "unsupported";
+        default: return "unknown";
+    }
+}
+
+static PyObject* proof_simplification_result_dict(
+        const alea_cell_simplify_proof_result_t* result,
+        bool has_explicit_bounds) {
+    PyObject* witness = result->has_witness
+        ? Py_BuildValue("(ddd)", result->witness[0], result->witness[1],
+                        result->witness[2])
+        : Py_NewRef(Py_None);
+    PyObject* stats = Py_BuildValue(
+        "{s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:K}",
+        "nodes_before", (Py_ssize_t)result->nodes_before,
+        "nodes_after", (Py_ssize_t)result->nodes_after,
+        "surfaces_before", (Py_ssize_t)result->surfaces_before,
+        "surfaces_after", (Py_ssize_t)result->surfaces_after,
+        "depth_before", (Py_ssize_t)result->depth_before,
+        "depth_after", (Py_ssize_t)result->depth_after,
+        "patterns_collected", (Py_ssize_t)result->patterns_collected,
+        "candidates_proposed", (Py_ssize_t)result->candidates_proposed,
+        "candidates_proven", (Py_ssize_t)result->candidates_proven,
+        "candidates_disproven", (Py_ssize_t)result->candidates_disproven,
+        "candidates_inconclusive", (Py_ssize_t)result->candidates_inconclusive,
+        "proof_nodes", (Py_ssize_t)result->proof_nodes,
+        "mixed_leaf_nodes", (Py_ssize_t)result->mixed_leaf_nodes,
+        "parallel_batch_count", (Py_ssize_t)result->parallel_batch_count,
+        "reserved_parallel_scratch_bytes",
+            (unsigned long long)result->reserved_parallel_scratch_bytes);
+    if (!witness || !stats) {
+        Py_XDECREF(witness);
+        Py_XDECREF(stats);
+        return NULL;
+    }
+    return Py_BuildValue(
+        "{s:O,s:O,s:O,s:O,s:I,s:(dddddd),s:s,s:O,s:s,s:s,s:N,s:n,s:n,s:n,s:N}",
+        "changed", result->changed ? Py_True : Py_False,
+        "applied", result->applied ? Py_True : Py_False,
+        "proven_empty", result->proven_empty ? Py_True : Py_False,
+        "complete", result->complete ? Py_True : Py_False,
+        "root_node", (unsigned int)result->root_node_id,
+        "bounds", result->bounds.min_x, result->bounds.max_x,
+            result->bounds.min_y, result->bounds.max_y,
+            result->bounds.min_z, result->bounds.max_z,
+        "bounds_source", proof_bounds_source_name(result->bounds_source),
+        "bounds_verified", result->bounds_verified ? Py_True : Py_False,
+        "bounds_assumption", has_explicit_bounds
+            ? "caller_asserted_complete_domain"
+            : (result->bounds_verified
+               ? "verified_complete_support" : "unresolved_complete_support"),
+        "last_limit", proof_limit_name(result->last_limit),
+        "witness", witness,
+        "requested_workers", (Py_ssize_t)result->requested_workers,
+        "actual_workers", (Py_ssize_t)result->actual_workers,
+        "frontier_task_count", (Py_ssize_t)result->frontier_task_count,
+        "stats", stats);
+}
+
+static PyObject* AleaTHORSystem_simplify_cell_proven(
+        AleaTHORSystemObject* self, PyObject* args, PyObject* kwds) {
+    Py_ssize_t cell_index, max_nodes = 250000, max_patterns = 64;
+    Py_ssize_t max_candidates = 256, workers = 0;
+    PyObject* bounds_obj = Py_None;
+    int apply = 0, max_depth = 12;
+    unsigned long long max_parallel_scratch_bytes = 64u * 1024u * 1024u;
+    static char* kwlist[] = {
+        "cell_index", "bounds", "apply", "max_depth", "max_nodes",
+        "max_patterns", "max_candidates", "workers",
+        "max_parallel_scratch_bytes", NULL
+    };
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "n|OpinnnnK", kwlist,
+            &cell_index, &bounds_obj, &apply, &max_depth, &max_nodes,
+            &max_patterns, &max_candidates, &workers,
+            &max_parallel_scratch_bytes)) return NULL;
+    if (!self->sys) {
+        PyErr_SetString(PyExc_RuntimeError, "System not initialized");
+        return NULL;
+    }
+    if (cell_index < 0 || max_nodes <= 0 || max_patterns < 0 ||
+        max_candidates <= 0 || workers < 0) {
+        PyErr_SetString(PyExc_ValueError,
+            "indices and limits must be non-negative, with positive node and candidate limits");
+        return NULL;
+    }
+
+    alea_cell_simplify_proof_options_t options;
+    alea_cell_simplify_proof_options_init(&options);
+    options.apply = apply != 0;
+    options.max_depth = max_depth;
+    options.max_nodes = (size_t)max_nodes;
+    options.max_patterns = (size_t)max_patterns;
+    options.max_candidates = (size_t)max_candidates;
+    options.requested_workers = (size_t)workers;
+    options.max_parallel_scratch_bytes = (uint64_t)max_parallel_scratch_bytes;
+    if (bounds_obj != Py_None) {
+        if (parse_cell_volume_bounds(bounds_obj, &options.bounds) != 0) return NULL;
+        options.has_bounds = true;
+    }
+
+    alea_cell_simplify_proof_result_t result;
+    int rc;
+    sighandler_func old_sigint = install_sigint();
+    Py_BEGIN_ALLOW_THREADS
+    rc = alea_cell_simplify_proven(self->sys, (size_t)cell_index,
+                                   &options, &result);
+    Py_END_ALLOW_THREADS
+    if (restore_sigint(old_sigint)) return NULL;
+    if (rc != 0) {
+        PyErr_SetString(PyExc_RuntimeError, alea_error());
+        return NULL;
+    }
+
+    return proof_simplification_result_dict(&result, options.has_bounds);
+}
+
+static PyObject* AleaTHORSystem_simplify_cells_proven(
+        AleaTHORSystemObject* self, PyObject* args, PyObject* kwds) {
+    PyObject* indices_obj;
+    PyObject* bounds_obj = Py_None;
+    Py_ssize_t max_nodes = 250000, max_patterns = 64;
+    Py_ssize_t max_candidates = 256, workers = 0;
+    int apply = 0, max_depth = 12;
+    unsigned long long max_parallel_scratch_bytes = 64u * 1024u * 1024u;
+    static char* kwlist[] = {
+        "cell_indices", "bounds", "apply", "max_depth", "max_nodes",
+        "max_patterns", "max_candidates", "workers",
+        "max_parallel_scratch_bytes", NULL
+    };
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O|OpinnnnK", kwlist,
+            &indices_obj, &bounds_obj, &apply, &max_depth, &max_nodes,
+            &max_patterns, &max_candidates, &workers,
+            &max_parallel_scratch_bytes)) return NULL;
+    if (!self->sys) {
+        PyErr_SetString(PyExc_RuntimeError, "System not initialized");
+        return NULL;
+    }
+    if (max_depth < 0 || max_nodes <= 0 || max_patterns < 0 ||
+        max_candidates <= 0 || workers < 0) {
+        PyErr_SetString(PyExc_ValueError,
+            "limits must be non-negative, with positive node and candidate limits");
+        return NULL;
+    }
+
+    PyObject* indices = PySequence_Fast(
+        indices_obj, "cell_indices must be a sequence");
+    if (!indices) return NULL;
+    Py_ssize_t count = PySequence_Fast_GET_SIZE(indices);
+    PyObject* bounds = NULL;
+    if (bounds_obj != Py_None) {
+        bounds = PySequence_Fast(bounds_obj, "bounds must be a sequence");
+        if (!bounds) { Py_DECREF(indices); return NULL; }
+        if (PySequence_Fast_GET_SIZE(bounds) != count) {
+            PyErr_SetString(PyExc_ValueError,
+                            "bounds must have one entry per cell index");
+            Py_DECREF(bounds);
+            Py_DECREF(indices);
+            return NULL;
+        }
+    }
+
+    alea_cell_simplify_request_t* requests = count
+        ? PyMem_Calloc((size_t)count, sizeof(*requests)) : NULL;
+    alea_cell_simplify_proof_result_t* results = count
+        ? PyMem_Calloc((size_t)count, sizeof(*results)) : NULL;
+    if (count && (!requests || !results)) {
+        PyErr_NoMemory();
+        PyMem_Free(requests); PyMem_Free(results);
+        Py_XDECREF(bounds); Py_DECREF(indices);
+        return NULL;
+    }
+    for (Py_ssize_t i = 0; i < count; i++) {
+        Py_ssize_t index = PyLong_AsSsize_t(PySequence_Fast_GET_ITEM(indices, i));
+        if (index < 0 || PyErr_Occurred()) {
+            if (!PyErr_Occurred())
+                PyErr_SetString(PyExc_ValueError, "cell indices must be non-negative");
+            PyMem_Free(requests); PyMem_Free(results);
+            Py_XDECREF(bounds); Py_DECREF(indices);
+            return NULL;
+        }
+        requests[i].cell_index = (size_t)index;
+        if (bounds) {
+            PyObject* item = PySequence_Fast_GET_ITEM(bounds, i);
+            if (item != Py_None) {
+                if (parse_cell_volume_bounds(item, &requests[i].bounds) != 0) {
+                    PyMem_Free(requests); PyMem_Free(results);
+                    Py_DECREF(bounds); Py_DECREF(indices);
+                    return NULL;
+                }
+                requests[i].has_bounds = true;
+            }
+        }
+    }
+    Py_XDECREF(bounds);
+    Py_DECREF(indices);
+
+    alea_cells_simplify_proof_options_t options;
+    alea_cells_simplify_proof_options_init(&options);
+    options.apply = apply != 0;
+    options.max_depth = max_depth;
+    options.max_nodes_per_cell = (size_t)max_nodes;
+    options.max_patterns_per_cell = (size_t)max_patterns;
+    options.max_candidates_per_cell = (size_t)max_candidates;
+    options.requested_workers = (size_t)workers;
+    options.max_parallel_scratch_bytes = (uint64_t)max_parallel_scratch_bytes;
+    alea_cells_simplify_proof_summary_t summary;
+    int rc;
+    sighandler_func old_sigint = install_sigint();
+    Py_BEGIN_ALLOW_THREADS
+    rc = alea_cells_simplify_proven(self->sys, requests, (size_t)count,
+                                    &options, results, &summary);
+    Py_END_ALLOW_THREADS
+    if (restore_sigint(old_sigint)) {
+        PyMem_Free(requests); PyMem_Free(results);
+        return NULL;
+    }
+    if (rc != 0) {
+        PyErr_SetString(PyExc_RuntimeError, alea_error());
+        PyMem_Free(requests); PyMem_Free(results);
+        return NULL;
+    }
+
+    PyObject* result_list = PyList_New(count);
+    if (!result_list) {
+        PyMem_Free(requests); PyMem_Free(results);
+        return NULL;
+    }
+    for (Py_ssize_t i = 0; i < count; i++) {
+        PyObject* item = proof_simplification_result_dict(
+            &results[i], requests[i].has_bounds);
+        if (!item) {
+            Py_DECREF(result_list);
+            PyMem_Free(requests); PyMem_Free(results);
+            return NULL;
+        }
+        PyList_SET_ITEM(result_list, i, item);
+    }
+    PyObject* summary_dict = Py_BuildValue(
+        "{s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:K}",
+        "selected_cells", (Py_ssize_t)summary.selected_cells,
+        "changed_cells", (Py_ssize_t)summary.changed_cells,
+        "applied_cells", (Py_ssize_t)summary.applied_cells,
+        "proven_empty_cells", (Py_ssize_t)summary.proven_empty_cells,
+        "complete_cells", (Py_ssize_t)summary.complete_cells,
+        "inconclusive_cells", (Py_ssize_t)summary.inconclusive_cells,
+        "requested_workers", (Py_ssize_t)summary.requested_workers,
+        "actual_workers", (Py_ssize_t)summary.actual_workers,
+        "parallel_batch_count", (Py_ssize_t)summary.parallel_batch_count,
+        "reserved_parallel_scratch_bytes",
+            (unsigned long long)summary.reserved_parallel_scratch_bytes);
+    PyMem_Free(requests);
+    PyMem_Free(results);
+    if (!summary_dict) { Py_DECREF(result_list); return NULL; }
+    return Py_BuildValue("{s:N,s:N}", "summary", summary_dict,
+                         "results", result_list);
+}
+
 static PyObject* AleaTHORSystem_carve_universe(AleaTHORSystemObject* self,
                                                  PyObject* args,
                                                  PyObject* kwds) {

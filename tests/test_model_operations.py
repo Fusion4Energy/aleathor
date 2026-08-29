@@ -4,6 +4,7 @@
 
 """Tests for Model operations (filtering, extraction, spatial indexing)."""
 
+import math
 import pytest
 import numpy as np
 
@@ -162,6 +163,97 @@ class TestMeshApi:
         assert type(mesh["cell_ids"].base).__name__ == "PyCapsule"
         assert type(mesh["material_ids"].base).__name__ == "PyCapsule"
 
+    def test_sample_exposes_composition_diagnostics_and_ties(self):
+        import aleathor as ath
+
+        model = ath.Model("split voxel")
+        plane = ath.Plane(1.0, 0.0, 0.0, 0.0)
+        model.add_cell(region=-plane, material=2, cell_id=20)
+        model.add_cell(region=+plane, material=1, cell_id=10)
+
+        mesh = model.mesh.sample(
+            nx=1, ny=1, nz=1,
+            bounds=(-1, 1, -1, 1, -1, 1),
+            sampling_mode="subcell",
+            subsamples_per_axis=2,
+        )
+
+        assert mesh["material_ids"].tolist() == [1]
+        assert mesh["cell_ids"].tolist() == [10]
+        assert mesh["mixed_flags"].tolist() == [1]
+        assert mesh["dominant_fractions"].tolist() == pytest.approx([0.5])
+        assert mesh["sample_counts"].tolist() == [8]
+        assert mesh["tie_flags"].tolist() == [1]
+        assert mesh["fraction_offsets"].tolist() == [0, 2]
+        fractions = dict(zip(mesh["fraction_material_ids"].tolist(),
+                             mesh["fraction_values"].tolist()))
+        assert fractions == pytest.approx({1: 0.5, 2: 0.5})
+
+    def test_sample_supports_selected_fields_and_custom_nodes(self, simple_model):
+        mesh = simple_model.mesh.sample(
+            x_nodes=(-10.0, -2.0, 10.0),
+            y_nodes=(-10.0, 10.0),
+            z_nodes=(-10.0, 0.0, 10.0),
+            sampling_mode="stratified",
+            workers=0,
+            fields=("material_ids", "sample_counts"),
+        )
+
+        assert (mesh["nx"], mesh["ny"], mesh["nz"]) == (2, 1, 2)
+        assert mesh["bounds_source"] == "custom_nodes"
+        assert mesh["sampling_mode"] == "stratified"
+        assert mesh["material_ids"].size == 4
+        assert mesh["sample_counts"].size == 4
+        assert "cell_ids" not in mesh
+        assert "fraction_offsets" not in mesh
+
+    def test_adaptive_sample_exposes_octree_arrays(self):
+        import aleathor as ath
+
+        model = ath.Model("adaptive split")
+        plane = ath.Plane(1.0, 0.0, 0.0, 0.0)
+        model.add_cell(region=-plane, material=2)
+        model.add_cell(region=+plane, material=1)
+
+        grid = model.mesh.sample_adaptive(
+            bounds=(-1, 1, -1, 1, -1, 1),
+            max_grid_depth=1,
+            max_cells=100,
+        )
+
+        assert grid["cell_count"] == 9
+        assert grid["root_count"] == 1
+        assert grid["leaf_count"] == 8
+        assert grid["child_ids"].shape == (9, 8)
+        assert grid["bounds"].shape == (9, 6)
+        assert grid["parent_ids"][0] == 0
+        assert np.count_nonzero(grid["is_leaf"]) == 8
+        assert grid["child_ids"][0].tolist() == list(range(2, 10))
+
+    def test_structured_and_adaptive_export(self, simple_model, tmp_path):
+        structured = tmp_path / "mesh.vtk"
+        adaptive = tmp_path / "adaptive.msh"
+
+        simple_model.mesh.export(
+            structured, nx=2, ny=2, nz=2,
+            bounds=(-10, 10, -10, 10, -10, 10),
+            format="vtk",
+            export_fields=("mixed_flags", "material_fractions"),
+        )
+        simple_model.mesh.export_adaptive(
+            adaptive,
+            bounds=(-10, 10, -10, 10, -10, 10),
+            max_grid_depth=1,
+            max_cells=100,
+        )
+
+        assert "mixed_flag" in structured.read_text()
+        assert adaptive.read_text().startswith("$MeshFormat")
+
+    def test_unknown_mesh_field_is_rejected(self, simple_model):
+        with pytest.raises(ValueError, match="unknown mesh result field"):
+            simple_model.mesh.sample(fields=("not_a_field",))
+
 
 class TestObjectRepr:
     """Tests for informative API object representations."""
@@ -263,19 +355,266 @@ class TestHierarchicalQueries:
         assert stats["max_references_per_surface"] >= 1
         assert stats["memory_bytes"] > 0
 
-    def test_estimate_cell_volumes(self, simple_model):
-        # Per-cell volumes are available for a fill-free geometry.
-        result = simple_model.analysis.estimate_cell_volumes(n_rays=100)
-
-        assert set(result) >= {"volumes", "rel_errors"}
-        assert len(result["volumes"]) == len(result["rel_errors"])
-
-    def test_estimate_path_volumes(self, simple_model):
-        result = simple_model.analysis.estimate_path_volumes(n_rays=200)
+    def test_estimate_volumes(self, simple_model):
+        result = simple_model.analysis.estimate_volumes(n_rays=200)
 
         assert set(result) >= {"volumes", "rel_errors", "paths"}
         assert len(result["volumes"]) == len(result["paths"])
         assert len(result["volumes"]) == len(result["rel_errors"])
+        assert all("cell_id" in path for path in result["paths"])
+
+    def test_volume_estimation_has_one_public_entry_point(self, simple_model):
+        assert not hasattr(simple_model.analysis, "estimate_cell_volumes")
+        assert not hasattr(simple_model.analysis, "estimate_path_volumes")
+        assert not hasattr(simple_model.analysis, "remove_cells_by_volume")
+        assert hasattr(simple_model.analysis, "estimate_volumes")
+
+
+class TestCellVolumeEstimation:
+    def test_exact_box_uses_universe_local_cell_definition(self):
+        import aleathor as ath
+
+        model = ath.Model()
+        cell = model.add_cell(
+            ath.RPP(-1, 1, -2, 2, -3, 3).interior(),
+            material=0,
+            universe=7,
+        )
+        result = cell.estimate_volume()
+
+        assert isinstance(result, ath.CellVolumeEstimate)
+        assert result.cell_id == cell.id
+        assert result.universe_id == 7
+        assert result.method == "octree"
+        assert result.volume == pytest.approx(48.0)
+        assert result.lower_bound == pytest.approx(48.0)
+        assert result.upper_bound == pytest.approx(48.0)
+        assert result.bounds == pytest.approx((-1, 1, -2, 2, -3, 3))
+        assert result.bounds_source == "stored"
+        assert result.complete_cell_domain
+        assert result.converged
+
+    def test_custom_bounds_clip_an_unbounded_cell(self):
+        import aleathor as ath
+
+        model = ath.Model()
+        cell = model.add_cell(-ath.XPlane(0), material=0)
+
+        with pytest.raises(RuntimeError, match="unbounded"):
+            cell.estimate_volume()
+
+        result = cell.estimate_volume(bounds=(-2, 2, -1, 1, -1, 1))
+        assert result.volume == pytest.approx(8.0)
+        assert result.bounds_source == "explicit"
+        assert not result.complete_cell_domain
+        assert result.converged
+
+    def test_curved_result_is_bounded_and_parallel_deterministic(self):
+        import aleathor as ath
+
+        model = ath.Model()
+        cell = model.add_cell(-ath.Sphere(0, 0, 0, radius=2), material=0)
+        serial = cell.estimate_volume(max_depth=6, workers=1)
+        parallel = cell.estimate_volume(max_depth=6, workers=2)
+        exact = 4.0 / 3.0 * math.pi * 8.0
+
+        assert serial.volume == parallel.volume
+        assert serial.lower_bound == parallel.lower_bound
+        assert serial.upper_bound == parallel.upper_bound
+        assert serial.lower_bound <= exact <= serial.upper_bound
+        assert serial.stats['total_nodes'] > 1
+
+    @pytest.mark.parametrize("kwargs, error", [
+        ({"method": "rays"}, ValueError),
+        ({"bounds": (0, 0, -1, 1, -1, 1)}, ValueError),
+        ({"max_depth": True}, TypeError),
+        ({"samples_per_axis": 0}, ValueError),
+        ({"relative_tolerance": float("inf")}, ValueError),
+    ])
+    def test_option_validation(self, kwargs, error):
+        import aleathor as ath
+
+        model = ath.Model()
+        cell = model.add_cell(-ath.Sphere(0, 0, 0, radius=1), material=0)
+        with pytest.raises(error):
+            cell.estimate_volume(**kwargs)
+
+
+class TestCellProofSimplification:
+    def test_dry_run_is_read_only_and_apply_updates_the_cell_view(self):
+        import aleathor as ath
+
+        model = ath.Model()
+        small = ath.Sphere(0, 0, 0, radius=2)
+        big = ath.Sphere(0, 0, 0, radius=5)
+        cell = model.add_cell(-small & -big, cell_id=71)
+        expression_before = cell.expr()
+
+        dry = cell.simplify(max_depth=5)
+        assert isinstance(dry, ath.CellSimplificationResult)
+        assert dry.changed and not dry.applied and dry.complete
+        assert dry.cell_id == 71 and dry.universe_id == 0
+        assert dry.bounds_source == "stored" and dry.bounds_verified
+        assert dry.stats["nodes_before"] == 3
+        assert dry.stats["nodes_after"] == 1
+        assert cell.expr() == expression_before
+
+        applied = cell.simplify(apply=True, max_depth=5)
+        assert applied.changed and applied.applied
+        assert cell.expr() != expression_before
+        assert cell.contains(1, 0, 0)
+        assert not cell.contains(3, 0, 0)
+        assert cell.region is not None
+
+    def test_non_equivalent_candidate_has_deterministic_witness(self):
+        import aleathor as ath
+
+        model = ath.Model()
+        left = ath.Sphere(-1.5, 0, 0, radius=2)
+        right = ath.Sphere(1.5, 0, 0, radius=2)
+        cell = model.add_cell(-left & -right, cell_id=72)
+        first = cell.simplify(workers=1)
+        second = cell.simplify(workers=2)
+
+        assert not first.changed and first.complete
+        assert first.stats["candidates_disproven"] == 2
+        assert first.witness is not None
+        assert first.witness == second.witness
+        assert first.stats["proof_nodes"] == second.stats["proof_nodes"]
+
+    def test_union_branch_can_be_proven_covered_by_multiple_subtrees(self):
+        import aleathor as ath
+
+        model = ath.Model()
+        small = ath.Sphere(0, 0, 0, radius=2)
+        large = ath.Sphere(0, 0, 0, radius=5)
+        left_overlap = -large & -ath.XPlane(1)
+        right_overlap = -large & +ath.XPlane(-1)
+        cell = model.add_cell((-small) | left_overlap | right_overlap, cell_id=75)
+
+        result = cell.simplify(max_depth=8)
+        assert result.changed and result.complete
+        assert result.stats["candidates_proven"] == 1
+        assert result.stats["nodes_after"] < result.stats["nodes_before"]
+
+    def test_explicit_bounds_are_reported_as_unverified_assertion(self):
+        import aleathor as ath
+
+        model = ath.Model()
+        cell = model.add_cell(-ath.XPlane(0) & -ath.XPlane(10), cell_id=73)
+        result = cell.simplify(bounds=(-1, 1, -1, 1, -1, 1))
+
+        assert result.changed and not result.applied
+        assert result.bounds_source == "explicit"
+        assert not result.bounds_verified
+        assert result.bounds_assumption == "caller_asserted_complete_domain"
+
+    def test_certified_empty_is_reported_but_not_deleted(self):
+        import aleathor as ath
+
+        model = ath.Model()
+        left = ath.Sphere(-4, 0, 0, radius=1)
+        right = ath.Sphere(4, 0, 0, radius=1)
+        cell = model.add_cell(-left & -right, cell_id=76)
+        expression = cell.expr()
+
+        result = cell.simplify(apply=True)
+        assert result.proven_empty
+        assert not result.changed and not result.applied
+        assert model.get_cell(76).expr() == expression
+
+    @pytest.mark.parametrize("kwargs, error", [
+        ({"method": "octree"}, ValueError),
+        ({"apply": 1}, TypeError),
+        ({"bounds": (0, 0, -1, 1, -1, 1)}, ValueError),
+        ({"max_depth": True}, TypeError),
+        ({"max_nodes": 0}, ValueError),
+        ({"max_candidates": 0}, ValueError),
+    ])
+    def test_option_validation(self, kwargs, error):
+        import aleathor as ath
+
+        model = ath.Model()
+        cell = model.add_cell(-ath.Sphere(0, 0, 0, radius=1), cell_id=74)
+        with pytest.raises(error):
+            cell.simplify(**kwargs)
+
+
+class TestModelProofSimplification:
+    @staticmethod
+    def _model():
+        import aleathor as ath
+
+        model = ath.Model()
+        small_a = ath.Sphere(0, 0, 0, radius=2)
+        big_a = ath.Sphere(0, 0, 0, radius=5)
+        small_b = ath.Sphere(20, 0, 0, radius=1)
+        big_b = ath.Sphere(20, 0, 0, radius=4)
+        model.add_cell(-small_a & -big_a, cell_id=81, universe=7)
+        model.add_cell(-small_b & -big_b, cell_id=82, universe=9)
+        return model
+
+    def test_batch_dry_run_is_ordered_and_read_only(self):
+        import aleathor as ath
+
+        model = self._model()
+        expressions = {cell.id: cell.expr() for cell in model.cells}
+        revision = model.geometry_revision
+        result = model.repair.simplify(
+            "octree_proof", cells=[82, 81], workers=2, max_depth=5)
+
+        assert isinstance(result, ath.ModelSimplificationResult)
+        assert [receipt.cell_id for receipt in result.cells] == [82, 81]
+        assert result.selected_cells == result.changed_cells == 2
+        assert result.complete and not result.applied
+        assert model.geometry_revision == revision
+        assert {cell.id: cell.expr() for cell in model.cells} == expressions
+
+    def test_universe_filter_and_per_cell_bounds(self):
+        model = self._model()
+        result = model.repair.simplify(
+            "octree_proof",
+            universe=7,
+            bounds={81: (-3, 3, -3, 3, -3, 3)},
+            max_depth=5,
+        )
+
+        assert result.selected_cells == 1
+        assert result.cells[0].cell_id == 81
+        assert result.cells[0].bounds_source == "explicit"
+        assert result.cells[0].bounds_assumption == "caller_asserted_complete_domain"
+        with pytest.raises(ValueError, match="unselected"):
+            model.repair.simplify(
+                "octree_proof", universe=7,
+                bounds={82: (15, 25, -5, 5, -5, 5)})
+
+    def test_apply_updates_all_regions_and_revision_once(self):
+        model = self._model()
+        expressions = {cell.id: cell.expr() for cell in model.cells}
+        revision = model.geometry_revision
+        result = model.repair.simplify(
+            "octree_proof", apply=True, workers=2, max_depth=5)
+
+        assert result.applied and result.applied_cells == 2
+        assert model.geometry_revision == revision + 1
+        assert model.get_cell(81).region is not None
+        assert model.get_cell(82).region is not None
+        assert model.get_cell(81).expr() != expressions[81]
+        assert model.get_cell(82).expr() != expressions[82]
+        assert all(cell.stats["nodes_after"] == 1 for cell in result.cells)
+
+    def test_serial_and_parallel_receipts_are_semantically_stable(self):
+        serial_model = self._model()
+        parallel_model = self._model()
+        serial = serial_model.repair.simplify(
+            "octree_proof", workers=1, max_depth=5)
+        parallel = parallel_model.repair.simplify(
+            "octree_proof", workers=2, max_depth=5)
+
+        assert [(cell.cell_id, cell.changed, cell.complete,
+                 cell.stats["proof_nodes"]) for cell in serial.cells] == [
+            (cell.cell_id, cell.changed, cell.complete,
+             cell.stats["proof_nodes"]) for cell in parallel.cells]
 
 
 class TestExtraction:
@@ -511,6 +850,98 @@ class TestVoidGenerationApi:
                 bounds=(-2, 2, -2, 2, -2, 2),
                 region=-ath.Sphere(0, 0, 0, radius=3.0),
             )
+
+    def test_parallel_void_generation_matches_serial_and_reports_workers(self):
+        """Parallel classification preserves stable box ordering exactly."""
+        import gc
+        import aleathor as ath
+
+        model = ath.Model("Parallel Void API Test")
+        sphere = ath.Sphere(0, 0, 0, radius=1.0)
+        model.add_cell(region=-sphere, material=1, density=1.0)
+        kwargs = dict(
+            bounds=(-3, 3, -3, 3, -3, 3),
+            max_depth=4,
+            min_size=0.5,
+        )
+
+        serial = model.void.generate(
+            **kwargs, workers=1, max_parallel_scratch_bytes=64 * 1024)
+        expected = serial.get_boxes()
+        assert serial.execution_stats["actual_workers"] == 1
+        del serial
+        gc.collect()
+
+        parallel = model.void.generate(
+            **kwargs, workers=4, max_parallel_scratch_bytes=64 * 1024)
+        assert parallel.get_boxes() == expected
+        assert parallel.execution_stats["requested_workers"] == 4
+        assert 1 <= parallel.execution_stats["actual_workers"] <= 4
+        assert parallel.execution_stats["frontier_task_count"] > 1
+        del parallel
+        gc.collect()
+
+        budget_serial = model.void.generate(
+            **kwargs, workers=4, max_parallel_scratch_bytes=0)
+        assert budget_serial.get_boxes() == expected
+        assert budget_serial.execution_stats["actual_workers"] == 1
+        assert budget_serial.execution_stats["parallel_batch_count"] == 0
+
+    def test_parallel_void_commit_is_export_deterministic(self):
+        """Worker scheduling does not change generated IDs or MCNP output."""
+        import aleathor as ath
+
+        def generate_and_export(workers):
+            model = ath.Model("Deterministic Void Export")
+            sphere = ath.Sphere(0, 0, 0, radius=1.0, surface_id=10)
+            model.add_cell(
+                region=-sphere, cell_id=1, material=1, density=1.0,
+                name="solid",
+            )
+            voids = model.void.generate(
+                bounds=(-3, 3, -3, 3, -3, 3),
+                max_depth=3,
+                min_size=0.5,
+                workers=workers,
+            )
+            model.void.add(voids)
+            return model.to_mcnp_string()
+
+        assert generate_and_export(4) == generate_and_export(1)
+
+    @pytest.mark.parametrize("workers", [True, 1.5, "4"])
+    def test_generate_void_rejects_non_integer_workers(self, workers):
+        import aleathor as ath
+
+        model = ath.Model("Void Worker Validation")
+        model.add_cell(region=-ath.Sphere(0, 0, 0, radius=1), material=1)
+        with pytest.raises(TypeError, match="workers"):
+            model.void.generate(bounds=(-2, 2, -2, 2, -2, 2), workers=workers)
+
+    @pytest.mark.parametrize("budget", [True, 1.5, "1024"])
+    def test_generate_void_rejects_non_integer_parallel_budget(self, budget):
+        import aleathor as ath
+
+        model = ath.Model("Void Budget Validation")
+        model.add_cell(region=-ath.Sphere(0, 0, 0, radius=1), material=1)
+        with pytest.raises(TypeError, match="max_parallel_scratch_bytes"):
+            model.void.generate(
+                bounds=(-2, 2, -2, 2, -2, 2),
+                max_parallel_scratch_bytes=budget,
+            )
+
+    @pytest.mark.parametrize(
+        ("name", "value"),
+        [("workers", -1), ("max_parallel_scratch_bytes", -1)],
+    )
+    def test_generate_void_rejects_negative_parallel_limits(self, name, value):
+        import aleathor as ath
+
+        model = ath.Model("Void Limit Validation")
+        model.add_cell(region=-ath.Sphere(0, 0, 0, radius=1), material=1)
+        with pytest.raises(ValueError, match=name):
+            model.void.generate(
+                bounds=(-2, 2, -2, 2, -2, 2), **{name: value})
 
 
 class TestMultiCellFiltering:

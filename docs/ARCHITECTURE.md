@@ -335,6 +335,13 @@ The package uses a custom `setup.py` that:
 assets currently include direct Windows MSVC wheels with OpenMP disabled and
 conda Windows wheels with OpenMP enabled.
 
+Void generation prepares hierarchy caches on the caller thread, constructs a
+stable octree frontier in octant order, and classifies complete frontier
+subtrees with bounded OpenMP workers. Candidate collection and CSG
+materialization remain serial because they append shared nodes, primitives,
+surfaces, and automatic IDs. This split preserves byte-stable result ordering
+and transactional rollback independently of worker scheduling.
+
 ```bash
 python3 setup.py build_ext --inplace   # Development build
 pip install -e .                        # Editable install
@@ -346,7 +353,8 @@ The binding includes headers for all library modules:
 - `alea.h` — core system, cells, surfaces, CSG operations, simplification
 - `alea_slice.h` — 2D slice curves and grid queries
 - `alea_raycast.h` — ray tracing
-- `alea_mesh.h` — structured mesh sampling and export (Gmsh/VTK)
+- `alea_mesh.h` — structured rectilinear and adaptive-octree sampling and
+  export (Gmsh/VTK)
 
 Key binding sections (organized by C API area):
 - **Cell info**: `get_cell`, `get_cell_by_index`, `get_cells` — includes lattice fields (`lat_type`, `lat_pitch`, `lat_fill`, etc.) when `lat_type != 0`

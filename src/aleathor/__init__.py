@@ -96,6 +96,9 @@ from .lost_particles import (
 
 from .collections import (
     Cell,
+    CellSimplificationResult,
+    ModelSimplificationResult,
+    CellVolumeEstimate,
     CellCollection,
     TraceResult,
     TraceSegment,
@@ -250,6 +253,9 @@ __all__ = [
     # Model
     'Model',
     'Cell',
+    'CellSimplificationResult',
+    'ModelSimplificationResult',
+    'CellVolumeEstimate',
     'Material',
     'Universe',
     'ValidationResult',
