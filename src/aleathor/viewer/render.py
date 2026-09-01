@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 
 from .cache import GridCache
-from .colors import ColorMapper, LegendEntry, ensure_cell_fields
+from ..colors import ColorMapper, LegendEntry, ensure_cell_fields, model_color_mapper
 from .plane import SlicePlane
 from .ray_slice import RaySliceResult, trace_ray_slice, trace_ray_slice_grid, validate_ray_slice
 
@@ -38,7 +38,7 @@ class RenderRequest:
     label_by: str = "none"
     label_min_pixels: int = 100
     show_surface_labels: bool = False
-    surface_label_method: str = "curves"
+    surface_label_method: str = "sparse"
     label_font_size: int = 10
     request_id: int = 0
 
@@ -79,7 +79,7 @@ class SliceRenderService:
                  color_mapper: Optional[ColorMapper] = None):
         self.model = model
         self.cache = cache or GridCache()
-        self.color_mapper = color_mapper or ColorMapper()
+        self.color_mapper = color_mapper or model_color_mapper(model)
 
     def render(self, request: RenderRequest) -> RenderResult:
         started = perf_counter()
@@ -472,7 +472,7 @@ def _grid_labels(
     min_pixels: int,
     show_surface_labels: bool = False,
     surface_boundary_by: Optional[str] = "cell",
-    surface_label_method: str = "curves",
+    surface_label_method: str = "sparse",
 ) -> List[Dict[str, Any]]:
     label_by = _normalized_label_by(label_by)
     if label_by == "none" and not show_surface_labels:

@@ -205,6 +205,77 @@ class TestPlotSliceFilled:
             assert second_legend[material_id] == first_legend[material_id]
         plt.close('all')
 
+    def test_model_plot_viewer_and_ray_path_share_one_color_mapper(
+            self, simple_model, bounds_xy):
+        """A material has exactly one color across every 2D/ray frontend."""
+        import matplotlib.pyplot as plt
+        import numpy as np
+        from matplotlib.colors import to_rgba
+
+        from aleathor.colors import model_color_mapper
+        from aleathor.viewer import SliceViewer
+
+        mapper = model_color_mapper(simple_model)
+        expected = np.asarray(mapper.color_for('material', 1), dtype=float) / 255.0
+
+        plot_ax = simple_model.plot(
+            axis='z', value=0, bounds=bounds_xy, resolution=(30, 30),
+            color_by='material', show_contours=False, show_legend=True)
+        plot_colors = {
+            text.get_text(): to_rgba(handle.get_facecolor())
+            for text, handle in zip(plot_ax.get_legend().get_texts(),
+                                    plot_ax.get_legend().legend_handles)
+        }
+        assert np.allclose(plot_colors['1'], expected)
+
+        viewer = SliceViewer(
+            simple_model, bounds=bounds_xy, pixel_size=(21, 21),
+            color_by='material')
+        assert viewer.color_mapper is mapper
+        frame = viewer.render()
+        assert np.array_equal(frame.image_rgba[10, 10],
+                              mapper.color_for('material', 1))
+
+        trace = simple_model.trace(start=(-9, 0, 0), end=(9, 0, 0))
+        ray_ax = trace.plot(
+            color_by='material', show_labels=False, show_surfaces=False)
+        material_one = next(
+            patch for patch, segment in zip(ray_ax.patches, trace._raw_segments)
+            if segment['material_id'] == 1)
+        assert np.allclose(material_one.get_facecolor(), expected)
+        plt.close('all')
+
+    def test_categorical_registration_is_independent_of_input_order(self):
+        from aleathor.colors import ColorMapper
+
+        first = ColorMapper()
+        second = ColorMapper()
+        first.register_ids("material", [30, 10, 20, 10])
+        second.register_ids("material", [20, 30, 10])
+
+        assert first.colors_for("material", [10, 20, 30]) == \
+            second.colors_for("material", [10, 20, 30])
+
+    def test_model_color_mapper_initialization_uses_one_identifier_scan(self):
+        from types import SimpleNamespace
+
+        from aleathor.colors import initialize_model_color_mapper
+
+        calls = []
+        system = SimpleNamespace(_color_identifiers=lambda: calls.append(True) or {
+            "cell": {7, 2},
+            "material": {30, 10},
+            "universe": {4, 0},
+            "fill": {9, 3},
+        })
+        model = SimpleNamespace(_sys=system)
+
+        mapper = initialize_model_color_mapper(model)
+
+        assert calls == [True]
+        assert mapper.color_for("cell", 2) == mapper.colors_for("cell", [2])[0]
+        assert mapper.color_for("material", 10) != mapper.color_for("material", 30)
+
     def test_legend_option(self, simple_model, bounds_xy):
         """Categorical colors should show an outside legend."""
         import matplotlib.pyplot as plt

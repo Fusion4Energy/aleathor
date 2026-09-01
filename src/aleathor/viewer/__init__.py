@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from .state import ViewerState
 from .plane import SlicePlane
+from .viewport import Viewport2D
 from .render import RenderRequest, RenderResult, SliceRenderService
 from .selection import SelectionSet, SelectedPoint
 from .ray_slice import RaySliceResult, RaySliceValidationResult, trace_ray_slice, validate_ray_slice
@@ -26,6 +27,7 @@ def lost_particle_report_view(report):
 __all__ = [
     "ViewerState",
     "SlicePlane",
+    "Viewport2D",
     "RenderRequest",
     "RenderResult",
     "SelectionSet",

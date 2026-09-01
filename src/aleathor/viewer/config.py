@@ -10,15 +10,19 @@ from dataclasses import dataclass, field
 from math import isfinite
 from typing import Any, Dict, Iterable, Optional, Tuple, TYPE_CHECKING
 
+from ..colors import normalize_color_by
 from .plane import SlicePlane
 from .render import RenderRequest
 from .state import Bounds2D
+from .viewport import Viewport2D
 
 if TYPE_CHECKING:
     from .viewer import SliceViewer
 
 
-_COLOR_FIELDS = frozenset(("cell", "material", "density", "universe", "importance"))
+_COLOR_FIELDS = frozenset((
+    "cell", "material", "density", "universe",
+    "importance:neutron", "importance:photon", "importance:electron"))
 _LINE_FIELDS = frozenset(("cell", "material", "universe", "fill"))
 _RENDER_METHODS = frozenset(("grid", "ray"))
 _RAY_VALIDATIONS = frozenset(("none", "fast_bidirectional"))
@@ -127,17 +131,38 @@ class ViewConfig:
     label_min_pixels: int
     show_surface_labels: bool
     label_font_size: int
-    surface_label_method: str = "curves"
+    surface_label_method: str = "sparse"
     filter: FilterConfig = field(default_factory=FilterConfig)
+    viewport: Optional[Viewport2D] = None
 
     def __post_init__(self) -> None:
         bounds = _finite_bounds(self.bounds)
+        viewport = self.viewport
+        if viewport is not None and not isinstance(viewport, Viewport2D):
+            if not isinstance(viewport, dict):
+                raise ValueError("viewport must be a Viewport2D or object")
+            viewport = Viewport2D(
+                center=_triple(viewport.get("center"), "viewport center"),
+                extent=tuple(viewport.get("extent", ())),
+            )
+        try:
+            viewport_matches = (
+                viewport is not None and viewport.bounds_for(self.plane) == bounds)
+        except ValueError:
+            viewport_matches = False
+        if not viewport_matches:
+            # A differing explicit bounds value is the legacy compatibility
+            # path used by dataclasses.replace(config, bounds=...).
+            viewport = Viewport2D.from_bounds(self.plane, bounds)
         pixel_size = tuple(int(value) for value in self.pixel_size)
         if len(pixel_size) != 2:
             raise ValueError("pixel_size must contain two values")
         if min(pixel_size) < 1:
             raise ValueError("pixel_size values must be positive")
-        if self.color_by not in _COLOR_FIELDS:
+        color_by = normalize_color_by(self.color_by)
+        if color_by == "importance":
+            color_by = "importance:neutron"
+        if color_by not in _COLOR_FIELDS:
             raise ValueError("unsupported color category")
         line_by = "cell" if self.line_by is None else str(self.line_by)
         if line_by not in _LINE_FIELDS:
@@ -169,6 +194,8 @@ class ViewConfig:
         if label_font_size < 1:
             raise ValueError("label_font_size must be positive")
         object.__setattr__(self, "bounds", bounds)
+        object.__setattr__(self, "color_by", color_by)
+        object.__setattr__(self, "viewport", viewport)
         object.__setattr__(self, "pixel_size", pixel_size)
         object.__setattr__(self, "max_pixels", max_pixels)
         object.__setattr__(self, "line_by", line_by)
@@ -187,7 +214,8 @@ class ViewConfig:
         state = viewer.state
         return cls(
             plane=viewer.plane,
-            bounds=state.normalized_bounds(),
+            bounds=state.normalized_bounds(viewer.plane),
+            viewport=state.normalized_viewport(viewer.plane),
             pixel_size=state.normalized_pixel_size(),
             max_pixels=state.normalized_max_pixels(),
             color_by=state.color_by,
@@ -213,7 +241,7 @@ class ViewConfig:
         viewer._plane = self.plane
         state.axis = self.plane.axis or state.axis
         state.value = self.plane.value
-        state.bounds = self.bounds
+        state.set_viewport(self.viewport, self.plane)
         state.pixel_size = self.pixel_size
         state.max_pixels = self.max_pixels
         state.color_by = self.color_by
@@ -260,7 +288,7 @@ class ViewConfig:
         """Encode a versioned, JSON-serializable configuration document."""
         plane = self.plane
         return {
-            "schema_version": 1,
+            "schema_version": 2,
             "view": {
                 "plane": {
                     "axis": plane.axis,
@@ -269,7 +297,10 @@ class ViewConfig:
                     "normal": plane.normal,
                     "up": plane.up,
                 },
-                "bounds": self.bounds,
+                "viewport": {
+                    "center": self.viewport.center,
+                    "extent": self.viewport.extent,
+                },
                 "pixel_size": self.pixel_size,
                 "max_pixels": self.max_pixels,
                 "color_by": self.color_by,
@@ -292,11 +323,12 @@ class ViewConfig:
 
     @classmethod
     def from_dict(cls, document: Any, *, defaults: "ViewConfig") -> "ViewConfig":
-        """Decode a version 1 configuration document."""
+        """Decode a saved view, migrating legacy bounds-only documents."""
         if not isinstance(document, dict):
             raise ValueError("configuration root must be an object")
-        if document.get("schema_version") != 1:
-            raise ValueError("configuration requires schema_version 1")
+        schema_version = document.get("schema_version")
+        if schema_version not in (1, 2):
+            raise ValueError("configuration requires schema_version 1 or 2")
         configuration = document.get("view")
         if not isinstance(configuration, dict):
             raise ValueError("versioned configuration requires a view object")
@@ -317,9 +349,22 @@ class ViewConfig:
         pixel_size = configuration.get("pixel_size", defaults.pixel_size)
         if not isinstance(pixel_size, (list, tuple)) or len(pixel_size) != 2:
             raise ValueError("pixel_size must contain two values")
+        if schema_version == 1:
+            bounds = _finite_bounds(configuration.get("bounds", defaults.bounds))
+            viewport = Viewport2D.from_bounds(plane, bounds)
+        else:
+            raw_viewport = configuration.get("viewport")
+            if not isinstance(raw_viewport, dict):
+                raise ValueError("schema version 2 requires a viewport object")
+            viewport = Viewport2D(
+                center=_triple(raw_viewport.get("center"), "viewport center"),
+                extent=tuple(raw_viewport.get("extent", ())),
+            )
+            bounds = viewport.bounds_for(plane)
         return cls(
             plane=plane,
-            bounds=_finite_bounds(configuration.get("bounds", defaults.bounds)),
+            bounds=bounds,
+            viewport=viewport,
             pixel_size=(int(pixel_size[0]), int(pixel_size[1])),
             max_pixels=configuration.get("max_pixels", defaults.max_pixels),
             color_by=configuration.get("color_by", defaults.color_by),

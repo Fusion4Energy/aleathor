@@ -76,13 +76,7 @@ class SlicePlane:
             raise ValueError("arbitrary plane requires origin and normal")
 
         origin = self.origin
-        normal = _normalize(self.normal)
-        up = _normalize(self.up or (0.0, 0.0, 1.0))
-        right = _cross(up, normal)
-        if _norm(right) <= 1e-15:
-            raise ValueError("up vector cannot be parallel to normal")
-        right = _normalize(right)
-        up = _normalize(_cross(normal, right))
+        right, up, _normal = self.basis()
         return (
             origin[0] + float(u) * right[0] + float(v) * up[0],
             origin[1] + float(u) * right[1] + float(v) * up[1],
@@ -100,6 +94,22 @@ class SlicePlane:
             return y, z, x - self.value
         if self.origin is None or self.normal is None:
             raise ValueError("arbitrary plane requires origin and normal")
+        right, up, normal = self.basis()
+        relative = (x - self.origin[0], y - self.origin[1], z - self.origin[2])
+        return _dot(relative, right), _dot(relative, up), _dot(relative, normal)
+
+    def basis(self) -> Tuple[Vec3, Vec3, Vec3]:
+        """Return normalized world-space ``(right, up, normal)`` vectors."""
+        if self.axis == "z":
+            return (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)
+        if self.axis == "y":
+            # Match the public X/Z display convention.  The negative normal
+            # keeps right = up x normal for this basis.
+            return (1.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.0, -1.0, 0.0)
+        if self.axis == "x":
+            return (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0)
+        if self.origin is None or self.normal is None:
+            raise ValueError("arbitrary plane requires origin and normal")
         normal = _normalize(self.normal)
         up = _normalize(self.up or (0.0, 0.0, 1.0))
         right = _cross(up, normal)
@@ -107,5 +117,4 @@ class SlicePlane:
             raise ValueError("up vector cannot be parallel to normal")
         right = _normalize(right)
         up = _normalize(_cross(normal, right))
-        relative = (x - self.origin[0], y - self.origin[1], z - self.origin[2])
-        return _dot(relative, right), _dot(relative, up), _dot(relative, normal)
+        return right, up, normal

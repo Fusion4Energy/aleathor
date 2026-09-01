@@ -1121,6 +1121,18 @@ class TestLoadedModelMetadata:
         coverage = model.analysis.coverage_at(0.0, 0.0, 0.0)
         assert coverage["kind"] == "unique"
 
+    def test_load_initializes_the_shared_color_mapper(self):
+        """Loading seeds categorical colors before any viewport is rendered."""
+        from pathlib import Path
+        import aleathor as ath
+
+        path = Path(__file__).parent / "data" / "sphere_simple.inp"
+        model = ath.load(path, populate_regions=False)
+
+        assert isinstance(model._color_mapper, ath.ColorMapper)
+        assert set(model._color_mapper._registry) == {
+            "cell", "material", "universe", "fill"}
+
 
 class TestUniverseViews:
     """Universe views are derived from cell membership, not a side registry."""
@@ -1202,6 +1214,21 @@ class TestUniverseViews:
             "universe_id": 4,
             "kwargs": {"axis": "z", "value": 0.0},
         }
+
+    def test_extracted_universe_is_queryable_in_its_local_frame(self):
+        import aleathor as ath
+
+        model = ath.Model()
+        model.add_cell(region=-ath.Sphere(3, 0, 0, radius=1),
+                       material=7, universe=4)
+
+        local_model = model.extract_universe(4)
+        cell = local_model.cell_at(3, 0, 0)
+
+        assert cell is not None
+        assert cell.id == 1
+        assert cell.material == 7
+        assert cell.universe == 0
 
 
 class TestCellCollectionFilter:

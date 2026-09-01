@@ -18,7 +18,7 @@ from typing import Tuple
 import numpy as np
 
 from ...diagnostics import slice_diagnostic_certification
-from ..colors import CONTINUOUS_COLOR_STOPS, is_continuous_color_by, normalize_color_by
+from ...colors import CONTINUOUS_COLOR_STOPS, is_continuous_color_by, normalize_color_by
 from ..plane import SlicePlane
 
 
@@ -40,7 +40,68 @@ DIAGNOSTIC_MARKERS = {
 }
 
 LOST_PARTICLE_FILTERS = (
-    "All findings", "Confirmed errors", "Needs review", "Consistent")
+    "All cases", "Confirmed geometry defects", "Needs analyst review",
+    "Not reproduced in loaded model")
+
+
+_LOST_PARTICLE_ACTIONS = {
+    "gap": "Inspect the current cell boundary and the intended receiving cell; look for an uncovered sliver across the reported surface.",
+    "overlap": "Compare the Boolean definitions of the cells claiming both sides of the surface and remove the shared volume.",
+    "undefined_fill": "Inspect the fill boundary and verify that the destination universe covers this location.",
+    "missing_neighbor": "Check whether a receiving cell is missing from this universe or excludes the reported surface incorrectly.",
+    "non_adjacent_transition": "Compare the reported receiving cell with the cells that actually share this surface; check signs, transforms, and universe membership.",
+    "reported_cell_contains_neither_side": "Verify that the OUTP and loaded model are the same revision, then inspect the reported cell expression near this surface.",
+    "reported_surface_not_active_at_witness": "Check whether another surface or a transformed occurrence is the active boundary at the printed point.",
+    "direction_enters_reported_cell": "Verify the particle direction, surface sense, and cell sign: the reconstructed crossing enters rather than leaves the reported cell.",
+    "boundary_evidence_not_stable": "Repeat with higher MCNP print precision or inspect a local slice; the two-sided probe was not stable enough to classify.",
+    "outside_print_precision": "Rerun MCNP with more coordinate precision or use the event log; the printed point cannot be placed on the reported surface reliably.",
+    "valid": "The loss was not reproduced. Verify the exact deck revision and hierarchy occurrence, then obtain a higher-precision event log or replay the MCNP history if possible.",
+    "surface_chain_corner": "The loss was not reproduced. Inspect coincident/corner tolerances and MCNP surface-selection order, preferably using a higher-precision event log.",
+}
+
+
+def _humanized(value, fallback="Unclassified") -> str:
+    text = str(value or "").strip()
+    return text.replace("_", " ").capitalize() if text else fallback
+
+
+def _lost_particle_priority(group) -> str:
+    if group.get("geometry_error") is True:
+        return "P1"
+    if group.get("geometry_error") is False:
+        return "P3"
+    return "P2"
+
+
+def _lost_particle_assessment(group) -> str:
+    kind = group.get("diagnosis_kind")
+    subtype = _humanized(group.get("diagnosis_subtype") or group.get("kind"))
+    if group.get("geometry_error") is True:
+        return "AleaTHOR reproduced a {} at the reported crossing; treat this as an actionable geometry defect.".format(subtype.lower())
+    if group.get("geometry_error") is False:
+        return "AleaTHOR finds a coherent {} in the loaded model from the printed OUTP state. The MCNP loss is not reproduced or explained by this check.".format(subtype.lower())
+    if kind == "receipt_rounding_sensitive":
+        return "A coherent crossing exists inside the rounding envelope, so the printed OUTP coordinates are not precise enough to confirm a defect."
+    if kind == "reported_state_mismatch":
+        return "The printed cell, surface, point, and direction do not describe a stable exit in the loaded model."
+    if kind == "insufficient_print_precision":
+        return "The printed coordinates cannot be projected onto the reported surface within their inferred precision."
+    if kind == "model_mismatch":
+        return "The reported cell or surface is absent from the loaded model; the run and model revisions may not match."
+    return "The available OUTP evidence is insufficient to classify this occurrence as a geometry defect."
+
+
+def _lost_particle_action(group) -> str:
+    subtype = group.get("diagnosis_subtype") or group.get("kind")
+    if subtype in _LOST_PARTICLE_ACTIONS:
+        return _LOST_PARTICLE_ACTIONS[subtype]
+    if group.get("diagnosis_kind") == "model_mismatch":
+        return "Load the exact geometry revision used by MCNP and rerun the analysis."
+    if group.get("geometry_error") is True:
+        return "Inspect the reported cell, surface, and receiving cell together in the indicated universe."
+    if group.get("geometry_error") is False:
+        return "Treat this as an unresolved MCNP/model discrepancy: verify the exact deck and occurrence, then collect higher-precision tracking evidence."
+    return "Inspect the representative occurrence and obtain a higher-precision event log if the local evidence remains ambiguous."
 
 
 def _lost_particle_record(report, record_index):
@@ -60,41 +121,60 @@ def lost_particle_summary_text(report) -> str:
     review = sum(int(diagnoses.get(name, 0)) for name in (
         "receipt_rounding_sensitive", "reported_state_mismatch",
         "insufficient_print_precision", "inconclusive", "model_mismatch"))
+    groups = list(report.get("groups", ()))
+    confirmed_groups = sum(group.get("geometry_error") is True for group in groups)
+    review_groups = sum(group.get("geometry_error") is None for group in groups)
+    consistent_groups = sum(group.get("geometry_error") is False for group in groups)
+    source = report.get("source", {})
+    skipped = int(source.get("skipped_record_count", 0))
+    source_note = ""
+    if source.get("path"):
+        source_note = "  \n**Source:** `{}`".format(source["path"])
+    if skipped:
+        source_note += " · **{} incomplete record(s) skipped**".format(skipped)
     return (
-        "### MCNP lost-particle report\n\n"
-        "**{records} records · {confirmed} confirmed geometry errors · "
-        "{consistent} consistent · {review} need review**  \n"
-        "Confirmed evidence: **{non_adjacent} non-adjacent transitions** · "
-        "**{gaps} gaps** · **{overlaps} overlaps**."
+        "### Lost-particle triage\n\n"
+        "**{confirmed_groups} actionable case(s)** · **{review_groups} case(s) "
+        "need review** · {consistent_groups} case(s) not reproduced  \n"
+        "{records} OUTP occurrence(s): {confirmed} support confirmed geometry "
+        "defects, {review} remain uncertain, and {consistent} were not "
+        "reproduced in the loaded model.  \n"
+        "Defect evidence: **{non_adjacent} non-adjacent** · **{gaps} gap** · "
+        "**{overlaps} overlap**.{source_note}"
     ).format(
         records=int(summary.get("record_count", 0)),
+        confirmed_groups=confirmed_groups,
+        review_groups=review_groups,
+        consistent_groups=consistent_groups,
         confirmed=int(summary.get("confirmed_geometry_error_count", 0)),
         consistent=int(diagnoses.get("consistent_transition", 0)),
         review=review,
         non_adjacent=int(transitions.get("non_adjacent_transition", 0)),
         gaps=int(transitions.get("gap", 0)),
-        overlaps=int(transitions.get("overlap", 0)))
+        overlaps=int(transitions.get("overlap", 0)),
+        source_note=source_note)
 
 
 def _lost_particle_group_visible(group, finding_filter):
     kind = group.get("diagnosis_kind")
-    if finding_filter == "Confirmed errors":
+    if finding_filter in {"Confirmed errors", "Confirmed geometry defects"}:
         return group.get("geometry_error") is True
-    if finding_filter == "Consistent":
+    if finding_filter in {"Consistent", "Explained / consistent",
+                          "Not reproduced in loaded model"}:
         return group.get("geometry_error") is False
-    if finding_filter == "Needs review":
+    if finding_filter in {"Needs review", "Needs analyst review"}:
         return group.get("geometry_error") is None or kind in {
             "receipt_rounding_sensitive", "reported_state_mismatch",
             "insufficient_print_precision", "inconclusive", "model_mismatch"}
     return True
 
 
-def lost_particle_group_catalog(report, *, finding_filter="All findings",
+def lost_particle_group_catalog(report, *, finding_filter="All cases",
                                 search=""):
     """Return bounded table columns for grouped lost-particle findings."""
     data = {name: [] for name in (
-        "group_index", "severity", "finding", "count", "universe",
-        "transition", "surface", "placement")}
+        "group_index", "priority", "severity", "finding", "count", "universe",
+        "transition", "surface", "placement", "action")}
     query = str(search or "").strip().lower()
     groups = sorted(
         (report or {}).get("groups", ()),
@@ -118,7 +198,7 @@ def lost_particle_group_catalog(report, *, finding_filter="All findings",
             continue
         geometry_error = group.get("geometry_error")
         severity = ("Confirmed" if geometry_error is True else
-                    "Consistent" if geometry_error is False else "Review")
+                    "Not reproduced" if geometry_error is False else "Review")
         occurrence = group.get("occurrence_status_counts", {})
         resolved = sum(int(value) for name, value in occurrence.items()
                        if str(name).startswith("resolved_"))
@@ -132,6 +212,7 @@ def lost_particle_group_catalog(report, *, finding_filter="All findings",
         if unavailable:
             placement_parts.append("{} local-only".format(unavailable))
         data["group_index"].append(int(group.get("group_index", -1)))
+        data["priority"].append(_lost_particle_priority(group))
         data["severity"].append(severity)
         data["finding"].append(subtype)
         data["count"].append(int(group.get("record_count", 0)))
@@ -141,31 +222,52 @@ def lost_particle_group_catalog(report, *, finding_filter="All findings",
             else "{} → unresolved".format(current))
         data["surface"].append("—" if surface is None else str(surface))
         data["placement"].append(", ".join(placement_parts) or "local-only")
+        data["action"].append(_lost_particle_action(group))
     return data
 
 
-def lost_particle_group_detail(report, group_index) -> str:
+def lost_particle_group_detail(report, group_index, record_index=None) -> str:
     """Describe one selected defect group without exposing raw report JSON."""
     group = next((item for item in (report or {}).get("groups", ())
                   if int(item.get("group_index", -1)) == int(group_index)), None)
     if group is None:
         return "Select a grouped finding to inspect its evidence."
-    record = lost_particle_selected_record(report, group_index)
+    record = (_lost_particle_record(report, record_index)
+              if record_index is not None else
+              lost_particle_selected_record(report, group_index))
+    if (record is not None and
+            int(record.get("record_index", -1)) not in {
+                int(value) for value in group.get("record_indices", ())}):
+        record = lost_particle_selected_record(report, group_index)
     subtype = str(group.get("diagnosis_subtype") or group.get("kind") or
                   "unclassified").replace("_", " ")
+    priority = _lost_particle_priority(group)
     lines = [
-        "#### {} · {} occurrence(s)".format(subtype.title(),
-                                             group.get("record_count", 0)),
+        "#### {} · {} · {} occurrence(s)".format(
+            priority, subtype.title(), group.get("record_count", 0)),
+        "**Assessment:** {}".format(_lost_particle_assessment(group)),
+        "**Recommended action:** {}".format(_lost_particle_action(group)),
+        "##### Investigation target",
         "**Universe:** `{}` · **Transition:** `{} → {}` · **Surface:** `{}`".format(
             group.get("universe_id", "?"), group.get("current_cell_id", "?"),
             group.get("after_cell_id", "unresolved"), group.get("surface_id", "?")),
     ]
+    histories = list(group.get("history_numbers", ()))
+    if histories:
+        shown = ", ".join(str(value) for value in histories[:12])
+        if len(histories) > 12:
+            shown += ", … (+{} more)".format(len(histories) - 12)
+        lines.append("**Affected histories:** `{}`".format(shown))
     if record is not None:
-        lines.append("**Representative record:** `{}` · **History:** `{}`".format(
+        lines.append("##### Selected occurrence")
+        lines.append("**Record:** `{}` · **History:** `{}`".format(
             record.get("record_index", "?"), record.get("history_number", "?")))
         point = record.get("point")
         if point is not None:
             lines.append("**Active-universe point:** `{}`".format(_vector_text(point)))
+        if record.get("direction") is not None:
+            lines.append("**Direction:** `{}`".format(
+                _vector_text(record["direction"])))
         occurrence = record.get("occurrence_reconstruction") or {}
         status = occurrence.get("status", "not_available")
         lines.append("**Placement:** `{}`".format(str(status).replace("_", " ")))
@@ -183,6 +285,39 @@ def lost_particle_group_detail(report, group_index) -> str:
         elif not event:
             lines.append(
                 "Local-universe evidence is available; this record has no global event log.")
+        transition = record.get("transition") or {}
+        projection = record.get("surface_projection") or {}
+        candidates = record.get("candidate_comparison") or {}
+        evidence = []
+        if transition.get("evidence_level"):
+            evidence.append("transition evidence `{}`".format(
+                _humanized(transition["evidence_level"]).lower()))
+        if projection:
+            projection_text = _humanized(projection.get("status")).lower()
+            if projection.get("correction") is not None and projection.get("tolerance") is not None:
+                projection_text += " (correction {:.4g}, tolerance {:.4g})".format(
+                    float(projection["correction"]), float(projection["tolerance"]))
+            evidence.append("surface projection `{}`".format(projection_text))
+        if candidates.get("relationship"):
+            evidence.append("MCNP/model candidates `{}`".format(
+                _humanized(candidates["relationship"]).lower()))
+        if evidence:
+            lines.append("##### Evidence quality")
+            lines.append(" · ".join(evidence))
+        if candidates:
+            mcnp_only = candidates.get("mcnp_only_cell_ids", ())
+            model_only = candidates.get("model_only_cell_ids", ())
+            shared = candidates.get("shared_cell_ids", ())
+            comparison = []
+            if shared:
+                comparison.append("shared: {}".format(", ".join(map(str, shared))))
+            if mcnp_only:
+                comparison.append("MCNP only: {}".format(", ".join(map(str, mcnp_only))))
+            if model_only:
+                comparison.append("model only: {}".format(", ".join(map(str, model_only))))
+            if comparison:
+                lines.append("**Receiving-cell candidates:** {}".format(
+                    " · ".join(comparison)))
     return "  \n".join(lines)
 
 
@@ -215,7 +350,7 @@ def color_legend_view(result, search: str = "", page: int = 0,
     color_by = normalize_color_by(getattr(result, "color_by", "material"))
     if is_continuous_color_by(color_by):
         return {
-            "kind": "continuous", "title": color_by.title(),
+            "kind": "continuous", "title": _color_title(color_by),
             "html": _continuous_legend_html(result.legend, color_by),
             "total": 0, "page": 0, "pages": 0,
         }
@@ -268,7 +403,15 @@ def _continuous_legend_html(entries, color_by: str) -> str:
         '<div class="aleathor-panel-colorbar" aria-label="{} color scale">'
         '<div class="aleathor-panel-colorbar-gradient" style="background:linear-gradient(to right,{})"></div>'
         '<div class="aleathor-panel-colorbar-endpoints">{}</div></div>'
-    ).format(escape(color_by.title()), colors, endpoints)
+    ).format(escape(_color_title(color_by)), colors, endpoints)
+
+
+def _color_title(color_by: str) -> str:
+    return {
+        "importance:neutron": "IMP_N",
+        "importance:photon": "IMP_P",
+        "importance:electron": "IMP_E",
+    }.get(color_by, color_by.title())
 
 
 def _category_label(color_by: str, value: int) -> str:
@@ -343,6 +486,229 @@ def diagnostic_data(report, grid, *, tile_size=(16, 16),
     for key in data["provisional"]:
         data["provisional"][key].extend(deep["provisional"][key])
     return data
+
+
+def diagnostic_boundary_data(report, grid, *, deep_report=None,
+                             deep_grid=None, transition_report=None,
+                             finding_filter="All",
+                             maximum_component_edges=4096,
+                             maximum_lines=20000):
+    """Trace bounded pixel-edge outlines from retained diagnostic grids.
+
+    The outline is an honest boundary of the sampled component, not an
+    inferred CSG curve. Components whose pixel-edge outline exceeds the
+    configured bound are left as witness markers instead of being replaced by
+    a misleading bounding rectangle.
+    """
+    data = _diagnostic_boundary_data_single(
+        report, grid, scope="viewport", finding_filter=finding_filter,
+        maximum_component_edges=maximum_component_edges,
+        maximum_lines=maximum_lines)
+    remaining = max(0, int(maximum_lines) - len(data["xs"]))
+    if deep_report is not None and deep_grid is not None and remaining:
+        deep = _diagnostic_boundary_data_single(
+            deep_report, deep_grid, scope="deep",
+            finding_filter=finding_filter,
+            maximum_component_edges=maximum_component_edges,
+            maximum_lines=remaining)
+        for key in data:
+            data[key].extend(deep[key])
+    remaining = max(0, int(maximum_lines) - len(data["xs"]))
+    if transition_report is not None and remaining:
+        critical = _critical_boundary_data(
+            transition_report, finding_filter=finding_filter,
+            maximum_lines=remaining)
+        for key in data:
+            data[key].extend(critical[key])
+    return data
+
+
+def _diagnostic_boundary_data_single(report, grid, *, scope,
+                                     finding_filter,
+                                     maximum_component_edges,
+                                     maximum_lines):
+    columns = ("xs", "ys", "color", "alpha", "width", "label", "kind",
+               "component_index", "finding_index", "scope", "complete")
+    empty = {name: [] for name in columns}
+    components = (report or {}).get("components", ())
+    required = {"cell_ids", "coverage", "errors", "secondary_cell_ids"}
+    if grid is None or not components or not required.issubset(grid):
+        return empty
+    try:
+        u0, u1, v0, v1, nu, nv = _grid_coordinates(grid)
+        primary = np.asarray(grid["cell_ids"]).reshape((nv, nu))
+        coverage = np.asarray(grid["coverage"]).reshape((nv, nu))
+        errors = np.asarray(grid["errors"]).reshape((nv, nu))
+        secondary = np.asarray(grid["secondary_cell_ids"]).reshape((nv, nu))
+        provisional = np.asarray(grid.get(
+            "provisional_mask", np.zeros(nu * nv, dtype=np.uint8))).reshape(
+                (nv, nu))
+    except (KeyError, TypeError, ValueError):
+        return empty
+
+    retained = {}
+    for index, component in enumerate(components):
+        point = component.get("representative", {}).get("pixel")
+        if point is None or len(point) != 2:
+            continue
+        evidence = str(component.get("evidence_level", "inconclusive"))
+        kind = diagnostic_finding_kind({
+            "category": component.get("category"),
+            "evidence_level": evidence,
+            "complete": evidence.startswith("confirmed"),
+        })
+        if diagnostic_filter_matches(kind, finding_filter):
+            retained[(int(point[1]), int(point[0]))] = (index, component, kind)
+
+    def signature(py, px):
+        if provisional[py, px]:
+            return None
+        error = int(errors[py, px])
+        if error == 1 or int(coverage[py, px]) == 2:
+            return ("overlap", None, int(primary[py, px]),
+                    int(secondary[py, px]))
+        if error == 3:
+            return ("gap", "undefined_fill", int(primary[py, px]), -1)
+        if error == 2 or int(coverage[py, px]) == 0:
+            return ("gap", "unowned", int(primary[py, px]), -1)
+        return None
+
+    evidence_mask = ((errors != 0) | (coverage != 1)) & (provisional == 0)
+    visited = np.zeros((nv, nu), dtype=bool)
+    du, dv = (u1 - u0) / nu, (v1 - v0) / nv
+    maximum_component_edges = max(4, int(maximum_component_edges))
+    maximum_lines = max(1, int(maximum_lines))
+
+    for py_value, px_value in np.argwhere(evidence_mask):
+        py, px = int(py_value), int(px_value)
+        if visited[py, px]:
+            continue
+        component_signature = signature(py, px)
+        if component_signature is None:
+            visited[py, px] = True
+            continue
+        metadata = retained.get((py, px))
+        stack = [(py, px)]
+        visited[py, px] = True
+        horizontal, vertical = [], []
+        exceeded = False
+        while stack:
+            cy, cx = stack.pop()
+            for dy, dx, edge in (
+                    (0, -1, ("v", cx, cy, cy + 1)),
+                    (0, 1, ("v", cx + 1, cy, cy + 1)),
+                    (-1, 0, ("h", cy, cx, cx + 1)),
+                    (1, 0, ("h", cy + 1, cx, cx + 1))):
+                ny, nx = cy + dy, cx + dx
+                same = (0 <= nx < nu and 0 <= ny < nv and
+                        signature(ny, nx) == component_signature)
+                if same:
+                    if not visited[ny, nx]:
+                        visited[ny, nx] = True
+                        stack.append((ny, nx))
+                    continue
+                if len(horizontal) + len(vertical) >= maximum_component_edges:
+                    exceeded = True
+                    continue
+                (horizontal if edge[0] == "h" else vertical).append(edge[1:])
+        if metadata is None or exceeded:
+            continue
+        index, component, kind = metadata
+        runs = _merge_pixel_edges(horizontal, vertical)
+        if len(empty["xs"]) + len(runs) > maximum_lines:
+            break
+        confirmed = kind != "unresolved"
+        color = "#d32f2f" if confirmed else "#f9a825"
+        label = "{} sampled {} boundary ({})".format(
+            "Confirmed" if confirmed else "Unresolved",
+            component.get("category", "diagnostic"), scope)
+        for orientation, fixed, start, end in runs:
+            if orientation == "h":
+                xs = [u0 + start * du, u0 + end * du]
+                ys = [v0 + fixed * dv, v0 + fixed * dv]
+            else:
+                xs = [u0 + fixed * du, u0 + fixed * du]
+                ys = [v0 + start * dv, v0 + end * dv]
+            empty["xs"].append(xs); empty["ys"].append(ys)
+            empty["color"].append(color); empty["alpha"].append(0.95)
+            empty["width"].append(2.5 if confirmed else 2.0)
+            empty["label"].append(label)
+            empty["kind"].append(kind)
+            empty["component_index"].append(index)
+            empty["finding_index"].append(-1)
+            empty["scope"].append(scope); empty["complete"].append(confirmed)
+    return empty
+
+
+def _critical_boundary_data(report, *, finding_filter, maximum_lines):
+    """Shape retained analytic boundary pieces for grouped critical findings."""
+    columns = ("xs", "ys", "color", "alpha", "width", "label", "kind",
+               "component_index", "finding_index", "scope", "complete")
+    data = {name: [] for name in columns}
+    findings = list((report or {}).get("critical_findings", ()))
+    for indices in critical_finding_groups(findings).values():
+        index = indices[0]
+        finding = findings[index]
+        kind = diagnostic_finding_kind(finding)
+        if not diagnostic_filter_matches(kind, finding_filter):
+            continue
+        confirmed = kind != "unresolved"
+        color = "#d32f2f" if confirmed else "#f9a825"
+        for piece in finding.get("boundary_pieces", ()):
+            points = piece.get("uv_points", ())
+            if len(points) < 2:
+                continue
+            if len(data["xs"]) >= max(1, int(maximum_lines)):
+                return data
+            data["xs"].append([float(point[0]) for point in points])
+            data["ys"].append([float(point[1]) for point in points])
+            data["color"].append(color); data["alpha"].append(0.95)
+            data["width"].append(2.5 if confirmed else 2.0)
+            data["label"].append(
+                "{} {} boundary · U{} · C{} → C{} · S{}".format(
+                    "Confirmed" if confirmed else "Unresolved",
+                    str(finding.get("subtype", finding.get(
+                        "category", "transition"))).replace("_", " "),
+                    finding.get("universe_id", "?"),
+                    finding.get("current_cell_id", "?"),
+                    finding.get("after_cell_id", "?"),
+                    piece.get("surface_id", finding.get(
+                        "source_surface_id", "?"))))
+            data["kind"].append(kind)
+            data["component_index"].append(-1)
+            data["finding_index"].append(index)
+            data["scope"].append("critical")
+            data["complete"].append(confirmed)
+    return data
+
+
+def filter_diagnostic_boundary_data(data, finding_filter):
+    """Filter cached boundary columns without retracing the retained grid."""
+    kinds = data.get("kind", ())
+    indices = [index for index, kind in enumerate(kinds)
+               if diagnostic_filter_matches(kind, finding_filter)]
+    return {name: [values[index] for index in indices]
+            for name, values in data.items()}
+
+
+def _merge_pixel_edges(horizontal, vertical):
+    """Merge adjacent collinear unit edges into stable line runs."""
+    runs = []
+    for orientation, edges in (("h", horizontal), ("v", vertical)):
+        by_fixed = {}
+        for fixed, start, end in edges:
+            by_fixed.setdefault(int(fixed), []).append((int(start), int(end)))
+        for fixed in sorted(by_fixed):
+            ordered = sorted(by_fixed[fixed])
+            start, end = ordered[0]
+            for next_start, next_end in ordered[1:]:
+                if next_start <= end:
+                    end = max(end, next_end)
+                else:
+                    runs.append((orientation, fixed, start, end))
+                    start, end = next_start, next_end
+            runs.append((orientation, fixed, start, end))
+    return runs
 
 
 def selected_component_outline_data(report, grid, index):
@@ -619,6 +985,9 @@ def selected_critical_evidence_data(report, index, plane, *, display_span):
     if index < 0 or index >= len(findings):
         return empty
     finding = findings[index]
+    finding_kind = diagnostic_finding_kind(finding)
+    boundary_color = (
+        "#f9a825" if finding_kind == "unresolved" else "#d32f2f")
     uv = finding.get("uv")
     direction = finding.get("probe_direction")
     if uv is None or len(uv) != 2:
@@ -641,18 +1010,13 @@ def selected_critical_evidence_data(report, index, plane, *, display_span):
             roles = tuple(name for flag, name in (
                 (1 << 0, "source"), (1 << 1, "primary"),
                 (1 << 2, "connecting")) if flags & flag)
-        connecting_only = "connecting" in roles and not {
-            "source", "primary"}.intersection(roles)
         data["boundary"]["xs"].append(
             [float(point[0]) for point in points])
         data["boundary"]["ys"].append(
             [float(point[1]) for point in points])
-        data["boundary"]["color"].append(
-            "#26c6da" if connecting_only else "#fb8c00")
-        data["boundary"]["dash"].append(
-            "dashed" if connecting_only else "solid")
-        data["boundary"]["width"].append(
-            2.5 if connecting_only else 4.0)
+        data["boundary"]["color"].append(boundary_color)
+        data["boundary"]["dash"].append("dotted")
+        data["boundary"]["width"].append(3.5)
         data["boundary"]["label"].append("S{} · {} active boundary".format(
             piece.get("surface_id", "?"),
             "/".join(roles) if roles else "retained"))
@@ -853,6 +1217,28 @@ def diagnostic_summary_text(report, transition_report) -> str:
                         (transition_report or {}).get(
                             "verification_tiles_queued", 0)))
     return summary
+
+
+def diagnostic_header_text(report, transition_report, *, running=False,
+                           stale=False) -> str:
+    """Return the compact, certification-backed geometry-issues status."""
+    if running:
+        return "**Checking geometry…** Completed evidence remains selectable."
+    if stale:
+        return "**Results stale** · the geometry or displayed slice changed."
+    if report is None and transition_report is None:
+        return "**Not checked** · no geometry evidence is available."
+    certification = slice_diagnostic_certification(report, transition_report)
+    confirmed = int(certification["confirmed_error_group_count"])
+    unresolved = int(certification["counts"]["unresolved"])
+    if certification["state"] == "verified_clean":
+        return "**Verified clean** · the complete 2D arrangement passed."
+    if confirmed:
+        return "**{} confirmed** · {} unresolved".format(
+            confirmed, unresolved)
+    if unresolved:
+        return "**No confirmed errors** · {} unresolved".format(unresolved)
+    return "**Incomplete check** · a clean verdict is not yet available."
 
 
 def diagnostic_result_catalog(report, transition_report, *, finding_filter="All",

@@ -92,6 +92,35 @@ def test_slice_plane_axis_mapping():
         (1.0, 2.0, 2.0)
 
 
+def test_viewport_uses_world_center_and_two_dimensional_extent():
+    import pytest
+
+    from aleathor.viewer import SlicePlane, Viewport2D
+
+    viewport = Viewport2D((100.0, 200.0, 300.0), (40.0, 20.0))
+
+    assert viewport.bounds_for(SlicePlane.from_axis("z", 300.0)) == \
+        (80.0, 120.0, 190.0, 210.0)
+    assert viewport.bounds_for(SlicePlane.from_axis("y", 200.0)) == \
+        (80.0, 120.0, 290.0, 310.0)
+    assert viewport.bounds_for(SlicePlane.from_axis("x", 100.0)) == \
+        (180.0, 220.0, 290.0, 310.0)
+    with pytest.raises(ValueError, match="extent values must be positive"):
+        Viewport2D((0.0, 0.0, 0.0), (0.0, 1.0))
+
+
+def test_arbitrary_viewport_keeps_stable_plane_local_coordinates():
+    from aleathor.viewer import SlicePlane, Viewport2D
+
+    plane = SlicePlane.from_arbitrary(
+        (10.0, 20.0, 30.0), (0.0, 0.0, 1.0), (0.0, 1.0, 0.0))
+    viewport = Viewport2D((15.0, 18.0, 30.0), (20.0, 10.0))
+
+    assert viewport.center_uv(plane) == (5.0, -2.0)
+    assert viewport.bounds_for(plane) == (-5.0, 15.0, -7.0, 3.0)
+    assert viewport.panned(plane, 2.0, 3.0).center == (17.0, 21.0, 30.0)
+
+
 def test_panel_geometry_helpers_and_viewer_api():
     import pytest
 
@@ -134,31 +163,78 @@ def test_lost_particle_report_presentation_groups_and_filters():
     summary = lost_particle_summary_text(report)
     all_rows = lost_particle_group_catalog(report)
     confirmed = lost_particle_group_catalog(
-        report, finding_filter="Confirmed errors")
+        report, finding_filter="Confirmed geometry defects")
     review = lost_particle_group_catalog(
-        report, finding_filter="Needs review", search="30")
+        report, finding_filter="Needs analyst review", search="30")
 
-    assert "3 records" in summary
-    assert "2 confirmed geometry errors" in summary
+    assert "1 actionable case(s)" in summary
+    assert "3 OUTP occurrence(s)" in summary
     assert all_rows["group_index"] == [0, 1]
+    assert all_rows["priority"] == ["P1", "P2"]
     assert all_rows["placement"] == ["1 resolved, 1 local-only", "1 ambiguous"]
+    assert "uncovered sliver" in all_rows["action"][0]
     assert confirmed["group_index"] == [0]
     assert review["group_index"] == [1]
     detail = lost_particle_group_detail(report, 0)
-    assert "Gap · 2 occurrence(s)" in detail
-    assert "Representative record:** `0`" in detail
+    assert "P1 · Gap · 2 occurrence(s)" in detail
+    assert "Assessment:" in detail
+    assert "Recommended action:" in detail
+    assert "Affected histories:** `101, 102`" in detail
+    assert "Record:** `0`" in detail
     assert "World witness:** `(5, 6, 7)`" in detail
     assert "Hierarchy:** `10 → 11`" in detail
 
+    second = lost_particle_group_detail(report, 0, record_index=1)
+    assert "Record:** `1`" in second
+    assert "History:** `102`" in second
+    assert "World witness" not in second
 
-def test_standalone_lost_particle_report_validates_input():
+
+def test_consistent_lost_particle_transition_is_presented_as_not_reproduced():
+    from copy import deepcopy
+
+    from aleathor.viewer.panel.presentation import (
+        lost_particle_group_catalog, lost_particle_group_detail,
+        lost_particle_summary_text)
+
+    report = deepcopy(_lost_particle_viewer_report())
+    group = report["groups"][1]
+    group.update(
+        diagnosis_kind="consistent_transition", diagnosis_subtype="valid",
+        geometry_error=False, kind="valid")
+    report["summary"]["diagnosis_kind_counts"] = {
+        "confirmed_geometry_error": 2, "consistent_transition": 1}
+
+    catalog = lost_particle_group_catalog(
+        report, finding_filter="Not reproduced in loaded model")
+    detail = lost_particle_group_detail(report, 1)
+
+    assert catalog["group_index"] == [1]
+    assert catalog["priority"] == ["P3"]
+    assert catalog["severity"] == ["Not reproduced"]
+    assert "not reproduced" in lost_particle_summary_text(report)
+    assert "not reproduced or explained" in detail
+    assert "exact deck revision" in detail
+
+
+def test_standalone_lost_particle_report_validates_input(monkeypatch):
+    import panel as pn
     import pytest
 
     from aleathor.viewer import lost_particle_report_view
 
     report = _lost_particle_viewer_report()
+    extension_calls = []
+    monkeypatch.setattr(
+        pn, "extension", lambda **kwargs: extension_calls.append(kwargs))
     component = lost_particle_report_view(report)
     assert component.report is report
+    assert extension_calls == [{}]
+    assert component.selected_group_index == 0
+    assert set(component.occurrence.options.values()) == {0, 1}
+    assert component.occurrence.value == 0
+    component.occurrence.value = 1
+    assert "History:** `102`" in component.detail.object
     with pytest.raises(ValueError, match="not an analyzed"):
         lost_particle_report_view({"schema": "wrong"})
     with pytest.raises(TypeError, match="mapping"):
@@ -261,6 +337,27 @@ def test_surface_label_layout_does_not_cluster_pixel_coincidence():
     assert len(labels) == 2
     assert {label["text"] for label in labels} == {"S101", "S102"}
     assert any(label["leader"] for label in labels)
+
+
+def test_viewer_grid_labels_use_bounded_sparse_placement_by_default():
+    from aleathor.viewer.render import _grid_labels
+
+    calls = []
+
+    class Slice:
+        @staticmethod
+        def surface_labels(*args, **kwargs):
+            calls.append(kwargs)
+            return []
+
+    class Model:
+        slice = Slice()
+
+    grid = {"nx": 2, "ny": 2, "x_min": 0.0, "x_max": 2.0,
+            "y_min": 0.0, "y_max": 2.0}
+    _grid_labels(Model(), grid, "none", 0, True, "cell")
+
+    assert calls == [{"margin": 20, "boundary_by": "cell", "method": "sparse"}]
 
 
 def test_auto_contours_remain_vector_above_the_old_edge_limit():
@@ -393,7 +490,7 @@ def test_inspection_reports_concrete_lattice_placement_context():
 
 
 def test_selection_text_shows_cell_properties_on_separate_rows():
-    from aleathor.viewer.colors import ColorMapper
+    from aleathor.colors import ColorMapper
     from aleathor.viewer.panel.presentation import selection_text
 
     text = selection_text({
@@ -417,6 +514,67 @@ def test_viewer_factory_exported(simple_model):
     result = ath.viewer(simple_model, pixel_size=(8, 8)).render()
 
     assert result.image_rgba.shape == (8, 8, 4)
+
+
+def test_viewer_color_options_use_particle_specific_importances(simple_model):
+    from aleathor.colors import normalize_color_by
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+
+    assert "importance" not in session.param.color_by.objects
+    assert session.param.color_by.objects[-3:] == [
+        "importance:neutron", "importance:photon", "importance:electron"]
+    assert normalize_color_by("IMP_N") == "importance:neutron"
+    assert normalize_color_by("IMP_P") == "importance:photon"
+    assert normalize_color_by("IMP_E") == "importance:electron"
+
+
+def test_viewer_renders_each_particle_importance_color_field(simple_model):
+    from aleathor.viewer import SliceViewer
+
+    first, second = simple_model.get_cell(1), simple_model.get_cell(2)
+    for particle, values in {
+            "neutron": (0.1, 0.9), "photon": (0.2, 0.8),
+            "electron": (0.3, 0.7)}.items():
+        first.importance[particle], second.importance[particle] = values
+
+    for label, canonical in {
+            "IMP_N": "importance:neutron", "IMP_P": "importance:photon",
+            "IMP_E": "importance:electron"}.items():
+        result = SliceViewer(
+            simple_model, bounds=(-10, 10, -10, 10), pixel_size=(16, 16),
+            color_by=label).render()
+        assert result.color_by == canonical
+        assert result.legend
+
+
+def test_universe_depth_selector_uses_model_placement_depths():
+    from pathlib import Path
+
+    import aleathor as ath
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    model = ath.read_mcnp(str(Path(__file__).parent / "data" /
+                              "nested_universes.inp"))
+    session = SliceSession(SliceViewer(model, pixel_size=(8, 8)))
+
+    assert session.param.universe_depth.objects == [-1, 0, 1, 2]
+
+
+def test_legacy_generic_importance_view_config_becomes_imp_n(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.config import ViewConfig
+
+    config = ViewConfig.from_viewer(SliceViewer(simple_model, pixel_size=(8, 8)))
+    document = config.to_dict()
+    document["view"]["color_by"] = "importance"
+
+    restored = ViewConfig.from_dict(document, defaults=config)
+
+    assert restored.color_by == "importance:neutron"
 
 
 def test_view_config_round_trip_captures_every_render_field(simple_model):
@@ -456,6 +614,18 @@ def test_view_config_round_trip_captures_every_render_field(simple_model):
     assert request.show_surface_labels == restored.show_surface_labels
     assert request.surface_label_method == restored.surface_label_method == "boundary"
     assert request.label_font_size == restored.label_font_size
+
+
+def test_viewer_defaults_to_bounded_sparse_surface_labels(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    viewer = SliceViewer(simple_model, pixel_size=(8, 8))
+    session = SliceSession(viewer)
+
+    assert viewer.state.surface_label_method == "sparse"
+    assert session.surface_label_method == "Fast (bounded sparse)"
+    assert session.committed_config.to_render_request().surface_label_method == "sparse"
 
 
 def test_view_config_is_immutable_and_applies_atomically(simple_model):
@@ -519,7 +689,25 @@ def test_panel_config_io_round_trips_versioned_configuration(simple_model, tmp_p
 
     save_view_config(path, config)
 
+    assert path.read_text().find('"schema_version": 2') >= 0
     assert load_view_config(path, defaults=config) == config
+
+
+def test_view_config_migrates_schema_v1_bounds(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.config import ViewConfig
+
+    defaults = ViewConfig.from_viewer(SliceViewer(simple_model))
+    document = defaults.to_dict()
+    document["schema_version"] = 1
+    document["view"].pop("viewport")
+    document["view"]["bounds"] = [80.0, 120.0, 190.0, 210.0]
+
+    restored = ViewConfig.from_dict(document, defaults=defaults)
+
+    assert restored.viewport.center == (100.0, 200.0, 0.0)
+    assert restored.viewport.extent == (40.0, 20.0)
+    assert restored.bounds == (80.0, 120.0, 190.0, 210.0)
 
 
 def test_atomic_json_write_preserves_existing_document_on_interruption(
@@ -630,6 +818,26 @@ def test_set_viewport_pan_zoom_and_export_grid(simple_model):
     assert viewer.state.bounds == (2.5, 7.5, -4.0, 0.0)
     assert len(viewer.export_grid()["cell_ids"]) == 10 * 6
 
+    legacy = SliceViewer(simple_model, pixel_size=(8, 8))
+    legacy.set_viewport((-5, 5, -4, 4), (10, 6))
+    assert legacy.state.pixel_size == (10, 6)
+
+
+def test_viewer_center_extent_api_keeps_axis_coordinates_real(simple_model):
+    from aleathor.viewer import SliceViewer
+
+    viewer = SliceViewer(
+        simple_model, axis="z", center=(100.0, 200.0, 300.0),
+        extent=(40.0, 20.0), pixel_size=(8, 8))
+
+    assert viewer.plane.value == 300.0
+    assert viewer.state.viewport.center == (100.0, 200.0, 300.0)
+    assert viewer.build_render_request().bounds == (80.0, 120.0, 190.0, 210.0)
+    viewer.pan(5.0, -2.0)
+    assert viewer.state.viewport.center == (105.0, 198.0, 300.0)
+    viewer.zoom(0.5)
+    assert viewer.state.viewport.extent == (20.0, 10.0)
+
 
 def test_panel_view_helpers_prepare_bokeh_data():
     from types import SimpleNamespace
@@ -682,6 +890,58 @@ def test_panel_diagnostic_data_marks_witnesses_and_coalesces_provisional_tiles()
         "scope": ["viewport"],
     }
     assert data["markers"]["component_index"] == [0, 1]
+
+
+def test_panel_diagnostic_boundaries_trace_retained_sampled_components():
+    import numpy as np
+
+    from aleathor.viewer.panel.presentation import diagnostic_boundary_data
+
+    coverage = np.ones((3, 4), dtype=np.uint8)
+    errors = np.zeros((3, 4), dtype=np.uint8)
+    primary = np.full((3, 4), -1, dtype=np.int32)
+    secondary = np.full((3, 4), -1, dtype=np.int32)
+    for x, y in ((0, 0), (1, 0), (0, 1)):
+        coverage[y, x], errors[y, x] = 2, 1
+        primary[y, x], secondary[y, x] = 1, 2
+    coverage[2, 3], errors[2, 3] = 0, 2
+    grid = {
+        "normal": (0.0, 0.0, 1.0),
+        "x_min": 0.0, "x_max": 4.0,
+        "y_min": 0.0, "y_max": 3.0, "nx": 4, "ny": 3,
+        "cell_ids": primary.ravel(), "secondary_cell_ids": secondary.ravel(),
+        "coverage": coverage.ravel(), "errors": errors.ravel(),
+    }
+    report = {"components": [{
+        "category": "overlap", "evidence_level": "confirmed_extent",
+        "representative": {"pixel": (0, 0)},
+    }, {
+        "category": "gap", "evidence_level": "inconclusive",
+        "representative": {"pixel": (3, 2)},
+    }]}
+
+    transition_report = {"critical_findings": [{
+        "category": "transition", "subtype": "non_adjacent_transition",
+        "complete": True, "universe_id": 4, "current_cell_id": 7,
+        "after_cell_id": 8,
+        "boundary_pieces": [{
+            "surface_id": 9, "uv_points": ((1.0, 1.5), (2.0, 1.5)),
+        }],
+    }]}
+    data = diagnostic_boundary_data(
+        report, grid, transition_report=transition_report)
+
+    assert len(data["xs"]) == 11
+    assert set(data["component_index"]) == {-1, 0, 1}
+    assert data["finding_index"][-1] == 0
+    assert data["scope"][-1] == "critical"
+    assert "#d32f2f" in data["color"]
+    assert "#f9a825" in data["color"]
+    assert all(xs[0] == xs[1] or ys[0] == ys[1]
+               for xs, ys in zip(data["xs"], data["ys"]))
+    confirmed = diagnostic_boundary_data(
+        report, grid, finding_filter="Overlaps")
+    assert set(confirmed["component_index"]) == {0}
 
 
 def test_selected_component_outline_uses_retained_pixel_extent_only():
@@ -1824,6 +2084,10 @@ def test_bokeh_plot_first_cell_labels_unhide_initially_empty_renderer(simple_mod
 
     assert plot.labels.data["text"] == []
     assert plot.label_renderer.visible is False
+    assert plot.label_renderer.glyph.background_fill_color == "black"
+    assert plot.label_renderer.glyph.background_fill_alpha == 0.48
+    assert plot.surface_label_renderer.glyph.background_fill_color == "darkred"
+    assert plot.surface_label_renderer.glyph.background_fill_alpha == 0.6
 
     session.label_by = "cell"
     session.apply(record_history=False)
@@ -1886,6 +2150,24 @@ def test_bokeh_plot_tap_captures_an_armed_three_point_plane_input():
     assert calls == [(5.0, 6.0)]
 
 
+def test_bokeh_plot_tap_captures_an_armed_view_center():
+    from types import SimpleNamespace
+
+    from aleathor.viewer.panel.plot import BokehSlicePlot
+
+    calls = []
+    session = SimpleNamespace(
+        capture_plane_point=lambda _u, _v: False,
+        capture_view_center=lambda u, v: calls.append((u, v)) or True,
+        inspect=lambda u, v: calls.append(("inspect", u, v)),
+    )
+    plot = BokehSlicePlot(session)
+
+    plot._tap(SimpleNamespace(x=5.0, y=6.0))
+
+    assert calls == [(5.0, 6.0)]
+
+
 def test_panel_three_point_plane_builds_plane_and_accepts_plot_points(simple_model):
     from aleathor.viewer import SliceViewer
     from aleathor.viewer.panel.session import SliceSession
@@ -1908,6 +2190,21 @@ def test_panel_three_point_plane_builds_plane_and_accepts_plot_points(simple_mod
     assert session.picking_plane_point == 0
 
 
+def test_panel_view_center_accepts_a_plot_point(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(
+        simple_model, axis="z", value=3.0, pixel_size=(8, 8)))
+
+    session.pick_view_center()
+    assert session.capture_view_center(4.0, 5.0) is True
+
+    assert (session.center_x, session.center_y, session.center_z) == (4.0, 5.0, 3.0)
+    assert session.picking_view_center is False
+    assert "apply changes" in session.status_text
+
+
 def test_panel_two_point_plane_rotates_about_the_selected_axis(simple_model):
     from aleathor.viewer import SliceViewer
     from aleathor.viewer.panel.session import SliceSession
@@ -1924,6 +2221,30 @@ def test_panel_two_point_plane_rotates_about_the_selected_axis(simple_model):
     # origin of the Z-axis rotation and P1 -> P2 supplies its 90° angle.
     assert plane.origin == (1.0, 2.0, 3.0)
     assert plane.to_world(1.0, 0.0) == (1.0, 3.0, 3.0)
+
+
+def test_panel_two_point_plane_projects_and_commits_an_off_plane_view_center(
+        simple_model):
+    import pytest
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    session.apply(record_history=False)
+    session.plane_mode = "Plane from 2 points"
+    session.rotation_axis = "z"
+    # This defines the vertical plane x=5 while the initial center is (0,0,0).
+    session.point1_x, session.point1_y, session.point1_z = (5.0, 0.0, 0.0)
+    session.point2_x, session.point2_y, session.point2_z = (5.0, 1.0, 0.0)
+
+    session.apply()
+
+    assert not session.status_text.startswith("Render failed:")
+    assert session.viewer.plane.from_world(session.viewport.center)[2] == \
+        pytest.approx(0.0, abs=1e-12)
+    assert (session.center_x, session.center_y, session.center_z) == \
+        pytest.approx((5.0, 0.0, 0.0), abs=1e-12)
 
 
 def test_panel_mcnp_basis_uses_direct_u_and_v_vectors(simple_model):
@@ -2030,6 +2351,41 @@ def test_bokeh_plot_uses_responsive_equal_aspect_image_ranges(simple_model):
             assert data_range.js_property_callbacks["change:{}".format(property_name)] == []
 
 
+def test_bokeh_plot_supports_a_user_selected_fixed_width(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.plot import BokehSlicePlot
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    session.apply(record_history=False)
+    plot = BokehSlicePlot(session)
+    pane = plot.show()
+    aspect_ratio = plot.figure.aspect_ratio
+
+    plot.set_display_width("Fixed width", 760)
+
+    assert plot.figure.sizing_mode == "fixed"
+    assert pane.sizing_mode == "fixed"
+    assert plot.figure.width is pane.width is None
+    assert plot.figure.height is pane.height is None
+    assert plot.figure.frame_width == plot.figure.frame_height == 760
+    assert plot.figure.aspect_ratio == aspect_ratio
+    assert plot.display_layout.data["mode"] == ["fixed"]
+    assert plot.display_layout.data["width"] == [760]
+    assert plot.display_layout.data["height"] == [760]
+    assert (plot.figure.x_range.start, plot.figure.x_range.end,
+            plot.figure.y_range.start, plot.figure.y_range.end) == \
+        session.render_result.extent
+
+    plot.set_display_width("Fill available width", 760)
+
+    assert plot.figure.sizing_mode == "scale_width"
+    assert pane.sizing_mode == "scale_width"
+    assert plot.figure.width is pane.width is None
+    assert plot.figure.height is pane.height is None
+    assert plot.figure.frame_width is plot.figure.frame_height is None
+
+
 def test_reset_view_refits_after_resetting_application_state():
     from types import SimpleNamespace
 
@@ -2042,6 +2398,135 @@ def test_reset_view_refits_after_resetting_application_state():
     view._reset_view()
 
     assert calls == ["application"]
+
+
+def test_topbar_stop_is_enabled_only_while_an_action_is_running(simple_model):
+    from types import SimpleNamespace
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.component import PanelSliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    session.apply(record_history=False)
+    component = PanelSliceViewer(session)
+    topbar = component.__panel__()[0]
+    rendering, stop = topbar.objects[-1].objects
+    interrupt_calls = []
+    session.viewer.model = SimpleNamespace(
+        _ensure_sys=lambda: None,
+        _sys=SimpleNamespace(
+            request_interrupt=lambda: interrupt_calls.append("interrupt")))
+
+    assert rendering.label == ""
+    assert stop.name == "Stop"
+    assert stop.disabled is True
+
+    session.is_rendering = True
+
+    assert rendering.label == "Rendering..."
+    assert stop.disabled is False
+    stop.clicks += 1
+    assert interrupt_calls == ["interrupt"]
+    assert session.status_text == "Cancelling current action…"
+
+    session.is_rendering = False
+
+    assert rendering.label == ""
+    assert stop.disabled is True
+
+
+def test_stop_interrupts_an_async_render_before_it_can_publish(
+        simple_model, monkeypatch):
+    from queue import Queue
+    from threading import Event
+    from types import SimpleNamespace
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    viewer = SliceViewer(simple_model, pixel_size=(8, 8))
+    session = SliceSession(viewer)
+    session.apply(record_history=False)
+    previous_config = session.committed_config
+    previous_result = session.render_result
+    callbacks = Queue()
+    started = Event()
+    interrupted = Event()
+    session.set_diagnostic_dispatcher(callbacks.put)
+
+    def slow_render():
+        started.set()
+        interrupted.wait(timeout=10.0)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(viewer, "render", slow_render)
+    viewer.model = SimpleNamespace(
+        geometry_revision=0, _ensure_sys=lambda: None,
+        _sys=SimpleNamespace(request_interrupt=interrupted.set))
+
+    session.label_by = "cell"
+    session.apply()
+
+    assert started.wait(timeout=2.0)
+    assert session.is_rendering is True
+    assert session._render_running is True
+
+    session.cancel_current_action()
+    callbacks.get(timeout=2.0)()
+
+    assert interrupted.is_set()
+    assert session.is_rendering is False
+    assert session._render_running is False
+    assert session.committed_config == previous_config
+    assert session.render_result is previous_result
+    assert session.status_text == "Render cancelled."
+
+
+def test_stop_interrupts_surface_label_production(
+        simple_model, monkeypatch):
+    from queue import Queue
+    from threading import Event
+    from types import SimpleNamespace
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel import session as session_module
+    from aleathor.viewer.panel.session import SliceSession
+
+    viewer = SliceViewer(simple_model, pixel_size=(32, 32))
+    session = SliceSession(viewer)
+    session.apply(record_history=False)
+    previous_result = session.render_result
+    callbacks = Queue()
+    started = Event()
+    interrupted = Event()
+    session.set_diagnostic_dispatcher(callbacks.put)
+
+    def slow_surface_labels(*_args, **_kwargs):
+        started.set()
+        interrupted.wait(timeout=10.0)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(session_module, "_grid_labels", slow_surface_labels)
+    viewer.model = SimpleNamespace(
+        geometry_revision=0, _ensure_sys=lambda: None,
+        _sys=SimpleNamespace(request_interrupt=interrupted.set))
+
+    session.show_surface_labels = True
+
+    assert started.wait(timeout=2.0)
+    assert session.is_rendering is True
+    assert session.status_text == "Producing surface labels…"
+
+    session.cancel_current_action()
+    callbacks.get(timeout=2.0)()
+
+    assert interrupted.is_set()
+    assert session.is_rendering is False
+    assert session.show_surface_labels is False
+    assert session.committed_config.show_surface_labels is False
+    assert session.render_result is previous_result
+    assert session.status_text == "Surface labels cancelled."
 
 
 def test_fullscreen_callback_switches_only_its_viewer_sizing_chain(simple_model):
@@ -2068,13 +2553,19 @@ def test_fullscreen_callback_switches_only_its_viewer_sizing_chain(simple_model)
     assert view.plot_pane.sizing_mode == "scale_width"
     assert "root_model" in callback.args
     assert "rail" in callback.args
+    assert "display_layout" in callback.args
     assert "for (const model of doc" not in callback.code
     assert "window.dispatchEvent" not in callback.code
     assert "stretch_both" in callback.code
     assert "main.align_items = alignment" in callback.code
     assert "rail.styles = fullscreenActive ? {'overflow': 'visible'} : {}" in callback.code
+    assert "const normalSizing = fixed ? 'fixed' : 'scale_width'" in callback.code
+    assert "display_layout.data.width[0]" in callback.code
+    assert "display_layout.data.height[0]" in callback.code
+    assert "figure.frame_width = normalWidth" in callback.code
     assert {
         "rail", "figure", "plot_pane", "stage", "main", "root_model",
+        "display_layout",
     } <= set(controls_callback.args)
     assert "rail.visible = source.value" in controls_callback.code
     assert "rail.styles = {'overflow': 'visible'}" in controls_callback.code
@@ -2174,9 +2665,9 @@ def test_lost_particle_report_is_a_standalone_panel_component():
     assert "Gap · 2 occurrence(s)" in component.detail.object
     assert list(component.finding.options.values()) == [0, 1]
 
-    component.finding_filter.value = "Confirmed errors"
+    component.finding_filter.value = "Confirmed geometry defects"
     assert list(component.finding.options.values()) == [0]
-    component.finding_filter.value = "All findings"
+    component.finding_filter.value = "All cases"
     component.finding.value = 1
     assert component.selected_group_index == 1
     assert "Reported Cell Contains Neither Side" in component.detail.object
@@ -2298,18 +2789,29 @@ def test_panel_selectors_update_dynamic_controls_on_first_change(simple_model):
     component.__panel__()
     accordion = component._bokeh_view.rail[0][0]
 
-    plane, viewport, display = accordion[0], accordion[1], accordion[2]
+    plane, display = accordion[0], accordion[1]
     plane[0].value = "Rotate about axis"
     assert session.plane_mode == "Rotate about axis"
     assert plane[1][0][1].name == "Rotation axis"
 
-    viewport[0].value = "Extents around center"
-    assert session.viewport_mode == "Extents around center"
-    assert [item.name for item in viewport[1]][1:] == ["U span", "V span"]
+    assert plane[2].object == "#### Viewport"
+    viewport = plane[3]
+    viewport[0][1][0].value = 4.0
+    assert session.center_x == 4.0
+    assert viewport[1].name == "Pick from plot"
+    assert [item.name for item in viewport[2]] == ["U width", "V height"]
+    assert [item.width for item in viewport[2]] == [110, 110]
 
-    display[0].value = "Ray trace"
+    assert display[1].name == "Width"
+    assert display[1].value == "Fill available width"
+    assert list(display[2]) == []
+    display[1].value = "Fixed width"
+    assert session.plot_size_mode == "Fixed width"
+    assert display[2][0].name == "Plot width (px)"
+
+    display[5].value = "Ray trace"
     assert session.render_method == "Ray trace"
-    assert display[1][0].name == "Ray rows"
+    assert display[6][0].name == "Ray rows"
 
 
 def test_panel_exposes_one_opinionated_geometry_diagnostic_workflow(simple_model):
@@ -2321,9 +2823,24 @@ def test_panel_exposes_one_opinionated_geometry_diagnostic_workflow(simple_model
     session.apply(record_history=False)
     component = PanelSliceViewer(session)
     component.__panel__()
-    diagnostics = component._bokeh_view.rail[0][0][5]
+    view = component._bokeh_view
+    diagnostics = view.issues_workspace
+    section_titles = view.rail[0][0]._names
 
-    assert diagnostics[0].object == "#### Bounded geometry diagnostics"
+    assert "Viewport" not in section_titles
+    assert "Errors & Diagnostics" not in section_titles
+    assert "aleathor-issues-workspace" in diagnostics.css_classes
+    assert diagnostics[1].visible is False
+    analyst_columns, support = diagnostics[1].objects
+    selected_issue = analyst_columns[1]
+    evidence_tabs = selected_issue[-1][1]
+    assert evidence_tabs._names == ["Evidence", "Involved cards"]
+    assert support._names == [
+        "Check settings", "Checkpoint and reproducibility",
+        "Advanced diagnostic safety caps", "How geometry checking works"]
+    assert diagnostics not in view.rail.objects
+    assert view.root.objects.index(diagnostics) == \
+        view.root.objects.index(view.selection_bar) + 1
     assert all(getattr(item, "name", None) != "Ray validation"
                for item in diagnostics)
 
@@ -2492,6 +3009,23 @@ def test_frontend_context_retains_unattached_updates_and_reports_safe_diagnostic
     assert "VSCODE_PID" not in repr(diagnostics)
 
 
+def test_browser_probe_contains_editable_keyboard_events_from_jupyter():
+    from aleathor.viewer.panel.context import BrowserCapabilityProbe
+
+    render = BrowserCapabilityProbe._scripts["render"]
+    remove = BrowserCapabilityProbe._scripts["remove"]
+
+    assert "event.composedPath()" in render
+    assert "input, textarea, select" in render
+    assert "event.stopPropagation()" in render
+    assert "event.preventDefault()" not in render
+    assert "data-lm-suppress-shortcuts" in render
+    assert "setAttribute('data-lm-suppress-shortcuts', 'true')" in render
+    assert "root.addEventListener(name, state.keyboard_guard)" in render
+    assert "removeEventListener(name, state.keyboard_guard)" in remove
+    assert "removeAttribute('data-lm-suppress-shortcuts')" in remove
+
+
 def test_frontend_context_selects_live_notebook_widget_transport():
     from aleathor.viewer.panel.context import (
         FrontendCapabilities, FrontendContext)
@@ -2596,7 +3130,8 @@ def test_selection_region_has_stable_height_and_internal_scrolling(simple_model)
     assert "aleathor-panel-color-legend" in legend_column.css_classes
     assert selection not in view.rail.objects
     assert selection not in view.stage.objects
-    assert layout.objects[-1] is selection
+    assert layout.objects.index(view.issues_workspace) == \
+        layout.objects.index(selection) + 1
 
 
 def test_export_axis_labels_match_the_slice_plane():
@@ -2638,6 +3173,29 @@ def test_panel_filter_draft_is_applied_only_with_apply_changes(simple_model):
 
     assert view_model._applied_filter.category == "Material"
     assert view_model._applied_filter.ids == (1,)
+
+
+def test_cancelled_render_preserves_the_last_completed_view(simple_model, monkeypatch):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    viewer = SliceViewer(simple_model, pixel_size=(8, 8))
+    session = SliceSession(viewer)
+    session.apply(record_history=False)
+    previous_config = session.committed_config
+    previous_result = session.render_result
+
+    def interrupted_render():
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(viewer, "render", interrupted_render)
+    session.label_by = "cell"
+    session.apply()
+
+    assert session.committed_config == previous_config
+    assert session.render_result is previous_result
+    assert session.status_text == "Render cancelled."
+    assert session.is_rendering is False
 
 
 def test_panel_apply_snapshot_commits_current_cell_and_none_label_modes(simple_model):
@@ -2787,7 +3345,7 @@ def test_selection_set_add_save_and_clear():
 def test_density_colors_are_continuous_and_exclude_void_pixels():
     import numpy as np
 
-    from aleathor.viewer.colors import ColorMapper
+    from aleathor.colors import ColorMapper
 
     grid = {
         "nu": 3, "nv": 1,
@@ -2807,7 +3365,7 @@ def test_density_colors_are_continuous_and_exclude_void_pixels():
 def test_color_legend_view_pages_categorical_ids_and_uses_shared_continuous_gradient():
     from types import SimpleNamespace
 
-    from aleathor.viewer.colors import CONTINUOUS_COLOR_STOPS, LegendEntry
+    from aleathor.colors import CONTINUOUS_COLOR_STOPS, LegendEntry
     from aleathor.viewer.panel.presentation import color_legend_view
 
     categorical = SimpleNamespace(
@@ -2838,7 +3396,7 @@ def test_color_legend_view_pages_categorical_ids_and_uses_shared_continuous_grad
 def test_panel_filter_restricts_categorical_legend_to_displayed_values():
     import numpy as np
 
-    from aleathor.viewer.colors import LegendEntry
+    from aleathor.colors import LegendEntry
     from aleathor.viewer.config import FilterConfig
     from aleathor.viewer.panel.filtering import apply_filter
     from aleathor.viewer.render import RenderResult, RenderStats

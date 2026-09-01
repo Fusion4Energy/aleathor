@@ -18,7 +18,9 @@ from __future__ import annotations
 from .geometry import data_aspect
 from .presentation import (arrangement_completion_data, axis_labels,
                            contour_data, critical_finding_data,
-                           diagnostic_data, image_data, label_data,
+                           diagnostic_boundary_data, diagnostic_data,
+                           filter_diagnostic_boundary_data, image_data,
+                           label_data,
                            selected_cell_overlay_data,
                            selected_component_outline_data,
                            selected_critical_evidence_data, validation_data)
@@ -33,6 +35,7 @@ class BokehSlicePlot:
         self.figure = None
         self.ticker = None
         self.source = self.contours = self.validation = self.diagnostics = self.provisional = None
+        self.diagnostic_boundaries = None
         self.critical_diagnostics = None
         self.arrangement_completion = None
         self.selected_evidence_witness = self.selected_evidence_probe = None
@@ -41,11 +44,15 @@ class BokehSlicePlot:
         self.selected_component_outline = None
         self.selected_cell_overlay = None
         self.labels = self.surface_labels = self.surface_leaders = self.selection = None
+        self.display_layout = None
         self.image_renderer = self.contour_renderer = self.validation_renderer = None
         self.diagnostic_renderer = self.provisional_renderer = None
+        self.diagnostic_boundary_halo_renderer = None
+        self.diagnostic_boundary_renderer = None
         self.critical_diagnostic_renderer = None
         self.arrangement_completion_renderer = None
         self.selected_evidence_renderers = []
+        self.diagnostic_overlay_renderers = []
         self.selected_cell_overlay_renderer = None
         self.label_renderer = self.surface_label_renderer = self.surface_leader_renderer = None
         self._pane = None
@@ -55,9 +62,13 @@ class BokehSlicePlot:
         self._tick_callback = None
         self._tick_callback_properties = []
         self._diagnostic_selection_callback = None
+        self._diagnostic_boundary_selection_callback = None
         self._critical_diagnostic_selection_callback = None
         self._provisional_selection_callback = None
         self._closed = False
+        self._diagnostics_visible = True
+        self._diagnostic_boundary_cache = None
+        self._diagnostic_boundary_cache_key = None
 
     @property
     def panel(self):
@@ -82,6 +93,12 @@ class BokehSlicePlot:
             finding_filter=self.session.diagnostic_finding_filter)
         self.diagnostics = ColumnDataSource(diagnostic["markers"])
         self.provisional = ColumnDataSource(diagnostic["provisional"])
+        self.diagnostic_boundaries = ColumnDataSource(self._boundary_data(
+            self.session.diagnostic_report, self.session.diagnostic_grid,
+            self.session.deep_diagnostic_report,
+            self.session.deep_diagnostic_grid,
+            self.session.transition_diagnostic_report,
+            self.session.diagnostic_finding_filter))
         self.critical_diagnostics = ColumnDataSource(critical_finding_data(
             self.session.transition_diagnostic_report,
             finding_filter=self.session.diagnostic_finding_filter))
@@ -116,6 +133,14 @@ class BokehSlicePlot:
         self.surface_labels = ColumnDataSource(label_data(result, kind="surface"))
         self.surface_leaders = ColumnDataSource({"x0": [], "y0": [], "x1": [], "y1": []})
         self.selection = ColumnDataSource({"x": [], "y": []})
+        initial_width = int(self.session.plot_width)
+        initial_height = self._fixed_display_height(
+            initial_width, data_aspect(result.extent))
+        self.display_layout = ColumnDataSource({
+            "mode": ["fill"], "width": [initial_width],
+            "height": [initial_height], "revision": [0],
+            "x0": [result.extent[0]], "x1": [result.extent[1]],
+            "y0": [result.extent[2]], "y1": [result.extent[3]]})
         x_range = DataRange1d(range_padding=0, only_visible=True)
         y_range = DataRange1d(range_padding=0, only_visible=True)
         self.figure = figure(
@@ -173,6 +198,17 @@ class BokehSlicePlot:
         self.figure.add_tools(HoverTool(
             renderers=[self.diagnostic_renderer],
             tooltips=[("Bounded diagnostic", "@label")]))
+        self.diagnostic_boundary_halo_renderer = self.figure.multi_line(
+            xs="xs", ys="ys", source=self.diagnostic_boundaries,
+            line_color="white", line_width=5.0, line_alpha=0.82,
+            line_dash="dotted")
+        self.diagnostic_boundary_renderer = self.figure.multi_line(
+            xs="xs", ys="ys", source=self.diagnostic_boundaries,
+            line_color="color", line_width="width", line_alpha="alpha",
+            line_dash="dotted")
+        self.figure.add_tools(HoverTool(
+            renderers=[self.diagnostic_boundary_renderer],
+            tooltips=[("Geometry issue boundary", "@label")]))
         self.critical_diagnostic_renderer = self.figure.scatter(
             x="x", y="y", source=self.critical_diagnostics, marker="marker", size=14,
             fill_color="color", fill_alpha=0.15, line_color="color", line_width=3)
@@ -183,10 +219,14 @@ class BokehSlicePlot:
             left="left", right="right", bottom="bottom", top="top",
             source=self.selected_evidence_tile, fill_alpha=0.0,
             line_color="#fb8c00", line_width=2.5, line_dash="dashed")
+        selected_boundary_halo_renderer = self.figure.multi_line(
+            xs="xs", ys="ys", source=self.selected_evidence_boundary,
+            line_color="white", line_dash="dotted", line_width=6.0,
+            line_alpha=0.9)
         boundary_renderer = self.figure.multi_line(
             xs="xs", ys="ys", source=self.selected_evidence_boundary,
-            line_color="color", line_dash="dash", line_width="width",
-            line_alpha=0.95)
+            line_color="color", line_dash="dotted", line_width=3.5,
+            line_alpha=1.0)
         component_outline_renderer = self.figure.quad(
             left="left", right="right", bottom="bottom", top="top",
             source=self.selected_component_outline, fill_alpha=0.04,
@@ -208,7 +248,8 @@ class BokehSlicePlot:
             marker="star", size=18, fill_color="#fb8c00",
             line_color="white", line_width=2)
         self.selected_evidence_renderers = [
-            tile_renderer, boundary_renderer, component_outline_renderer,
+            tile_renderer, selected_boundary_halo_renderer, boundary_renderer,
+            component_outline_renderer,
             probe_renderer, direction_renderer, points_renderer,
             witness_renderer]
         self.figure.add_tools(HoverTool(
@@ -217,13 +258,30 @@ class BokehSlicePlot:
         self._diagnostic_selection_callback = self._diagnostic_selected
         self.diagnostics.selected.on_change(
             "indices", self._diagnostic_selection_callback)
+        self._diagnostic_boundary_selection_callback = self._diagnostic_boundary_selected
+        self.diagnostic_boundaries.selected.on_change(
+            "indices", self._diagnostic_boundary_selection_callback)
         self._critical_diagnostic_selection_callback = self._critical_diagnostic_selected
         self.critical_diagnostics.selected.on_change(
             "indices", self._critical_diagnostic_selection_callback)
         self._provisional_selection_callback = self._provisional_selected
         self.provisional.selected.on_change(
             "indices", self._provisional_selection_callback)
-        self.label_renderer = self.figure.text(x="x", y="y", text="text", source=self.labels, text_color="white", text_align="center", text_baseline="middle")
+        self.diagnostic_overlay_renderers = [
+            self.provisional_renderer, self.arrangement_completion_renderer,
+            self.diagnostic_boundary_halo_renderer,
+            self.diagnostic_boundary_renderer, self.diagnostic_renderer,
+            self.critical_diagnostic_renderer,
+            self.selected_cell_overlay_renderer,
+            *self.selected_evidence_renderers,
+        ]
+        # A small translucent plate keeps IDs legible over both light and dark
+        # material colours without hiding much of the underlying geometry.
+        self.label_renderer = self.figure.text(
+            x="x", y="y", text="text", source=self.labels,
+            text_color="white", text_align="center", text_baseline="middle",
+            background_fill_color="black", background_fill_alpha=0.48,
+            padding=2, border_radius=3)
         # Surface labels sit on the contours themselves, so they carry the same
         # dark red plate as the matplotlib plots: it separates them from the
         # geometry underneath and from the cell/material labels.
@@ -256,6 +314,45 @@ class BokehSlicePlot:
         self._install_shared_tick_coordinator(CustomJS)
         return self._pane
 
+    def set_display_width(self, mode, width):
+        """Switch between responsive width and a user-selected fixed width."""
+        if self._closed or self.figure is None or self._pane is None:
+            return
+        fixed = mode == "Fixed width"
+        width = max(320, min(4000, int(width)))
+        height = self._fixed_display_height(width, self.figure.aspect_ratio)
+
+        def apply():
+            extent = self.session.render_result.extent
+            revision = int(self.display_layout.data["revision"][0]) + 1
+            self.display_layout.data = {
+                "mode": ["fixed" if fixed else "fill"],
+                "width": [width], "height": [height], "revision": [revision],
+                "x0": [extent[0]], "x1": [extent[1]],
+                "y0": [extent[2]], "y1": [extent[3]]}
+            sizing_mode = "fixed" if fixed else "scale_width"
+            self.figure.sizing_mode = sizing_mode
+            self._pane.sizing_mode = sizing_mode
+            self.figure.width = self.figure.height = None
+            self._pane.width = self._pane.height = None
+            self.figure.frame_width = width if fixed else None
+            self.figure.frame_height = height if fixed else None
+            self.figure.x_range.start, self.figure.x_range.end = extent[:2]
+            self.figure.y_range.start, self.figure.y_range.end = extent[2:]
+
+        self._deliver(apply)
+
+    @staticmethod
+    def _fixed_display_height(width, aspect_ratio):
+        """Derive canvas height from its X/Y data aspect ratio."""
+        try:
+            aspect_ratio = float(aspect_ratio)
+        except (TypeError, ValueError):
+            aspect_ratio = 1.0
+        if not 0.0 < aspect_ratio < float("inf"):
+            aspect_ratio = 1.0
+        return max(1, int(round(float(width) / aspect_ratio)))
+
     def _install_resize_reconciliation(self, CustomJS) -> None:
         """Keep an interactive viewport physically square after frame resize.
 
@@ -265,8 +362,11 @@ class BokehSlicePlot:
         It has no application/session channel: it changes Bokeh ranges
         directly and therefore cannot create history or start a render.
         """
-        callback = CustomJS(args={"plot": self.figure}, code="""
-const state = plot._aleathor_resize_state ??= {width: null, height: null, frame: null}
+        callback = CustomJS(args={
+            "plot": self.figure, "display_layout": self.display_layout}, code="""
+const state = plot._aleathor_resize_state ??= {
+  width: null, height: null, frame: null, layoutRevision: null,
+}
 if (state.frame != null)
   cancelAnimationFrame(state.frame)
 state.frame = requestAnimationFrame(() => {
@@ -282,6 +382,21 @@ state.frame = requestAnimationFrame(() => {
 
   const x = plot.x_range
   const y = plot.y_range
+  const layoutRevision = display_layout.data.revision[0]
+  if (state.layoutRevision !== layoutRevision) {
+    state.layoutRevision = layoutRevision
+    const values = [
+      display_layout.data.x0[0], display_layout.data.x1[0],
+      display_layout.data.y0[0], display_layout.data.y1[0],
+    ]
+    if (values.every(Number.isFinite) && values[0] < values[1] && values[2] < values[3]) {
+      x.have_updated_interactively = false
+      y.have_updated_interactively = false
+      x.setv({start: values[0], end: values[1]})
+      y.setv({start: values[2], end: values[3]})
+    }
+    return
+  }
   const values = [x.start, x.end, y.start, y.end]
   if (!values.every(Number.isFinite) || x.start === x.end || y.start === y.end)
     return
@@ -320,6 +435,7 @@ state.frame = requestAnimationFrame(() => {
         self._resize_callback = callback
         self.figure.js_on_change("inner_width", callback)
         self.figure.js_on_change("inner_height", callback)
+        self.display_layout.js_on_change("data", callback)
 
     def _install_shared_tick_coordinator(self, CustomJS) -> None:
         """Adapt one shared major/minor tick scale from the physical zoom."""
@@ -422,7 +538,19 @@ state.frame = requestAnimationFrame(() => {
         self.label_renderer.glyph.text_font_size = "{}pt".format(result.label_font_size)
         self.surface_label_renderer.glyph.text_font_size = "{}pt".format(result.label_font_size)
         self.contour_renderer.visible = result.contour_mode == "vector"
-        self.figure.aspect_ratio = data_aspect(result.extent)
+        aspect_ratio = data_aspect(result.extent)
+        self.figure.aspect_ratio = aspect_ratio
+        if (self.display_layout is not None and self._pane is not None and
+                self.display_layout.data["mode"][0] == "fixed"):
+            width = int(self.display_layout.data["width"][0])
+            height = self._fixed_display_height(width, aspect_ratio)
+            revision = int(self.display_layout.data["revision"][0]) + 1
+            self.display_layout.data = {
+                "mode": ["fixed"], "width": [width], "height": [height],
+                "revision": [revision],
+                "x0": [result.extent[0]], "x1": [result.extent[1]],
+                "y0": [result.extent[2]], "y1": [result.extent[3]]}
+            self.figure.frame_height = height
         # DataRange1d recomputes from the stable image renderer. Do not assign
         # explicit ranges here: that would turn a browser resize into a
         # configuration mutation and defeat match_aspect.
@@ -445,11 +573,27 @@ state.frame = requestAnimationFrame(() => {
                                finding_filter=finding_filter)
         self.diagnostics.data = data["markers"]
         self.provisional.data = data["provisional"]
+        self.diagnostic_boundaries.data = self._boundary_data(
+            report, grid, deep_report, deep_grid, transition_report,
+            finding_filter)
         self.critical_diagnostics.data = critical_finding_data(
             transition_report, finding_filter=finding_filter)
         self.arrangement_completion.data = arrangement_completion_data(
             transition_report)
         self.sync_diagnostic_selection()
+
+    def _boundary_data(self, report, grid, deep_report, deep_grid,
+                       transition_report, finding_filter):
+        """Trace once per retained report, then filter the cached columns."""
+        key = tuple(id(value) for value in (
+            report, grid, deep_report, deep_grid, transition_report))
+        if key != self._diagnostic_boundary_cache_key:
+            self._diagnostic_boundary_cache = diagnostic_boundary_data(
+                report, grid, deep_report=deep_report, deep_grid=deep_grid,
+                transition_report=transition_report, finding_filter="All")
+            self._diagnostic_boundary_cache_key = key
+        return filter_diagnostic_boundary_data(
+            self._diagnostic_boundary_cache, finding_filter)
 
     def _diagnostic_selected(self, _attribute, _old, indices):
         """Map a Bokeh marker selection back to the bounded component list."""
@@ -463,6 +607,27 @@ state.frame = requestAnimationFrame(() => {
         self.session.select_diagnostic_component(
             int(component_indices[marker_index]),
             deep=marker_index < len(scopes) and scopes[marker_index] == "deep")
+
+    def _diagnostic_boundary_selected(self, _attribute, _old, indices):
+        """Map any selected outline run back to its retained component."""
+        if self._closed or not indices or self.diagnostic_boundaries is None:
+            return
+        line_index = int(indices[0])
+        component_indices = self.diagnostic_boundaries.data.get(
+            "component_index", ())
+        if line_index >= len(component_indices):
+            return
+        finding_indices = self.diagnostic_boundaries.data.get(
+            "finding_index", ())
+        if (line_index < len(finding_indices) and
+                int(finding_indices[line_index]) >= 0):
+            self.session.select_critical_finding(
+                int(finding_indices[line_index]))
+            return
+        scopes = self.diagnostic_boundaries.data.get("scope", ())
+        self.session.select_diagnostic_component(
+            int(component_indices[line_index]),
+            deep=line_index < len(scopes) and scopes[line_index] == "deep")
 
     def _critical_diagnostic_selected(self, _attribute, _old, indices):
         if self._closed or not indices or self.critical_diagnostics is None:
@@ -503,15 +668,41 @@ state.frame = requestAnimationFrame(() => {
             self.diagnostics, "component_index", component)
         critical_index = source_index(
             self.critical_diagnostics, "finding_index", critical)
+        boundary_components = self.diagnostic_boundaries.data.get(
+            "component_index", ())
+        boundary_findings = self.diagnostic_boundaries.data.get(
+            "finding_index", ())
+        boundary_scopes = self.diagnostic_boundaries.data.get("scope", ())
+        boundary_indices = [
+            index for index, item in enumerate(boundary_components)
+            if ((critical >= 0 and index < len(boundary_findings) and
+                 int(boundary_findings[index]) == critical) or
+                (critical < 0 and int(item) == component and
+                 index < len(boundary_scopes) and
+                 boundary_scopes[index] == "viewport"))]
 
         def apply():
             self.diagnostics.selected.indices = (
                 [diagnostic_index] if diagnostic_index is not None else [])
             self.critical_diagnostics.selected.indices = (
                 [critical_index] if critical_index is not None else [])
+            self.diagnostic_boundaries.selected.indices = boundary_indices
 
         self._deliver(apply)
         self.apply_selected_evidence()
+
+    def set_diagnostics_visible(self, visible):
+        """Show or hide every issue overlay without touching diagnostic data."""
+        self._diagnostics_visible = bool(visible)
+        if self._closed or not self.diagnostic_overlay_renderers:
+            return
+
+        def apply():
+            for renderer in self.diagnostic_overlay_renderers:
+                if renderer is not None:
+                    renderer.visible = self._diagnostics_visible
+
+        self._deliver(apply)
 
     def apply_selected_evidence(self, bounds=None):
         """Publish retained probe geometry for the selected critical finding."""
@@ -602,9 +793,13 @@ state.frame = requestAnimationFrame(() => {
         if self._closed:
             return
         # A point-picker button temporarily gives the next tap to the Plane
-        # panel. All other taps retain their normal inspection behaviour.
+        # or Viewport panel. All other taps retain their normal inspection
+        # behaviour.
         capture_plane_point = getattr(self.session, "capture_plane_point", None)
         if capture_plane_point is not None and capture_plane_point(event.x, event.y):
+            return
+        capture_view_center = getattr(self.session, "capture_view_center", None)
+        if capture_view_center is not None and capture_view_center(event.x, event.y):
             return
         self.session.inspect(event.x, event.y)
         self.sync_selection_markers((event.x, event.y))
@@ -634,6 +829,11 @@ state.frame = requestAnimationFrame(() => {
                     callbacks = callbacks_by_property.get(property_name, ())
                     if self._resize_callback in callbacks:
                         callbacks.remove(self._resize_callback)
+                callbacks = getattr(
+                    self.display_layout, "js_property_callbacks", {}).get(
+                        "change:data", ())
+                if self._resize_callback in callbacks:
+                    callbacks.remove(self._resize_callback)
             if self._tick_callback is not None:
                 for model, property_name in self._tick_callback_properties:
                     callbacks_by_property = getattr(model, "js_property_callbacks", {})
@@ -659,6 +859,10 @@ state.frame = requestAnimationFrame(() => {
             self.diagnostics, self._diagnostic_selection_callback)
         self._diagnostic_selection_callback = None
         remove_selection_callback(
+            self.diagnostic_boundaries,
+            self._diagnostic_boundary_selection_callback)
+        self._diagnostic_boundary_selection_callback = None
+        remove_selection_callback(
             self.critical_diagnostics,
             self._critical_diagnostic_selection_callback)
         self._critical_diagnostic_selection_callback = None
@@ -668,3 +872,5 @@ state.frame = requestAnimationFrame(() => {
         self.session = None
         self.context = None
         self._pane = None
+        self._diagnostic_boundary_cache = None
+        self._diagnostic_boundary_cache_key = None

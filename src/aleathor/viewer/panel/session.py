@@ -28,6 +28,7 @@ import param
 from ...diagnostics import slice_diagnostic_certification
 from ..config import FilterConfig, ViewConfig
 from ..plane import SlicePlane
+from ..viewport import Viewport2D
 from ..render import _grid_labels, _surface_label_boundary_by
 from .config_io import load_view_config, read_json, save_view_config, write_json
 from .export import (export_png, export_selection_csv, filename_with_suffix,
@@ -41,6 +42,17 @@ from .presentation import (catalog_detail, critical_finding_cards_text,
                            critical_finding_text, diagnostic_summary_text,
                            mcnp_cell_card, mcnp_surface_card, selection_text,
                            status_text)
+
+
+def _model_universe_depths(model) -> Tuple[int, ...]:
+    """Return leaf plus every concrete placement depth in the model."""
+    try:
+        model._ensure_sys()
+        stats = model._sys.query_acceleration_stats()
+        maximum = max(0, int(stats["hier_max_placement_depth"]))
+    except (AttributeError, KeyError, RuntimeError, TypeError, ValueError):
+        maximum = 0
+    return (-1,) + tuple(range(maximum + 1))
 
 
 class SliceSession(param.Parameterized):
@@ -77,17 +89,22 @@ class SliceSession(param.Parameterized):
     point3_x = param.Number(default=0.0)
     point3_y = param.Number(default=1.0)
     point3_z = param.Number(default=0.0)
-    u_min = param.Number(default=-10.0)
-    u_max = param.Number(default=10.0)
-    v_min = param.Number(default=-10.0)
-    v_max = param.Number(default=10.0)
-    viewport_mode = param.Selector(default="Bounds", objects=["Bounds", "Extents around center"])
-    u_span = param.Number(default=20.0, bounds=(0, None))
-    v_span = param.Number(default=20.0, bounds=(0, None))
-    color_by = param.Selector(default="material", objects=["cell", "material", "density", "universe", "importance"])
+    center_x = param.Number(default=0.0)
+    center_y = param.Number(default=0.0)
+    center_z = param.Number(default=0.0)
+    extent_u = param.Number(default=20.0, bounds=(0, None))
+    extent_v = param.Number(default=20.0, bounds=(0, None))
+    color_by = param.Selector(
+        default="material", objects=[
+            "cell", "material", "density", "universe",
+            "importance:neutron", "importance:photon", "importance:electron"])
     line_by = param.Selector(default="cell", objects=["cell", "material", "universe", "fill"])
-    universe_depth = param.Integer(default=-1)
+    universe_depth = param.Selector(default=-1, objects=[-1, 0])
     render_method = param.Selector(default="Grid", objects=["Grid", "Ray trace"])
+    plot_size_mode = param.Selector(
+        default="Fill available width",
+        objects=["Fill available width", "Fixed width"])
+    plot_width = param.Integer(default=900, bounds=(320, 4000))
     # Grid sampling is intentionally square in the Panel display.  The
     # canonical ViewConfig still retains two dimensions for API compatibility.
     grid_resolution = param.Integer(default=1000, bounds=(1, None))
@@ -151,8 +168,8 @@ class SliceSession(param.Parameterized):
     label_min_pixels = param.Integer(default=100, bounds=(0, None))
     show_surface_labels = param.Boolean(default=False)
     surface_label_method = param.Selector(
-        default="Analytical curves",
-        objects=["Analytical curves", "Bounded sparse", "Traced boundaries"])
+        default="Fast (bounded sparse)",
+        objects=["Fast (bounded sparse)", "Analytical curves", "Traced boundaries"])
     label_font_size = param.Integer(default=10, bounds=(1, 72))
     collect_points = param.Boolean(default=False)
     slice_step = param.Number(default=1.0, bounds=(0, None))
@@ -199,9 +216,15 @@ class SliceSession(param.Parameterized):
     can_go_back = param.Boolean(default=False, precedence=-1)
     can_go_forward = param.Boolean(default=False, precedence=-1)
     picking_plane_point = param.Integer(default=0, bounds=(0, 3), precedence=-1)
+    picking_view_center = param.Boolean(default=False, precedence=-1)
+
     def __init__(self, viewer, **params):
         super().__init__(**params)
         self.viewer = viewer
+        depths = _model_universe_depths(viewer.model)
+        self.param.universe_depth.objects = list(depths)
+        if viewer.state.universe_depth not in depths:
+            viewer.state.universe_depth = -1
         self.grid_width, self.grid_height = viewer.state.normalized_pixel_size()
         self._applied_filter = self._draft_filter()
         self.committed_config = ViewConfig.from_viewer(viewer, filter=self._applied_filter)
@@ -214,6 +237,9 @@ class SliceSession(param.Parameterized):
         self._diagnostic_dispatcher = None
         self._diagnostic_generation = 0
         self._diagnostic_cancel_requested = False
+        self._render_generation = 0
+        self._render_cancel_requested = False
+        self._render_running = False
         self._arrangement_checkpoint_armed = False
         self._arrangement_autosave_error = None
         self._automatic_checkpoint_filename = None
@@ -242,6 +268,12 @@ class SliceSession(param.Parameterized):
             return
         self._closed = True
         self.cancel_bounded_diagnostics(silent=True)
+        if self._render_running:
+            self._render_cancel_requested = True
+            try:
+                self.viewer.model._sys.request_interrupt()
+            except (AttributeError, RuntimeError):
+                pass
         remove_revision_listener = getattr(
             self.viewer.model, "_remove_geometry_revision_listener", None)
         if (self._geometry_revision_listener is not None and
@@ -266,7 +298,9 @@ class SliceSession(param.Parameterized):
             return
         self._diagnostic_generation += 1
         self._diagnostic_cancel_requested = True
-        was_running = self.diagnostic_running
+        was_running = self.diagnostic_running or self._render_running
+        if self._render_running:
+            self._render_cancel_requested = True
         if was_running:
             try:
                 self.viewer.model._sys.request_interrupt()
@@ -316,9 +350,15 @@ class SliceSession(param.Parameterized):
     def draft_config(self) -> ViewConfig:
         """Build one complete committed configuration from editable controls."""
         current = self._current_config()
+        plane = self.draft_plane()
+        # A plane edit can move or rotate the slice away from the existing
+        # world-space center. Preserve the nearest in-plane location instead
+        # of rejecting otherwise valid two/three-point and custom planes.
+        viewport = self.viewport.projected_to(plane)
         return ViewConfig(
-            plane=self.draft_plane(),
-            bounds=self.bounds,
+            plane=plane,
+            bounds=viewport.bounds_for(plane),
+            viewport=viewport,
             pixel_size=(int(self.grid_width), int(self.grid_height)),
             max_pixels=current.max_pixels,
             color_by=self.color_by,
@@ -343,7 +383,8 @@ class SliceSession(param.Parameterized):
         """Load a canonical configuration into editable controls only."""
         self._loading_draft = True
         try:
-            self._sync_bounds(config.bounds)
+            self.center_x, self.center_y, self.center_z = config.viewport.center
+            self.extent_u, self.extent_v = config.viewport.extent
             self.grid_resolution = config.pixel_size[0]
             self.grid_width, self.grid_height = config.pixel_size
             self.color_by = config.color_by
@@ -361,7 +402,7 @@ class SliceSession(param.Parameterized):
             plane = config.plane
             if plane.axis is not None:
                 self.plane_mode, self.axis = "Coordinate plane", plane.axis
-                self.origin_x, self.origin_y, self.origin_z = _axis_origin(plane, config.bounds)
+                self.origin_x, self.origin_y, self.origin_z = plane.to_world(0.0, 0.0)
             else:
                 self.plane_mode = "Custom plane"
                 self.origin_x, self.origin_y, self.origin_z = plane.origin
@@ -377,12 +418,13 @@ class SliceSession(param.Parameterized):
 
     @property
     def bounds(self) -> Bounds:
-        if self.viewport_mode == "Extents around center":
-            center_u = (self.u_min + self.u_max) / 2.0
-            center_v = (self.v_min + self.v_max) / 2.0
-            return (center_u - self.u_span / 2.0, center_u + self.u_span / 2.0,
-                    center_v - self.v_span / 2.0, center_v + self.v_span / 2.0)
-        return (float(self.u_min), float(self.u_max), float(self.v_min), float(self.v_max))
+        return self.viewport.bounds_for(self.draft_plane())
+
+    @property
+    def viewport(self) -> Viewport2D:
+        return Viewport2D(
+            (self.center_x, self.center_y, self.center_z),
+            (self.extent_u, self.extent_v))
 
     @property
     def origin(self) -> Tuple[float, float, float]:
@@ -391,7 +433,7 @@ class SliceSession(param.Parameterized):
     def draft_plane(self) -> SlicePlane:
         if self.plane_mode == "Coordinate plane":
             index = {"x": 0, "y": 1, "z": 2}[self.axis]
-            return SlicePlane.from_axis(self.axis, self.origin[index])
+            return SlicePlane.from_axis(self.axis, self.viewport.center[index])
         if self.plane_mode == "Rotate about axis":
             return axis_rotation_plane(self.origin, self.rotation_axis, self.rotation_angle)
         if self.plane_mode == "Plane from 2 points":
@@ -422,8 +464,31 @@ class SliceSession(param.Parameterized):
         """Arm a three-point input so its next plot tap supplies a world point."""
         if index not in (1, 2, 3):
             raise ValueError("plane point index must be 1, 2, or 3")
+        self.picking_view_center = False
         self.picking_plane_point = index
         self.status_text = "Click the slice to set point {}.".format(index)
+
+    def pick_view_center(self) -> None:
+        """Arm the viewport center so its next plot tap supplies a world point."""
+        self.picking_plane_point = 0
+        self.picking_view_center = True
+        self.status_text = "Click the slice to set the view center."
+
+    def capture_view_center(self, u: float, v: float) -> bool:
+        """Store an armed plot click as the draft viewport center."""
+        if not self.picking_view_center:
+            return False
+        try:
+            point = self.viewer.plane.to_world(float(u), float(v))
+        except (TypeError, ValueError) as exc:
+            self.status_text = "View center selection failed: {}".format(exc)
+            return True
+        self.center_x, self.center_y, self.center_z = point
+        self.picking_view_center = False
+        self.status_text = (
+            "View center set to ({:.6g}, {:.6g}, {:.6g}); "
+            "apply changes to render it.".format(*point))
+        return True
 
     def capture_plane_point(self, u: float, v: float) -> bool:
         """Store an armed plot click as a world-space point, if one is armed."""
@@ -455,6 +520,13 @@ class SliceSession(param.Parameterized):
         previous viewer/config/result state while leaving the user's draft
         controls available for correction.
         """
+        if self._diagnostic_dispatcher is not None:
+            self._start_apply(plane=plane, record_history=record_history)
+            return
+        self._apply_synchronously(plane=plane, record_history=record_history)
+
+    def _apply_synchronously(self, *, plane: bool, record_history: bool) -> None:
+        """Retain the direct path for programmatic, non-document sessions."""
         previous_config = self.committed_config
         previous_filter = self._applied_filter
         previous_raw_result = self._raw_result
@@ -464,11 +536,21 @@ class SliceSession(param.Parameterized):
             render_geometry_revision = self._current_geometry_revision()
             config = self.draft_config()
             if not plane:
-                config = replace(config, plane=self.viewer.plane)
+                viewport = self.viewport.projected_to(self.viewer.plane)
+                config = replace(
+                    config, plane=self.viewer.plane, viewport=viewport,
+                    bounds=viewport.bounds_for(self.viewer.plane))
             config.apply_to(self.viewer)
             raw_result = self.viewer.render()
             if render_geometry_revision != self._current_geometry_revision():
                 raise RuntimeError("geometry changed while the slice was rendering")
+        except KeyboardInterrupt:
+            previous_config.apply_to(self.viewer)
+            self.committed_config = previous_config
+            self._applied_filter = previous_filter
+            self._raw_result = previous_raw_result
+            self.render_result = previous_result
+            self.status_text = "Render cancelled."
         except (RuntimeError, TypeError, ValueError) as exc:
             previous_config.apply_to(self.viewer)
             self.committed_config = previous_config
@@ -481,17 +563,103 @@ class SliceSession(param.Parameterized):
             self._render_geometry_revision = self._current_geometry_revision()
             self.committed_config = config
             self._applied_filter = config.filter
+            if plane:
+                # Keep the visible draft fields consistent with the projected
+                # center that was actually committed and rendered.
+                self.center_x, self.center_y, self.center_z = config.viewport.center
             self._apply_filter()
             self.status_text = status_text(raw_result)
             if record_history:
                 self._record_history()
-            self._sync_bounds(self.bounds)
             self._clear_diagnostics()
         finally:
             self.is_rendering = False
 
+    def _start_apply(self, *, plane: bool, record_history: bool) -> None:
+        """Render a draft off-thread so Panel can deliver a Stop click."""
+        if self.is_rendering or self._closed:
+            return
+        previous = (
+            self.committed_config, self._applied_filter,
+            self._raw_result, self.render_result)
+        try:
+            render_geometry_revision = self._current_geometry_revision()
+            config = self.draft_config()
+            if not plane:
+                viewport = self.viewport.projected_to(self.viewer.plane)
+                config = replace(
+                    config, plane=self.viewer.plane, viewport=viewport,
+                    bounds=viewport.bounds_for(self.viewer.plane))
+            config.apply_to(self.viewer)
+        except (RuntimeError, TypeError, ValueError) as exc:
+            previous[0].apply_to(self.viewer)
+            self.status_text = "Render failed: {}".format(exc)
+            return
+
+        self._render_generation += 1
+        generation = self._render_generation
+        self._render_cancel_requested = False
+        self._render_running = True
+        self.is_rendering = True
+        self.status_text = "Rendering…"
+        dispatcher = self._diagnostic_dispatcher
+
+        def worker():
+            try:
+                payload = ("completed", self.viewer.render())
+            except KeyboardInterrupt:
+                payload = ("cancelled", None)
+            except (RuntimeError, TypeError, ValueError) as exc:
+                payload = ("failed", str(exc))
+            dispatcher(lambda: self._finish_apply(
+                generation, payload, previous, config,
+                render_geometry_revision, plane, record_history))
+
+        Thread(target=worker, name="aleathor-slice-render", daemon=True).start()
+
+    def _finish_apply(self, generation, payload, previous, config,
+                      render_geometry_revision, plane, record_history) -> None:
+        """Publish or roll back one worker render on the document thread."""
+        if self._closed or generation != self._render_generation:
+            return
+        self._render_running = False
+        self.is_rendering = False
+        state, value = payload
+        cancelled = self._render_cancel_requested or state == "cancelled"
+        self._render_cancel_requested = False
+        if (state == "completed" and not cancelled and
+                render_geometry_revision != self._current_geometry_revision()):
+            state, value = "failed", "geometry changed while the slice was rendering"
+        if state != "completed" or cancelled:
+            previous_config, previous_filter, previous_raw, previous_result = previous
+            previous_config.apply_to(self.viewer)
+            self.committed_config = previous_config
+            self._applied_filter = previous_filter
+            self._raw_result = previous_raw
+            self.render_result = previous_result
+            self.status_text = (
+                "Render cancelled." if cancelled else
+                "Render failed: {}".format(value))
+            return
+
+        raw_result = value
+        self._raw_result = raw_result
+        self._render_geometry_revision = self._current_geometry_revision()
+        self.committed_config = config
+        self._applied_filter = config.filter
+        if plane:
+            self.center_x, self.center_y, self.center_z = config.viewport.center
+        self._apply_filter()
+        self.status_text = status_text(raw_result)
+        if record_history:
+            self._record_history()
+        self._clear_diagnostics()
+
     def refresh(self) -> None:
         """Re-render the committed view without applying draft control edits."""
+        if self._diagnostic_dispatcher is not None:
+            self._start_refresh()
+            return
         self.is_rendering = True
         try:
             render_geometry_revision = self._current_geometry_revision()
@@ -503,10 +671,60 @@ class SliceSession(param.Parameterized):
             self._apply_filter()
             self.status_text = status_text(self._raw_result)
             self._clear_diagnostics()
+        except KeyboardInterrupt:
+            self.status_text = "Render cancelled."
         except (RuntimeError, TypeError, ValueError) as exc:
             self.status_text = "Render failed: {}".format(exc)
         finally:
             self.is_rendering = False
+
+    def _start_refresh(self) -> None:
+        """Refresh off-thread while preserving the current completed result."""
+        if self.is_rendering or self._closed:
+            return
+        render_geometry_revision = self._current_geometry_revision()
+        self._render_generation += 1
+        generation = self._render_generation
+        self._render_cancel_requested = False
+        self._render_running = True
+        self.is_rendering = True
+        self.status_text = "Rendering…"
+        dispatcher = self._diagnostic_dispatcher
+
+        def worker():
+            try:
+                payload = ("completed", self.viewer.render())
+            except KeyboardInterrupt:
+                payload = ("cancelled", None)
+            except (RuntimeError, TypeError, ValueError) as exc:
+                payload = ("failed", str(exc))
+            dispatcher(lambda: self._finish_refresh(
+                generation, payload, render_geometry_revision))
+
+        Thread(target=worker, name="aleathor-slice-refresh", daemon=True).start()
+
+    def _finish_refresh(self, generation, payload,
+                        render_geometry_revision) -> None:
+        if self._closed or generation != self._render_generation:
+            return
+        self._render_running = False
+        self.is_rendering = False
+        state, value = payload
+        cancelled = self._render_cancel_requested or state == "cancelled"
+        self._render_cancel_requested = False
+        if (state == "completed" and not cancelled and
+                render_geometry_revision != self._current_geometry_revision()):
+            state, value = "failed", "geometry changed while the slice was rendering"
+        if cancelled:
+            self.status_text = "Render cancelled."
+        elif state == "failed":
+            self.status_text = "Render failed: {}".format(value)
+        else:
+            self._raw_result = value
+            self._render_geometry_revision = self._current_geometry_revision()
+            self._apply_filter()
+            self.status_text = status_text(self._raw_result)
+            self._clear_diagnostics()
 
     def _refresh_surface_labels(self, *events) -> None:
         """Surface labelling is a presentation choice, not a draft edit.
@@ -518,9 +736,8 @@ class SliceSession(param.Parameterized):
         if self._loading_draft:
             return
         method = _surface_label_method(self.surface_label_method)
-        self.viewer.state.show_surface_labels = bool(self.show_surface_labels)
-        self.viewer.state.surface_label_method = method
-        self.committed_config = replace(
+        previous_config = self.committed_config
+        config = replace(
             self.committed_config,
             show_surface_labels=bool(self.show_surface_labels),
             surface_label_method=method)
@@ -533,12 +750,26 @@ class SliceSession(param.Parameterized):
         grid = (self.viewer.render_service.cache.get(raw.grid_ref)
                 if raw is not None and raw.grid_ref else None)
         if raw is None or grid is None:
+            config.apply_to(self.viewer)
+            self.committed_config = config
             self.refresh()
             return
+        if self._diagnostic_dispatcher is not None and config.show_surface_labels:
+            self._start_surface_labels(
+                raw, grid, config, previous_config,
+                self._current_geometry_revision())
+            return
+        self._refresh_surface_labels_synchronously(
+            raw, grid, config, previous_config)
+
+    def _refresh_surface_labels_synchronously(
+            self, raw, grid, config, previous_config) -> None:
+        """Retain direct label extraction outside a live Panel document."""
+        config.apply_to(self.viewer)
+        self.committed_config = config
         self.is_rendering = True
         try:
             started = perf_counter()
-            config = self.committed_config
             labels = _grid_labels(
                 self.viewer.model, grid, config.label_by,
                 config.label_min_pixels,
@@ -552,10 +783,88 @@ class SliceSession(param.Parameterized):
             self._raw_result = replace(raw, labels=labels, stats=stats)
             self._apply_filter()
             self.status_text = status_text(self._raw_result)
+        except KeyboardInterrupt:
+            previous_config.apply_to(self.viewer)
+            self.committed_config = previous_config
+            self.status_text = "Surface labels cancelled."
         except (KeyError, RuntimeError, TypeError, ValueError) as exc:
+            previous_config.apply_to(self.viewer)
+            self.committed_config = previous_config
             self.status_text = "Surface labels failed: {}".format(exc)
         finally:
             self.is_rendering = False
+
+    def _start_surface_labels(
+            self, raw, grid, config, previous_config,
+            geometry_revision) -> None:
+        """Extract surface labels off-thread so Stop remains actionable."""
+        if self.is_rendering or self._closed:
+            return
+        self._render_generation += 1
+        generation = self._render_generation
+        self._render_cancel_requested = False
+        self._render_running = True
+        self.is_rendering = True
+        self.status_text = "Producing surface labels…"
+        dispatcher = self._diagnostic_dispatcher
+
+        def worker():
+            started = perf_counter()
+            try:
+                labels = _grid_labels(
+                    self.viewer.model, grid, config.label_by,
+                    config.label_min_pixels,
+                    config.show_surface_labels and config.show_contours,
+                    _surface_label_boundary_by(config.line_by, config.color_by),
+                    config.surface_label_method)
+                payload = ("completed", (labels, perf_counter() - started))
+            except KeyboardInterrupt:
+                payload = ("cancelled", None)
+            except (KeyError, RuntimeError, TypeError, ValueError) as exc:
+                payload = ("failed", str(exc))
+            dispatcher(lambda: self._finish_surface_labels(
+                generation, payload, raw, config, previous_config,
+                geometry_revision))
+
+        Thread(target=worker, name="aleathor-surface-labels", daemon=True).start()
+
+    def _finish_surface_labels(
+            self, generation, payload, raw, config, previous_config,
+            geometry_revision) -> None:
+        if self._closed or generation != self._render_generation:
+            return
+        self._render_running = False
+        self.is_rendering = False
+        state, value = payload
+        cancelled = self._render_cancel_requested or state == "cancelled"
+        self._render_cancel_requested = False
+        if (state == "completed" and not cancelled and
+                geometry_revision != self._current_geometry_revision()):
+            state, value = "failed", "geometry changed while labels were produced"
+        if state != "completed" or cancelled:
+            previous_config.apply_to(self.viewer)
+            self.committed_config = previous_config
+            self._loading_draft = True
+            try:
+                self.show_surface_labels = previous_config.show_surface_labels
+                self.surface_label_method = _surface_label_method_label(
+                    previous_config.surface_label_method)
+            finally:
+                self._loading_draft = False
+            self.status_text = (
+                "Surface labels cancelled." if cancelled else
+                "Surface labels failed: {}".format(value))
+            return
+
+        labels, elapsed = value
+        config.apply_to(self.viewer)
+        self.committed_config = config
+        stats = replace(
+            raw.stats, labels_s=elapsed,
+            elapsed_s=raw.stats.elapsed_s + elapsed)
+        self._raw_result = replace(raw, labels=labels, stats=stats)
+        self._apply_filter()
+        self.status_text = status_text(self._raw_result)
 
     def reset(self) -> None:
         self.load_draft(self.initial)
@@ -763,6 +1072,22 @@ class SliceSession(param.Parameterized):
             pass
         if not silent:
             self.status_text = "Cancelling bounded diagnostics…"
+
+    def cancel_current_action(self) -> None:
+        """Request cancellation of whichever long-running action owns the UI."""
+        if not self.is_rendering:
+            return
+        if self.diagnostic_running:
+            self.cancel_bounded_diagnostics()
+            return
+        if self._render_running:
+            self._render_cancel_requested = True
+        try:
+            self.viewer.model._ensure_sys()
+            self.viewer.model._sys.request_interrupt()
+        except (AttributeError, RuntimeError):
+            pass
+        self.status_text = "Cancelling current action…"
 
     def _publish_diagnostic_progress(self, generation, done, total) -> None:
         """Publish worker progress only for the currently active run."""
@@ -1317,6 +1642,10 @@ class SliceSession(param.Parameterized):
                     "axis": plane.axis, "origin": plane.origin,
                     "normal": plane.normal, "up": plane.up,
                 },
+                "viewport": {
+                    "center": config.viewport.center,
+                    "extent": config.viewport.extent,
+                },
                 "bounds": config.bounds,
                 "universe_depth": config.universe_depth,
             },
@@ -1587,6 +1916,8 @@ class SliceSession(param.Parameterized):
                 confirmation["kind"],
                 "stable" if confirmation.get("stable", False) else "unstable",
                 "complete" if confirmation.get("complete", False) else "incomplete")
+        except KeyboardInterrupt:
+            self.status_text = "Focused transition check cancelled."
         except (KeyError, RuntimeError, TypeError, ValueError) as exc:
             self.status_text = "Focused transition check failed: {}".format(exc)
         finally:
@@ -1848,16 +2179,18 @@ class SliceSession(param.Parameterized):
             self.status_text = "Slice step must be positive."
             return
         plane = self.viewer.plane
+        center = list(self._current_config().viewport.center)
         if plane.axis is not None:
             self.load_draft(self._current_config())
-            values = list(self.origin)
-            values[{"x": 0, "y": 1, "z": 2}[plane.axis]] += direction * self.slice_step
-            self.origin_x, self.origin_y, self.origin_z = values
+            center[{"x": 0, "y": 1, "z": 2}[plane.axis]] += direction * self.slice_step
         else:
-            normal = plane.normal
+            normal = plane.basis()[2]
             self.origin_x = plane.origin[0] + direction * self.slice_step * normal[0]
             self.origin_y = plane.origin[1] + direction * self.slice_step * normal[1]
             self.origin_z = plane.origin[2] + direction * self.slice_step * normal[2]
+            center = [center[index] + direction * self.slice_step * normal[index]
+                      for index in range(3)]
+        self.center_x, self.center_y, self.center_z = center
         self.apply(plane=True)
 
     def zoom(self, factor: float) -> None:
@@ -1865,23 +2198,19 @@ class SliceSession(param.Parameterized):
         if factor <= 0:
             self.status_text = "Zoom factor must be positive."
             return
-        u0, u1, v0, v1 = self.bounds
-        center_u, center_v = (u0 + u1) / 2.0, (v0 + v1) / 2.0
-        self.viewport_mode = "Bounds"
-        self._sync_bounds((
-            center_u + (u0 - center_u) * factor, center_u + (u1 - center_u) * factor,
-            center_v + (v0 - center_v) * factor, center_v + (v1 - center_v) * factor,
-        ))
+        self.extent_u *= factor
+        self.extent_v *= factor
         self.status_text = "Viewport draft updated; apply changes to render it."
 
     def set_viewport_draft(self, bounds: Bounds, *, constrain_to_current_aspect: bool = False) -> None:
-        """Set Bounds-mode draft values, optionally retaining current U/V aspect."""
+        """Import interactive plot limits into the center/extent draft."""
         if constrain_to_current_aspect:
             current = self.bounds
             target_aspect = abs((current[1] - current[0]) / (current[3] - current[2]))
             bounds = constrain_aspect(bounds, target_aspect)
-        self.viewport_mode = "Bounds"
-        self._sync_bounds(bounds)
+        viewport = Viewport2D.from_bounds(self.viewer.plane, bounds)
+        self.center_x, self.center_y, self.center_z = viewport.center
+        self.extent_u, self.extent_v = viewport.extent
 
     def go_history(self, direction: int) -> None:
         target = self.history_index + direction
@@ -1955,6 +2284,8 @@ class SliceSession(param.Parameterized):
                 write_metadata=self.export_metadata)
             self.status_text = "Saved {} at {} × {} pixels.".format(
                 exported.filename, *exported.resolution)
+        except KeyboardInterrupt:
+            self.status_text = "PNG export cancelled."
         except (OSError, RuntimeError, TypeError, ValueError) as exc:
             self.status_text = "PNG export failed: {}".format(exc)
         finally:
@@ -2071,10 +2402,6 @@ class SliceSession(param.Parameterized):
         self.history_index = len(self.history) - 1
         self._update_history_availability()
 
-    def _sync_bounds(self, bounds: Bounds) -> None:
-        self.u_min, self.u_max, self.v_min, self.v_max = bounds
-        self.u_span, self.v_span = bounds[1] - bounds[0], bounds[3] - bounds[2]
-
     def _update_history_availability(self) -> None:
         self.can_go_back = self.history_index > 0
         self.can_go_forward = self.history_index < len(self.history) - 1
@@ -2095,21 +2422,25 @@ class SliceSession(param.Parameterized):
 
 
 _SURFACE_LABEL_METHOD_LABELS = {
+    "Fast (bounded sparse)": "sparse",
     "Analytical curves": "curves",
-    "Bounded sparse": "sparse",
     "Traced boundaries": "boundary",
 }
 
 
 def _surface_label_method(label: str) -> str:
-    return _SURFACE_LABEL_METHOD_LABELS.get(label, "curves")
+    # Accept the label used by configurations created before the fast method
+    # became the viewer default, even though it is no longer shown in the UI.
+    if label == "Bounded sparse":
+        return "sparse"
+    return _SURFACE_LABEL_METHOD_LABELS.get(label, "sparse")
 
 
 def _surface_label_method_label(method: str) -> str:
     for label, value in _SURFACE_LABEL_METHOD_LABELS.items():
         if value == method:
             return label
-    return "Analytical curves"
+    return "Fast (bounded sparse)"
 
 
 def _json_safe(value):

@@ -115,16 +115,20 @@ from .nucdata import (
     reaction_classify,
 )
 
+from .colors import ColorMapper
+
 from .viewer import (
     RaySliceResult,
     RaySliceValidationResult,
     SlicePlane,
+    Viewport2D,
     SliceViewer,
     trace_ray_slice,
     validate_ray_slice,
     viewer,
     lost_particle_report_view,
 )
+from .viewer3d import ClipPlane, Viewer3D, Viewer3DState, viewer3d, viewer_3d
 
 def load(filename: str, *, populate_regions: bool = True) -> Model:
     """Load a geometry file, auto-detecting format.
@@ -327,10 +331,15 @@ __all__ = [
     'reaction_classify',
     # Viewer
     'RaySliceResult',
+    'ColorMapper',
     'SlicePlane',
     'SliceViewer',
+    'Viewer3DState',
+    'Viewer3D',
     'trace_ray_slice',
     'validate_ray_slice',
     'viewer',
+    'viewer3d',
+    'viewer_3d',
     'lost_particle_report_view',
 ]

@@ -71,6 +71,30 @@ class TestSlicingFindSurfaceLabelPositions:
         labels = find_surface_label_positions(simple_model, grid)
         assert isinstance(labels, list)
 
+    @pytest.mark.parametrize("method_name", ["sparse", "boundary", "curves"])
+    def test_native_surface_label_methods_honor_interrupt(
+            self, simple_model, bounds_xy, method_name):
+        grid = simple_model.slice.grid(
+            axis="z", value=0, bounds=bounds_xy, resolution=(50, 50))
+        simple_model._ensure_sys()
+        args = (
+            grid["origin"], grid["normal"], grid["up"],
+            grid["x_min"], grid["x_max"], grid["y_min"], grid["y_max"],
+            grid["nx"], grid["ny"],
+        )
+        calls = {
+            "sparse": lambda: simple_model._sys.find_surface_labels_sparse_on_grid(
+                *args, grid["cell_ids"], margin=2),
+            "boundary": lambda: simple_model._sys.find_surface_labels_on_boundary_map(
+                *args, grid["cell_ids"], margin=2),
+            "curves": lambda: simple_model._sys.find_surface_label_positions(
+                *args, 2, boundary_ids=grid["cell_ids"]),
+        }
+
+        simple_model._sys.request_interrupt()
+        with pytest.raises(KeyboardInterrupt):
+            calls[method_name]()
+
     def test_matches_method(self, simple_model, bounds_xy):
         from aleathor.slicing import find_surface_label_positions
         grid = simple_model.slice.grid(axis="z", value=0, bounds=bounds_xy, resolution=(50, 50))
@@ -209,6 +233,33 @@ class TestSlicingFindSurfaceLabelPositions:
         cached = simple_model.slice.surface_labels(
             grid, margin=2, method="sparse")
         assert cached[0]["id"] == expected_id
+
+    def test_sparse_labels_attribute_cross_hierarchy_edge_locally(self):
+        import aleathor as ath
+
+        model = ath.Model("cross hierarchy sparse surface label")
+        child_extent = ath.RPP(-10, 10, -10, 10, -2, 2)
+        model.add_cell(
+            region=-child_extent, universe=7, material=1, density=1.0)
+
+        world = ath.RPP(-5, 5, -5, 5, -1, 1)
+        split = ath.XPlane(0.0)
+        model.add_cell(region=-world & -split, fill=7)
+        model.add_cell(
+            region=-world & +split, material=2, density=1.0)
+
+        grid = model.slice.grid(
+            axis="z", value=0, bounds=(-4, 4, -4, 4),
+            resolution=(200, 200))
+        labels = model.slice.surface_labels(
+            grid, margin=2, boundary_by="cell", method="sparse")
+        stats = model._sys.sparse_surface_label_stats()
+
+        assert split.id in {label["id"] for label in labels}
+        assert stats["candidate_edges"] > 0
+        assert stats["local_provenance_traces_used"] == \
+            stats["candidate_edges"]
+        assert stats["batch_attempts"] == 0
 
     def test_sparse_method_requires_a_boundary_grid(self, simple_model,
                                                      bounds_xy):

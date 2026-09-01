@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Union, Optional
 
 from .model import Model
+from .colors import initialize_model_color_mapper
 from .geometry import Region, Halfspace, Intersection, Union as UnionRegion, Complement
 from .surfaces import (
     Surface, Plane, XPlane, YPlane, ZPlane, Sphere,
@@ -57,6 +58,7 @@ def read_mcnp(filename: Union[str, Path], *,
     _attach_file_source(model, path, source_stat, "mcnp")
     if populate_regions:
         _populate_regions(model, sys)
+    initialize_model_color_mapper(model)
 
     return model
 
@@ -92,6 +94,7 @@ def read_openmc(filename: Union[str, Path], *,
     _attach_file_source(model, path, source_stat, "openmc")
     if populate_regions:
         _populate_regions(model, sys)
+    initialize_model_color_mapper(model)
 
     return model
 
@@ -115,6 +118,7 @@ def read_mcnp_string(content: str) -> Model:
     model._source_format = "mcnp"
     model._source_sha256 = hashlib.sha256(content.encode("utf-8")).hexdigest()
     _populate_regions(model, sys)
+    initialize_model_color_mapper(model)
 
     return model
 
@@ -138,6 +142,7 @@ def read_openmc_string(content: str) -> Model:
     model._source_format = "openmc"
     model._source_sha256 = hashlib.sha256(content.encode("utf-8")).hexdigest()
     _populate_regions(model, sys)
+    initialize_model_color_mapper(model)
 
     return model
 

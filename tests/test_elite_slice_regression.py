@@ -155,7 +155,8 @@ def test_elite_like_defect_reaches_opinionated_viewer_and_receipt(
     assert selected["direction"]["x1"]
     assert selected["tile"]["left"]
     assert selected["boundary"]["xs"]
-    assert selected["boundary"]["color"] == ["#fb8c00"]
+    assert selected["boundary"]["color"] == ["#d32f2f"]
+    assert selected["boundary"]["dash"] == ["dotted"]
 
     receipt = session.diagnostic_receipt()
     assert receipt["schema"] == "aleathor.slice-diagnostic-receipt.v2"

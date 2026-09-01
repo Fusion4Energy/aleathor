@@ -19,6 +19,8 @@ from __future__ import annotations
 from math import ceil
 from typing import Optional, Tuple, Dict, Any, Set, Union, TYPE_CHECKING
 
+from .colors import ColorMapper, model_color_mapper
+
 if TYPE_CHECKING:
     from .model import Model
 
@@ -92,63 +94,9 @@ def _save_slice_figure(fig, axes, save: str, resolution: Tuple[int, int]) -> Non
     fig.savefig(save, dpi=required_dpi, bbox_inches='tight')
 
 
-def _material_palette(n: int):
-    """Return ``n`` distinct colors for material legends.
-
-    Uses tab10/tab20 for small counts (categorical, easy to tell apart),
-    and falls back to a sampled continuous colormap when there are more
-    materials than discrete palette slots.
-    """
-    if n <= 10:
-        return list(plt.cm.tab10.colors)
-    if n <= 20:
-        return list(plt.cm.tab20.colors)
-    cmap = plt.cm.gist_ncar
-    return [cmap(i / max(n - 1, 1)) for i in range(n)]
-
-
-class _CategoricalColorRegistry:
-    """Keep categorical slice colors stable for one model.
-
-    Matplotlib colormaps normally assign colors from the set of IDs visible in
-    an individual grid.  That makes a material change color when another
-    material enters or leaves a later slice.  This registry instead assigns a
-    palette entry the first time an ID is plotted and retains that assignment.
-    """
-
-    def __init__(self) -> None:
-        self._colors: Dict[str, Dict[int, Any]] = {}
-        self._next_index: Dict[str, int] = {}
-
-    def colors_for(self, color_by: str, values) -> list:
-        colors = self._colors.setdefault(color_by, {})
-        next_index = self._next_index.get(color_by, 0)
-        assigned = []
-        base_palette = _material_palette(20)
-        for value in values:
-            value = int(value)
-            color = colors.get(value)
-            if color is None:
-                if next_index < len(base_palette):
-                    color = base_palette[next_index]
-                else:
-                    # A fixed irrational stride gives reproducible, well-spaced
-                    # colors without changing assignments already in use.
-                    color = plt.cm.gist_ncar((next_index * 0.61803398875) % 1.0)
-                colors[value] = color
-                next_index += 1
-            assigned.append(color)
-        self._next_index[color_by] = next_index
-        return assigned
-
-
-def _model_color_registry(model: 'Model') -> _CategoricalColorRegistry:
-    """Return the categorical color registry retained by ``model``."""
-    registry = getattr(model, '_plot_color_registry', None)
-    if registry is None:
-        registry = _CategoricalColorRegistry()
-        model._plot_color_registry = registry
-    return registry
+def _model_color_registry(model: 'Model') -> ColorMapper:
+    """Backward-compatible name for the shared model color mapper."""
+    return model_color_mapper(model)
 
 
 _COLOR_BY_ALIASES = {
@@ -457,7 +405,12 @@ def plot_ray_path(trace,
         for s in segments
         if s['cell_id'] >= 0
     })
-    colors = _material_palette(len(color_values))
+    mapper = (model_color_mapper(trace._model)
+              if is_trace_result else ColorMapper())
+    if color_by == 'density':
+        colors = mapper.continuous_colors(color_values)
+    else:
+        colors = mapper.matplotlib_colors(color_by, color_values)
     color_for_value = {value: colors[i] for i, value in enumerate(color_values)}
 
     # Build TraceSegment list once for name lookups
@@ -509,7 +462,8 @@ def plot_ray_path(trace,
         width = t_exit - t_enter
 
         if cell_id < 0:
-            color = 'lightgray'
+            color = tuple(channel / 255.0
+                          for channel in mapper.color_for('cell', -1))
             legend_label = 'void'
             legend_key = 'void'
         else:
@@ -712,7 +666,7 @@ def plot_ray_slice(model: 'Model', axis: str = 'z', value: float = 0,
     image, categories = _categorical_image_data(data)
     from matplotlib.colors import BoundaryNorm, ListedColormap
     n = max(len(categories), 1)
-    category_colors = (_model_color_registry(model).colors_for(color_by, categories)
+    category_colors = (_model_color_registry(model).matplotlib_colors(color_by, categories)
                        if len(categories) else ['white'])
     cmap = ListedColormap(category_colors).with_extremes(bad='white')
     if ax is None:
@@ -860,7 +814,7 @@ def plot_ray_slice_segments(model: 'Model', axis: str = 'z', value: float = 0,
                 categories.append(category)
         color_map = dict(zip(
             categories,
-            _model_color_registry(model).colors_for(color_by, categories)
+            _model_color_registry(model).matplotlib_colors(color_by, categories)
         ))
         facecolors = [color_map[value] for value in patch_values]
         lefts = np.asarray(segment_lefts, dtype=float)
@@ -1328,7 +1282,7 @@ def plot_slice_filled(grid_result: Dict[str, Any],
                       overlay_vmax: Optional[float] = None,
                       overlay_label: Optional[str] = None,
                       contour_by: Optional[str] = 'cell',
-                      _color_registry: Optional[_CategoricalColorRegistry] = None) -> 'Axes':
+                      color_mapper: Optional[ColorMapper] = None) -> 'Axes':
     """Plot slice with grid-based contours (recommended approach).
 
     Contours are detected by finding boundaries between adjacent pixels with
@@ -1381,6 +1335,8 @@ def plot_slice_filled(grid_result: Dict[str, Any],
         contour_by: Which ID to use for contour boundary detection:
             'cell' (the default) for cell boundaries or 'material' for
             material boundaries. ``None`` also selects cell boundaries.
+        color_mapper: Optional shared :class:`ColorMapper`. High-level model
+            plotting supplies the model-scoped mapper automatically.
 
     Returns:
         Matplotlib Axes
@@ -1504,10 +1460,9 @@ def plot_slice_filled(grid_result: Dict[str, Any],
             from matplotlib.colors import BoundaryNorm, ListedColormap
 
             plot_data, category_values = _categorical_image_data(masked_data)
-            if _color_registry is None:
-                category_colors = _material_palette(len(category_values))[:len(category_values)]
-            else:
-                category_colors = _color_registry.colors_for(color_by, category_values)
+            mapper = color_mapper or ColorMapper()
+            category_colors = mapper.matplotlib_colors(
+                color_by, category_values)
             # An all-void slice has no unmasked categories.  Keep a single
             # placeholder color and region so Matplotlib can render the
             # entirely masked image (and therefore its white ``bad`` color).
@@ -1528,7 +1483,11 @@ def plot_slice_filled(grid_result: Dict[str, Any],
                 )
         else:
             # Continuous fields use the selected colormap as a scalar map.
-            cmap_obj = plt.colormaps.get_cmap(cmap).with_extremes(bad='white')
+            if cmap in ('tab20', 'viridis'):
+                cmap_obj = (color_mapper or ColorMapper()).matplotlib_colormap()
+            else:
+                cmap_obj = plt.colormaps.get_cmap(cmap)
+            cmap_obj = cmap_obj.with_extremes(bad='white')
             im = ax.imshow(masked_data, origin='lower', extent=extent,
                            aspect='equal', cmap=cmap_obj,
                            interpolation='nearest')
@@ -2848,7 +2807,7 @@ def plot(model: 'Model',
         overlay_vmax=overlay_vmax,
         overlay_label=overlay_label,
         contour_by=contour_by,
-        _color_registry=_model_color_registry(model),
+        color_mapper=model_color_mapper(model),
         **kwargs
     )
 

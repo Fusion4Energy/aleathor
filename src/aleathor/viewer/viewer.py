@@ -9,11 +9,13 @@ from __future__ import annotations
 from typing import Optional, Tuple
 
 from .config import ViewConfig
+from ..colors import model_color_mapper
 from .inspection import InspectionService
 from .plane import SlicePlane
 from .render import SliceRenderService
 from .selection import SelectionSet, SelectedPoint
 from .state import ViewerState
+from .viewport import Viewport2D
 
 
 class SliceViewer:
@@ -25,6 +27,8 @@ class SliceViewer:
         axis: str = "z",
         value: float = 0.0,
         bounds="auto",
+        center: Optional[Tuple[float, float, float]] = None,
+        extent: Optional[Tuple[float, float]] = None,
         pixel_size: Tuple[int, int] = (1000, 1000),
         max_pixels: int = 1_000_000,
         color_by: str = "material",
@@ -38,14 +42,35 @@ class SliceViewer:
         label_by: str = "none",
         label_min_pixels: int = 100,
         show_surface_labels: bool = False,
-        surface_label_method: str = "curves",
+        surface_label_method: str = "sparse",
         label_font_size: int = 10,
     ):
         self.model = model
+        plane = SlicePlane.from_axis(axis, value)
+        if bounds != "auto" and (center is not None or extent is not None):
+            raise ValueError("bounds cannot be combined with center or extent")
+        if center is not None:
+            center = tuple(float(component) for component in center)
+            if len(center) != 3:
+                raise ValueError("center must contain three values")
+            # For coordinate planes the world-space center is authoritative
+            # for the slice position.
+            value = center[{"x": 0, "y": 1, "z": 2}[str(axis).lower()]]
+            plane = SlicePlane.from_axis(axis, value)
+        if center is not None or extent is not None:
+            viewport = Viewport2D(
+                center=center or plane.to_world(0.0, 0.0),
+                extent=extent or (20.0, 20.0),
+            )
+            concrete_bounds = viewport.bounds_for(plane)
+        else:
+            concrete_bounds = (-10.0, 10.0, -10.0, 10.0) if bounds == "auto" else bounds
+            viewport = Viewport2D.from_bounds(plane, concrete_bounds)
         self.state = ViewerState(
             axis=axis,
             value=value,
-            bounds=bounds,
+            bounds=tuple(concrete_bounds),
+            viewport=viewport,
             pixel_size=pixel_size,
             max_pixels=max_pixels,
             color_by=color_by,
@@ -62,10 +87,12 @@ class SliceViewer:
             surface_label_method=surface_label_method,
             label_font_size=label_font_size,
         )
-        self.render_service = SliceRenderService(model)
+        self.color_mapper = model_color_mapper(model)
+        self.render_service = SliceRenderService(
+            model, color_mapper=self.color_mapper)
         self.inspection_service = InspectionService(model)
         self._request_id = 0
-        self._plane = SlicePlane.from_axis(axis, value)
+        self._plane = plane
         self._component = None
         self.selections = SelectionSet()
         self.collect_mode = False
@@ -108,22 +135,54 @@ class SliceViewer:
         return result
 
     def set_plane(self, axis: str = "z", value: float = 0.0):
+        viewport = self.state.normalized_viewport(self._plane)
         self.state.axis = axis
         self.state.value = float(value)
         self._plane = SlicePlane.from_axis(axis, value)
+        center = list(viewport.center)
+        center[{"x": 0, "y": 1, "z": 2}[self._plane.axis]] = float(value)
+        self.state.set_viewport(
+            Viewport2D(tuple(center), viewport.extent), self._plane)
         return self.refresh()
 
-    def set_arbitrary_plane(self, origin, normal, up=None):
+    def set_arbitrary_plane(self, origin, normal, up=None, *, center=None, extent=None):
+        current = self.state.normalized_viewport(self._plane)
         self._plane = SlicePlane.from_arbitrary(origin, normal, up)
+        if center is None and extent is None:
+            viewport = current.projected_to(self._plane)
+        else:
+            viewport = Viewport2D(
+                center=center or current.projected_to(self._plane).center,
+                extent=extent or current.extent)
+        self.state.set_viewport(viewport, self._plane)
         return self.refresh()
 
     def set_bounds(self, bounds):
-        self.state.bounds = bounds
+        if bounds == "auto":
+            bounds = (-10.0, 10.0, -10.0, 10.0)
+        self.state.set_viewport(Viewport2D.from_bounds(self._plane, bounds), self._plane)
         return self.refresh()
 
-    def set_viewport(self, bounds, pixel_size: Optional[Tuple[int, int]] = None):
-        """Set visible slice bounds and optionally the render pixel size."""
-        self.state.bounds = bounds
+    def set_viewport(self, center, extent=None, pixel_size: Optional[Tuple[int, int]] = None):
+        """Set the world center and U/V extent, accepting legacy bounds."""
+        values = tuple(center)
+        if len(values) == 4:
+            # The former signature was set_viewport(bounds, pixel_size=None),
+            # so a second positional pair remains a pixel-size override.
+            if extent is not None:
+                if pixel_size is not None:
+                    raise ValueError("pixel_size was supplied twice")
+                pixel_size = extent
+            viewport = Viewport2D.from_bounds(self._plane, values)
+        else:
+            if extent is None:
+                raise ValueError("extent is required with a three-value center")
+            viewport = Viewport2D(values, extent)
+            if self._plane.axis is not None:
+                index = {"x": 0, "y": 1, "z": 2}[self._plane.axis]
+                self.state.value = viewport.center[index]
+                self._plane = SlicePlane.from_axis(self._plane.axis, self.state.value)
+        self.state.set_viewport(viewport, self._plane)
         if pixel_size is not None:
             self.state.pixel_size = pixel_size
         return self.refresh()
@@ -138,13 +197,10 @@ class SliceViewer:
 
     def pan(self, du: float, dv: float):
         """Pan the current viewport by a slice-coordinate offset."""
-        u_min, u_max, v_min, v_max = self.state.normalized_bounds()
-        return self.set_bounds((
-            u_min + float(du),
-            u_max + float(du),
-            v_min + float(dv),
-            v_max + float(dv),
-        ))
+        viewport = self.state.normalized_viewport(self._plane).panned(
+            self._plane, du, dv)
+        self.state.set_viewport(viewport, self._plane)
+        return self.refresh()
 
     def zoom(self, factor: float, center: Optional[Tuple[float, float]] = None):
         """Zoom the current viewport around a slice-coordinate center.
@@ -154,15 +210,20 @@ class SliceViewer:
         factor = float(factor)
         if factor <= 0:
             raise ValueError("zoom factor must be positive")
-        u_min, u_max, v_min, v_max = self.state.normalized_bounds()
+        viewport = self.state.normalized_viewport(self._plane)
         if center is None:
-            cu = 0.5 * (u_min + u_max)
-            cv = 0.5 * (v_min + v_max)
+            next_viewport = viewport.zoomed(factor)
         else:
             cu, cv = center
-        half_u = 0.5 * (u_max - u_min) * factor
-        half_v = 0.5 * (v_max - v_min) * factor
-        return self.set_bounds((cu - half_u, cu + half_u, cv - half_v, cv + half_v))
+            current_u, current_v = viewport.center_uv(self._plane)
+            next_center = self._plane.to_world(
+                float(cu) + (current_u - float(cu)) * factor,
+                float(cv) + (current_v - float(cv)) * factor)
+            next_viewport = Viewport2D(
+                next_center,
+                (viewport.extent[0] * factor, viewport.extent[1] * factor))
+        self.state.set_viewport(next_viewport, self._plane)
+        return self.refresh()
 
     def set_color_by(self, color_by: str):
         self.state.color_by = color_by

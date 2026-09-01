@@ -50,6 +50,36 @@ class BrowserCapabilityProbe(pn.reactive.ReactiveHTML):
         "render": """
           const root = document.querySelector(data.root_selector)
           if (!root) return
+          // Lumino's CommandRegistry explicitly ignores key events whose
+          // target or ancestor carries this attribute. Unlike propagation
+          // timing tricks, this works with JupyterLab's capture-phase shortcut
+          // processing and Panel's nested shadow roots.
+          root.setAttribute('data-lm-suppress-shortcuts', 'true')
+          state.shortcut_guard_root = root
+
+          // Panel widgets live in nested shadow roots. Their keyboard events
+          // are composed and otherwise continue into Jupyter's command-mode
+          // shortcuts (for example 1-6 changing the notebook cell type).
+          // Listen during bubbling so the input receives the key first, then
+          // contain it before it reaches the notebook host.
+          if (state.keyboard_guard_root && state.keyboard_guard) {
+            for (const name of ['keydown', 'keypress', 'keyup'])
+              state.keyboard_guard_root.removeEventListener(name, state.keyboard_guard)
+          }
+          state.keyboard_guard = (event) => {
+            const editable = event.composedPath().some((node) => {
+              if (!node || typeof node.matches !== 'function') return false
+              return node.matches(
+                'input, textarea, select, [contenteditable=""], ' +
+                '[contenteditable="true"], [role="textbox"]'
+              )
+            })
+            if (editable) event.stopPropagation()
+          }
+          state.keyboard_guard_root = root
+          for (const name of ['keydown', 'keypress', 'keyup'])
+            root.addEventListener(name, state.keyboard_guard)
+
           const style = getComputedStyle(root)
           data.report = JSON.stringify({
             fullscreen: Boolean(document.fullscreenEnabled && root.requestFullscreen),
@@ -57,6 +87,17 @@ class BrowserCapabilityProbe(pn.reactive.ReactiveHTML):
             vscode_theme_variables: Boolean(style.getPropertyValue('--vscode-editor-foreground').trim()),
             host_messaging: false,
           })
+        """,
+        "remove": """
+          if (state.keyboard_guard_root && state.keyboard_guard) {
+            for (const name of ['keydown', 'keypress', 'keyup'])
+              state.keyboard_guard_root.removeEventListener(name, state.keyboard_guard)
+          }
+          state.keyboard_guard = null
+          state.keyboard_guard_root = null
+          if (state.shortcut_guard_root)
+            state.shortcut_guard_root.removeAttribute('data-lm-suppress-shortcuts')
+          state.shortcut_guard_root = null
         """,
     }
 

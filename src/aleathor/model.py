@@ -5097,13 +5097,19 @@ class Model:
     # =========================================================================
 
     def extract_universe(self, universe_id: int) -> 'Model':
-        """Extract a universe and all universes it references into a new Model.
+        """Extract a universe hierarchy into a locally queryable new Model.
+
+        The requested universe becomes universe 0 in the returned model, while
+        universes reached through fills and lattices retain their IDs.  Thus
+        ordinary top-level operations such as :meth:`cell_at`, :meth:`plot`,
+        and :attr:`slice` interpret their coordinates in the requested
+        universe's local frame.
 
         Args:
             universe_id: Universe ID to extract
 
         Returns:
-            New Model with the extracted universe
+            New model rooted at the requested universe.
         """
         self._ensure_sys()
         new_sys = self._sys.extract_universe(universe_id)
@@ -5325,9 +5331,29 @@ class Model:
         Keyword arguments are forwarded to ``System.render_3d``.  The return
         value always contains an ``(height, width, 3)`` uint8 ``rgb`` image.
         Set ``auxiliary=True`` to also obtain depth, cell-ID, material-ID, and
-        world-space normal arrays.
+        world-space normal arrays. ``clips`` accepts up to 16 native
+        ``(nx, ny, nz, d)`` planes and retains their intersected
+        ``nx*x + ny*y + nz*z + d >= 0`` half-spaces. The higher-level 3D
+        viewer accepts point/normal :class:`aleathor.ClipPlane` objects.
         """
         self._ensure_query_caches()
+        if "custom_colors" not in kwargs:
+            from .colors import model_color_mapper, normalize_color_by
+
+            color_by = normalize_color_by(kwargs.get("color_by", "material"))
+            identifiers = []
+            if color_by == "material":
+                identifiers = sorted(material.id for material in self.materials
+                                     if material.id > 0)
+            elif color_by == "cell":
+                identifiers = sorted(cell.id for cell in self.cells
+                                     if cell.id > 0)
+            elif color_by == "universe":
+                identifiers = sorted(universe.id for universe in self.universes
+                                     if universe.id > 0)
+            if identifiers:
+                kwargs["custom_colors"] = model_color_mapper(self).native_colors(
+                    color_by, identifiers)
         return self._sys.render_3d(**kwargs)
 
     # =========================================================================

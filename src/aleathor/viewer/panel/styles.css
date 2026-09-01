@@ -57,7 +57,44 @@
 .aleathor-panel-stage {
   flex: 1 1 480px; min-width: 0; overflow-y: auto; overflow-x: auto; align-items: center;
 }
-.aleathor-panel-plot { max-width: 100%; }
+/* Full-width analyst workspace between the plot and persistent feedback. */
+.aleathor-issues-workspace {
+  margin-top: 8px; min-width: 0; overflow: hidden;
+  background: var(--aleathor-surface-background);
+  border: 1px solid var(--aleathor-border); border-radius: 4px;
+}
+.aleathor-issues-header {
+  padding: 7px 8px; box-sizing: border-box; align-items: center;
+  border-left: 3px dotted #d32f2f;
+}
+.aleathor-issues-header-status { flex: 1 1 260px; min-width: 180px; }
+.aleathor-issues-header-status p { margin: 0; }
+.aleathor-issues-body {
+  padding: 0 10px 10px; box-sizing: border-box; max-height: 720px;
+  overflow-x: hidden; overflow-y: auto; scrollbar-gutter: stable;
+  border-top: 1px solid var(--aleathor-border);
+}
+.aleathor-issues-columns {
+  align-items: stretch; min-width: 0; padding-top: 10px;
+}
+.aleathor-issues-findings, .aleathor-issues-detail {
+  box-sizing: border-box; padding: 8px 10px; overflow: hidden;
+  background: var(--aleathor-shell-background);
+  border: 1px solid var(--aleathor-border); border-radius: 4px;
+}
+.aleathor-issues-findings { flex: 1 1 340px; min-width: 280px; }
+.aleathor-issues-detail { flex: 2 1 520px; min-width: 320px; }
+.aleathor-issues-findings h4, .aleathor-issues-detail h4 { margin-top: 0.25em; }
+.aleathor-issues-evidence {
+  margin-top: 4px; padding-top: 6px;
+  border-top: 1px solid var(--aleathor-border);
+}
+.aleathor-issues-evidence-tabs { min-width: 0; }
+.aleathor-issues-support { margin-top: 2px; width: 100%; min-width: 0; }
+.aleathor-diagnostic-summary {
+  padding: 6px 8px; border-left: 3px dotted #d32f2f;
+  background: color-mix(in srgb, #d32f2f 5%, transparent);
+}
 
 /* Persistent feedback below the plot; details such as legend remain optional. */
 .aleathor-panel-selection {
@@ -111,4 +148,7 @@
   .aleathor-panel-stage { flex-basis: auto; align-items: flex-start; }
   .aleathor-panel-feedback-row { flex-direction: column !important; }
   .aleathor-panel-feedback-column { width: 100% !important; }
+  .aleathor-issues-findings, .aleathor-issues-detail {
+    flex-basis: 100%; min-width: 0;
+  }
 }

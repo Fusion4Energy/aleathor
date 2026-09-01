@@ -2040,46 +2040,55 @@ static PyObject* AleaTHORSystem_find_surface_label_positions(AleaTHORSystemObjec
     alea_slice_view_init(&view, ox, oy, oz, nx, ny, nz, ux, uy, uz,
                               u_min, u_max, v_min, v_max);
 
-    alea_slice_curves_t* curves = alea_get_slice_curves(self->sys, &view);
-    if (!curves) {
-        PyErr_SetString(PyExc_RuntimeError, alea_error());
-        return NULL;
-    }
-
     int* boundary_ids = NULL;
     if (boundary_ids_obj != Py_None) {
         Py_ssize_t size = (Py_ssize_t)width * height;
         boundary_ids = malloc((size_t)size * sizeof(int));
         if (!boundary_ids) {
-            alea_slice_curves_free(curves);
             return PyErr_NoMemory();
         }
         if (copy_int_values(boundary_ids_obj, boundary_ids, size,
                             "boundary_ids") < 0) {
             free(boundary_ids);
-            alea_slice_curves_free(curves);
             return NULL;
         }
     }
 
+    alea_slice_curves_t* curves = NULL;
     alea_label_position_t* labels = NULL;
     int count = 0;
+    int rc = -1;
     /* An explicitly unfiltered analytical request has no rendered boundary
      * grid to verify against.  Do not send it through provenance verification:
      * that path correctly rejects every candidate without an edge map. */
-    int rc = boundary_ids
-        ? alea_find_surface_label_positions_with_provenance(
-              self->sys, &view, curves, boundary_ids,
-              u_min, u_max, v_min, v_max, width, height, margin,
-              strcmp(boundary_by, "material") == 0, &labels, &count)
-        : alea_find_surface_label_positions(
-              curves, u_min, u_max, v_min, v_max, width, height, margin,
-              &labels, &count);
+    sighandler_func old_sigint = install_sigint();
+    Py_BEGIN_ALLOW_THREADS
+    curves = alea_get_slice_curves(self->sys, &view);
+    if (curves) {
+        rc = boundary_ids
+            ? alea_find_surface_label_positions_with_provenance(
+                  self->sys, &view, curves, boundary_ids,
+                  u_min, u_max, v_min, v_max, width, height, margin,
+                  strcmp(boundary_by, "material") == 0, &labels, &count)
+            : alea_find_surface_label_positions(
+                  curves, u_min, u_max, v_min, v_max, width, height, margin,
+                  &labels, &count);
+    }
+    Py_END_ALLOW_THREADS
+    int interrupted = restore_sigint(old_sigint);
+    int curves_created = curves != NULL;
     free(boundary_ids);
     alea_slice_curves_free(curves);
 
+    if (interrupted) {
+        free(labels);
+        return NULL;
+    }
     if (rc < 0) {
-        PyErr_SetString(PyExc_RuntimeError, "Surface label position computation failed");
+        PyErr_SetString(PyExc_RuntimeError,
+                        curves_created ?
+                            "Surface label position computation failed" :
+                            alea_error());
         return NULL;
     }
 
@@ -2163,6 +2172,7 @@ static PyObject* AleaTHORSystem_find_surface_labels_on_boundary_map(
     alea_label_position_t* labels = NULL;
     int count = 0;
     int rc;
+    sighandler_func old_sigint = install_sigint();
     Py_BEGIN_ALLOW_THREADS
     rc = alea_slice_surface_boundary_map_create(
         self->sys, &view, width, height, grid_ids, classify, &universe_depth, &map);
@@ -2170,8 +2180,14 @@ static PyObject* AleaTHORSystem_find_surface_labels_on_boundary_map(
         rc = alea_find_surface_labels_on_boundary_map(map, margin, &labels, &count);
     }
     Py_END_ALLOW_THREADS
+    int interrupted = restore_sigint(old_sigint);
     free(grid_ids);
 
+    if (interrupted) {
+        free(labels);
+        alea_slice_surface_boundary_map_free(map);
+        return NULL;
+    }
     if (rc != 0) {
         alea_slice_surface_boundary_map_free(map);
         PyErr_SetString(PyExc_RuntimeError, "Surface boundary label computation failed");
@@ -2298,12 +2314,18 @@ static PyObject* AleaTHORSystem_find_surface_labels_sparse_on_grid(
     alea_label_position_t* labels = NULL;
     int count = 0;
     int rc;
+    sighandler_func old_sigint = install_sigint();
     Py_BEGIN_ALLOW_THREADS
     rc = alea_find_surface_labels_sparse_on_grid(
         self->sys, &view, width, height, grid_ids, classify, &universe_depth,
         margin, (size_t)max_queries, (size_t)max_labels, &labels, &count);
     Py_END_ALLOW_THREADS
+    int interrupted = restore_sigint(old_sigint);
     free(grid_ids);
+    if (interrupted) {
+        free(labels);
+        return NULL;
+    }
     if (rc != 0) {
         free(labels);
         PyErr_SetString(PyExc_RuntimeError,

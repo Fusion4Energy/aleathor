@@ -206,6 +206,15 @@ The interactive slice viewer keeps committed state separate from editable UI
 state. `ViewConfig` is the immutable canonical representation used for render
 requests, history, named views, and versioned JSON configuration.
 
+The canonical viewport is a world-space three-dimensional `center` plus a
+two-dimensional full U/V `extent`. `SlicePlane.origin` remains the stable
+coordinate-system origin for arbitrary planes; it is not the viewport center.
+Coordinate-plane plots derive real world-coordinate ranges (X/Y for PZ, X/Z
+for PY, and Y/Z for PX), while arbitrary planes retain their stable local U/V
+coordinates. Four-value bounds are derived at the render and diagnostic
+boundary because the native slice, tiling, and evidence APIs operate on an
+exact rectangular domain.
+
 ```
 SliceViewer / ViewerState
         │
@@ -241,16 +250,17 @@ capability facts without including environment values or model data.
 Panel and Bokeh have an explicit shared layout contract. Panel owns the shell,
 control rail, and CSS-pixel box offered to the plot; Bokeh owns its inner frame,
 data ranges, and equal-unit rendering. In normal document flow both use
-`scale_width`, preserving the plot's intrinsic height. Element fullscreen
-switches only that viewer's sizing chain to `stretch_both`, allowing the plot
-to use the remaining definite height after the status and selection rows.
+`scale_width` by default, or `fixed` when the user selects an explicit plot
+width; the height follows the slice aspect ratio in either case. Element
+fullscreen switches only that viewer's sizing chain to `stretch_both` and
+restores the normal responsive or fixed mode on exit.
 
 When an interactive Bokeh range is retained across an inner-frame resize, a
 browser-local callback preserves its center and data-units-per-pixel scale
 while expanding or contracting both ranges together. Bokeh's normal
 `DataRange1d` result remains the input for auto-ranged values, followed by the
 same browser-local equal-unit reconciliation used for interactive ranges. This
-presentation correction does not alter geometry bounds, render resolution,
+presentation correction does not alter the committed viewport, render resolution,
 `ViewConfig`, or history.
 
 Axis tick spacing is also presentation-only. The plot adapter gives both axes

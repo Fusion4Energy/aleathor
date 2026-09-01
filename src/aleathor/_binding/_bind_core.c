@@ -313,6 +313,78 @@ static PyObject* AleaTHORSystem_get_cells(AleaTHORSystemObject* self, PyObject* 
     return list;
 }
 
+/* Gather only categorical colour IDs. This deliberately avoids constructing
+ * one rich Python cell dictionary per entity during model loading. */
+static int color_id_add(PyObject* values, int value) {
+    PyObject* identifier = PyLong_FromLong(value);
+    if (!identifier) return -1;
+    int result = PySet_Add(values, identifier);
+    Py_DECREF(identifier);
+    return result;
+}
+
+static PyObject* AleaTHORSystem_color_identifiers(
+    AleaTHORSystemObject* self, PyObject* Py_UNUSED(ignored)) {
+    if (!self->sys) {
+        PyErr_SetString(PyExc_RuntimeError, "System not initialized");
+        return NULL;
+    }
+
+    PyObject* cells = PySet_New(NULL);
+    PyObject* materials = PySet_New(NULL);
+    PyObject* universes = PySet_New(NULL);
+    PyObject* fills = PySet_New(NULL);
+    PyObject* result = NULL;
+    if (!cells || !materials || !universes || !fills) goto error;
+
+    size_t count = alea_cell_count(self->sys);
+    for (size_t i = 0; i < count; i++) {
+        alea_cell_info_t info;
+        if (alea_cell_get_info(self->sys, i, &info) < 0) {
+            PyErr_SetString(PyExc_RuntimeError, "Failed to scan cell identifiers");
+            goto error;
+        }
+        if (color_id_add(cells, info.cell_id) < 0 ||
+            color_id_add(materials, info.material_id) < 0 ||
+            color_id_add(universes, info.universe_id) < 0) goto error;
+        if (info.fill_universe > 0 && color_id_add(fills, info.fill_universe) < 0)
+            goto error;
+        for (size_t j = 0; j < info.lat_fill_count; j++) {
+            if (info.lat_fill[j] > 0 && color_id_add(fills, info.lat_fill[j]) < 0)
+                goto error;
+        }
+    }
+    count = alea_material_count(self->sys);
+    for (size_t i = 0; i < count; i++) {
+        int material_id = alea_material_get_id(self->sys, (int)i);
+        if (material_id < 0) {
+            PyErr_SetString(PyExc_RuntimeError, "Failed to scan material identifiers");
+            goto error;
+        }
+        if (color_id_add(materials, material_id) < 0) goto error;
+    }
+
+    result = PyDict_New();
+    if (!result ||
+        PyDict_SetItemString(result, "cell", cells) < 0 ||
+        PyDict_SetItemString(result, "material", materials) < 0 ||
+        PyDict_SetItemString(result, "universe", universes) < 0 ||
+        PyDict_SetItemString(result, "fill", fills) < 0) goto error;
+    Py_DECREF(cells);
+    Py_DECREF(materials);
+    Py_DECREF(universes);
+    Py_DECREF(fills);
+    return result;
+
+error:
+    Py_XDECREF(result);
+    Py_XDECREF(cells);
+    Py_XDECREF(materials);
+    Py_XDECREF(universes);
+    Py_XDECREF(fills);
+    return NULL;
+}
+
 /* ============================================================================
  * Universe Operations
  * ============================================================================ */

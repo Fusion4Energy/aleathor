@@ -15,8 +15,10 @@ but put rendering rules in ``session.py`` and visual layout outside the rail in
 import json
 import panel as pn
 
+from ...diagnostics import slice_diagnostic_certification
 from .geometry import axis_basis_for_manual, axis_rotation_plane
-from .presentation import basis_text, diagnostic_result_catalog
+from .presentation import (basis_text, diagnostic_header_text,
+                           diagnostic_result_catalog)
 
 
 class SliceControls:
@@ -98,8 +100,8 @@ class SliceControls:
         # Construct each mode only once. Recreating parameter widgets on every
         # mode change created accumulating bindings and visible notebook lag.
         axis_fields = pn.Column(
-            _select_widget(vm, "axis", "Slice axis", self._watch), _vector_widgets(vm, "origin"),
-            pn.pane.Markdown("The selected axis uses its matching Origin component."),
+            _select_widget(vm, "axis", "Slice axis", self._watch),
+            pn.pane.Markdown("The slice position comes from the matching View center coordinate."),
         )
         vertical_fields = pn.Column(
             _vector_widgets(vm, "origin"),
@@ -180,11 +182,15 @@ class SliceControls:
         update_pick_buttons()
         update_plane_fields()
         return pn.Column(
-            _select_widget(vm, "plane_mode", "Plane mode", self._watch), plane_fields)
+            _select_widget(vm, "plane_mode", "Plane mode", self._watch),
+            plane_fields,
+            pn.pane.Markdown("#### Viewport"),
+            self._viewport_controls())
 
     def _display_controls(self):
         pn, vm = self.pn, self.vm
         render_options = pn.Column()
+        plot_size_options = pn.Column()
 
         def update_render_options(_event=None):
             render_options.objects = (
@@ -194,13 +200,40 @@ class SliceControls:
             )
 
         self._watch(vm, update_render_options, "render_method")
+
+        def update_plot_size_options(_event=None):
+            plot_size_options.objects = (
+                [_number_widget(vm, "plot_width", "Plot width (px)")]
+                if vm.plot_size_mode == "Fixed width" else [])
+
+        self._watch(vm, update_plot_size_options, "plot_size_mode")
         update_render_options()
+        update_plot_size_options()
+        color_options = {
+            "cell": "cell", "material": "material", "density": "density",
+            "universe": "universe", "IMP_N": "importance:neutron",
+            "IMP_P": "importance:photon", "IMP_E": "importance:electron",
+        }
+        depth_options = {
+            ("Innermost resolved cell" if depth == -1 else
+             "Depth 0 (root)" if depth == 0 else "Depth {}".format(depth)): depth
+            for depth in vm.param.universe_depth.objects
+        }
         return pn.Column(
+            pn.pane.Markdown("#### On-screen plot size"),
+            _select_widget(vm, "plot_size_mode", "Width", self._watch),
+            plot_size_options,
+            pn.pane.Markdown(
+                "The height follows the slice aspect ratio. This does not change "
+                "the U/V area or sampling resolution."),
+            pn.pane.Markdown("#### Rendering"),
             _select_widget(vm, "render_method", "Render method", self._watch), render_options,
-            _select_widget(vm, "color_by", "Color by", self._watch),
+            _select_widget(vm, "color_by", "Color by", self._watch,
+                           options=color_options),
             _select_widget(vm, "line_by", "Line by", self._watch),
-            _number_widget(vm, "universe_depth", "Universe depth"),
-            pn.pane.Markdown("`-1` = innermost resolved cell; `0` = root universe."),
+            _select_widget(vm, "universe_depth", "Universe depth", self._watch,
+                           options=depth_options),
+            pn.pane.Markdown("Only hierarchy depths available in this model are listed."),
         )
 
     def _filter_controls(self):
@@ -216,33 +249,64 @@ class SliceControls:
         pn, vm = self.pn, self.vm
         action = vm.diagnostic_primary_action()
         run = pn.widgets.Button(
-            label=action["label"], color="warning", width=230,
+            label=action["label"], color="warning", width=190,
             disabled=action["disabled"])
-        deep = pn.widgets.Button(label="Deep scan selected component", width=230, disabled=True)
-        recheck = pn.widgets.Button(label="Recheck selected boundary", width=230, disabled=True)
+        deep = pn.widgets.Button(label="Deep scan selected component", disabled=True)
+        recheck = pn.widgets.Button(label="Recheck selected boundary", disabled=True)
         focus_first = pn.widgets.Button(
-            label="Focus highest-priority finding", width=230, disabled=True)
-        cancel = pn.widgets.Button(label="Cancel geometry check", width=230, disabled=True)
-        clear = pn.widgets.Button(label="Clear geometry results", width=230)
-        export_receipt = pn.widgets.Button(label="Export diagnostic receipt", width=230)
+            label="Focus highest-priority finding", disabled=True)
+        cancel = pn.widgets.Button(label="Cancel", width=72, disabled=True)
+        previous = pn.widgets.Button(label="Previous", width=86, disabled=True)
+        next_result = pn.widgets.Button(label="Next", width=64, disabled=True)
+        clear = pn.widgets.Button(label="Clear geometry results")
+        export_receipt = pn.widgets.Button(label="Export diagnostic receipt")
         save_checkpoint = pn.widgets.Button(
-            label="Save arrangement checkpoint", width=230, disabled=True)
+            label="Save arrangement checkpoint", disabled=True)
         load_checkpoint = pn.widgets.Button(
-            label="Load arrangement checkpoint", width=230)
+            label="Load arrangement checkpoint")
+        expanded = pn.widgets.Toggle(label="▸ Geometry issues", value=False, width=150)
+        show_on_plot = pn.widgets.Toggle(
+            label="Show on plot", value=True, width=105, color="default")
+        header_status = pn.pane.Markdown(
+            diagnostic_header_text(
+                vm.diagnostic_report, vm.transition_diagnostic_report,
+                running=vm.diagnostic_running, stale=vm.diagnostic_stale),
+            sizing_mode="stretch_width", min_width=180,
+            css_classes=["aleathor-issues-header-status"])
+        quality = pn.widgets.Select(
+            label="Quality",
+            options={
+                "Quick check": "Fast",
+                "Standard check (recommended)": "Balanced",
+                "Thorough verification": "Thorough",
+            }, value=vm.diagnostic_quality, width=230)
+
+        def update_quality_model(event):
+            if vm.diagnostic_quality != event.new:
+                vm.diagnostic_quality = event.new
+
+        def update_quality_widget(event):
+            if quality.value != event.new:
+                quality.value = event.new
+
+        self._watch(quality, update_quality_model, "value")
+        self._watch(vm, update_quality_widget, "diagnostic_quality")
         summary = pn.pane.Markdown(
             vm.diagnostic_summary_text, sizing_mode="stretch_width",
             css_classes=["aleathor-diagnostic-summary"])
         detail = pn.pane.Markdown(vm.diagnostic_detail_text, sizing_mode="stretch_width")
         evidence_text = pn.widgets.TextAreaInput(
-            label="Local diagnostic receipt", value=vm.diagnostic_selected_evidence_text,
-            height=190, width=230)
+            label="Retained diagnostic receipt",
+            value=vm.diagnostic_selected_evidence_text,
+            height=280, sizing_mode="stretch_width")
         cards_text = pn.widgets.TextAreaInput(
-            label="Involved MCNP-style cards", value=vm.diagnostic_selected_cards_text,
-            height=240, width=230)
+            label="Normalized MCNP-style input",
+            value=vm.diagnostic_selected_cards_text,
+            height=280, sizing_mode="stretch_width")
         copy_evidence = pn.widgets.Button(
-            label="Copy local evidence", width=230)
+            label="Copy local evidence")
         copy_cards = pn.widgets.Button(
-            label="Copy involved cards", width=230)
+            label="Copy involved cards")
 
         clipboard_code = """
 const value = target.value ?? ""
@@ -264,14 +328,24 @@ if (navigator.clipboard && window.isSecureContext) {
         copy_evidence.jscallback(
             args={"target": evidence_text}, clicks=clipboard_code)
         copy_cards.jscallback(args={"target": cards_text}, clicks=clipboard_code)
+        evidence_tabs = pn.Tabs(
+            ("Evidence", pn.Column(
+                evidence_text, copy_evidence,
+                sizing_mode="stretch_width", margin=0)),
+            ("Involved cards", pn.Column(
+                cards_text, copy_cards,
+                sizing_mode="stretch_width", margin=0)),
+            dynamic=True, sizing_mode="stretch_width",
+            css_classes=["aleathor-issues-evidence-tabs"])
         selected_actions = pn.Column(
             pn.pane.Markdown(
                 "Coordinates are copied in their labelled world or active-universe "
                 "frame. Card text is normalized from the loaded model; it is not a "
                 "verbatim source-file excerpt."),
-            evidence_text, copy_evidence, cards_text, copy_cards,
+            evidence_tabs,
             visible=bool(vm.diagnostic_selected_evidence_text),
-            sizing_mode="stretch_width")
+            sizing_mode="stretch_width",
+            css_classes=["aleathor-issues-evidence"])
         profile_help = pn.pane.Markdown(sizing_mode="stretch_width")
         domain_fields = pn.Column()
         results_header = pn.pane.Markdown("No diagnostic results.")
@@ -279,7 +353,21 @@ if (navigator.clipboard && window.isSecureContext) {
             sizing_mode="stretch_width", height=320,
             styles={"overflow-y": "auto"})
         result_buttons = {}
-        run.on_click(lambda _event: vm.start_guided_geometry_check())
+        page_state = {"index": 0, "rows": []}
+        page_size = 50
+        page_previous = pn.widgets.Button(label="Previous page", width=105)
+        page_next = pn.widgets.Button(label="Next page", width=86)
+        page_text = pn.pane.Markdown(min_width=110)
+        auto_expand = {"armed": False, "done": False, "baseline": None}
+        overlay_state = {"hidden_for_stale": False}
+
+        def start_check(_event):
+            auto_expand["armed"] = True
+            auto_expand["baseline"] = (
+                id(vm.diagnostic_report), id(vm.transition_diagnostic_report))
+            vm.start_guided_geometry_check()
+
+        run.on_click(start_check)
         deep.on_click(lambda _event: vm.start_deep_scan_selected_component())
         recheck.on_click(lambda _event: vm.rerun_selected_critical_finding())
         cancel.on_click(lambda _event: vm.cancel_bounded_diagnostics())
@@ -293,6 +381,57 @@ if (navigator.clipboard && window.isSecureContext) {
                     "diagnostic_summary_text")
         self._watch(vm, lambda event: setattr(detail, "object", event.new),
                     "diagnostic_detail_text")
+
+        def update_header(_event=None):
+            header_status.object = diagnostic_header_text(
+                vm.diagnostic_report, vm.transition_diagnostic_report,
+                running=vm.diagnostic_running, stale=vm.diagnostic_stale)
+            show_on_plot.disabled = bool(vm.diagnostic_stale)
+            if vm.diagnostic_stale and show_on_plot.value:
+                overlay_state["hidden_for_stale"] = True
+                show_on_plot.value = False
+            elif (not vm.diagnostic_stale and
+                  overlay_state["hidden_for_stale"]):
+                overlay_state["hidden_for_stale"] = False
+                show_on_plot.value = True
+            if (auto_expand["armed"] and not auto_expand["done"] and
+                    not vm.diagnostic_stale and
+                    (id(vm.diagnostic_report),
+                     id(vm.transition_diagnostic_report)) !=
+                    auto_expand["baseline"] and
+                    (vm.diagnostic_report is not None or
+                     vm.transition_diagnostic_report is not None)):
+                certification = slice_diagnostic_certification(
+                    vm.diagnostic_report, vm.transition_diagnostic_report)
+                if certification["confirmed_error_group_count"]:
+                    auto_expand["done"] = True
+                    auto_expand["armed"] = False
+                    expanded.value = True
+                    catalog = diagnostic_result_catalog(
+                        vm.diagnostic_report, vm.transition_diagnostic_report,
+                        finding_filter=vm.diagnostic_finding_filter,
+                        sort_by=vm.diagnostic_result_sort, maximum=1)
+                    if catalog["rows"]:
+                        row = catalog["rows"][0]
+                        vm.select_diagnostic_result(
+                            row["source"], row["index"], focus=True)
+                elif not vm.diagnostic_running:
+                    auto_expand["armed"] = False
+
+        self._watch(vm, update_header,
+                    ["diagnostic_report", "transition_diagnostic_report",
+                     "diagnostic_running", "diagnostic_stale"])
+
+        def update_expansion(event):
+            body.visible = bool(event.new)
+            expanded.label = (
+                "▾ Geometry issues" if event.new else "▸ Geometry issues")
+
+        def update_overlay_visibility(event):
+            self.view.plot.set_diagnostics_visible(bool(event.new))
+
+        self._watch(expanded, update_expansion, "value")
+        self._watch(show_on_plot, update_overlay_visibility, "value")
 
         def update_selected_actions(_event=None):
             evidence_text.value = vm.diagnostic_selected_evidence_text
@@ -355,22 +494,30 @@ if (navigator.clipboard && window.isSecureContext) {
                         ("critical", vm.diagnostic_selected_critical_index))
             for key, button in result_buttons.items():
                 button.color = "primary" if key == selected else "default"
+            rows = page_state["rows"]
+            selected_index = next((index for index, row in enumerate(rows)
+                                   if (row["source"], row["index"]) == selected),
+                                  None)
+            previous.disabled = bool(
+                vm.diagnostic_running or vm.diagnostic_stale or
+                selected_index in (None, 0))
+            next_result.disabled = bool(
+                vm.diagnostic_running or vm.diagnostic_stale or
+                not rows or (selected_index is not None and
+                             selected_index >= len(rows) - 1))
 
-        def update_results(_event=None):
-            catalog = diagnostic_result_catalog(
-                vm.diagnostic_report, vm.transition_diagnostic_report,
-                finding_filter=vm.diagnostic_finding_filter,
-                sort_by=vm.diagnostic_result_sort,
-                maximum=vm.diagnostic_max_results)
-            rows = catalog["rows"]
-            focus_first.disabled = bool(
-                vm.diagnostic_running or vm.diagnostic_stale or not rows)
+        def render_result_page():
+            rows = page_state["rows"]
+            pages = max(1, (len(rows) + page_size - 1) // page_size)
+            page_state["index"] = min(page_state["index"], pages - 1)
+            start = page_state["index"] * page_size
+            shown = rows[start:start + page_size]
             result_buttons.clear()
             objects = []
-            for row in rows:
+            for row in shown:
                 button = pn.widgets.Button(
-                    label=row["label"], width=230, align="start",
-                    disabled=vm.diagnostic_stale)
+                    label=row["label"], sizing_mode="stretch_width",
+                    align="start", disabled=vm.diagnostic_stale)
                 button.on_click(lambda _event, source=row["source"],
                                 index=row["index"]:
                                 vm.select_diagnostic_result(
@@ -379,15 +526,63 @@ if (navigator.clipboard && window.isSecureContext) {
                 objects.append(button)
             results.objects = objects or [
                 pn.pane.Markdown("No findings match the current filter.")]
+            page_previous.disabled = page_state["index"] == 0
+            page_next.disabled = page_state["index"] >= pages - 1
+            page_text.object = "Page **{} of {}**".format(
+                page_state["index"] + 1, pages)
+            update_result_selection()
+
+        def update_results(_event=None):
+            catalog = diagnostic_result_catalog(
+                vm.diagnostic_report, vm.transition_diagnostic_report,
+                finding_filter=vm.diagnostic_finding_filter,
+                sort_by=vm.diagnostic_result_sort,
+                maximum=vm.diagnostic_max_results)
+            rows = catalog["rows"]
+            page_state["rows"] = rows
+            focus_first.disabled = bool(
+                vm.diagnostic_running or vm.diagnostic_stale or not rows)
+            selected = (("coverage", vm.diagnostic_selected_component_index)
+                        if vm.diagnostic_selected_component_index >= 0 else
+                        ("critical", vm.diagnostic_selected_critical_index))
+            selected_index = next((index for index, row in enumerate(rows)
+                                   if (row["source"], row["index"]) == selected),
+                                  None)
+            if selected_index is not None:
+                page_state["index"] = selected_index // page_size
             if catalog["omitted"]:
                 results_header.object = (
-                    "Showing **{} of {}** grouped results; {} omitted by the "
-                    "viewer cap.".format(
+                    "Retaining **{} of {}** grouped results; {} omitted by the "
+                    "configured viewer cap.".format(
                         len(rows), catalog["total"], catalog["omitted"]))
             else:
                 results_header.object = "**{}** grouped result(s).".format(
                     catalog["total"])
-            update_result_selection()
+            render_result_page()
+
+        def select_relative(change):
+            rows = page_state["rows"]
+            if not rows:
+                return
+            selected = (("coverage", vm.diagnostic_selected_component_index)
+                        if vm.diagnostic_selected_component_index >= 0 else
+                        ("critical", vm.diagnostic_selected_critical_index))
+            current = next((index for index, row in enumerate(rows)
+                            if (row["source"], row["index"]) == selected), -1)
+            target = min(max(current + change, 0), len(rows) - 1)
+            row = rows[target]
+            page_state["index"] = target // page_size
+            render_result_page()
+            vm.select_diagnostic_result(row["source"], row["index"], focus=True)
+
+        def change_page(change):
+            page_state["index"] = max(0, page_state["index"] + change)
+            render_result_page()
+
+        previous.on_click(lambda _event: select_relative(-1))
+        next_result.on_click(lambda _event: select_relative(1))
+        page_previous.on_click(lambda _event: change_page(-1))
+        page_next.on_click(lambda _event: change_page(1))
 
         def focus_first_result(_event=None):
             catalog = diagnostic_result_catalog(
@@ -435,71 +630,91 @@ if (navigator.clipboard && window.isSecureContext) {
 
         self._watch(vm, update_profile_help, "diagnostic_quality")
         update_profile_help()
-        advanced = pn.Accordion((
-            "Advanced diagnostic safety caps",
-            pn.Column(
-                _select_widget(vm, "diagnostic_deep_mode", "Deep-scan method", self._watch),
-                _select_widget(vm, "diagnostic_required_domain", "Gap domain", self._watch),
-                domain_fields,
-                _number_widget(vm, "diagnostic_max_pixels", "Maximum fast-grid pixels"),
-                _number_widget(vm, "diagnostic_max_tiles", "Maximum refinement tiles"),
-                _number_widget(vm, "diagnostic_max_components", "Maximum retained components"),
-                _number_widget(vm, "diagnostic_transition_rays", "Maximum rays per direction"),
-                _number_widget(vm, "diagnostic_max_critical_tiles", "Verification batch size cap"),
-                _number_widget(vm, "diagnostic_verification_batches", "Batch-count cap (0 = unlimited)"),
-                _number_widget(vm, "diagnostic_critical_tile_span", "Maximum critical tile span"),
-                _number_widget(vm, "diagnostic_arrangement_tile_span", "Full-view arrangement page span"),
-                _number_widget(vm, "diagnostic_arrangement_batches", "Full-view batches per action (0 = unlimited)"),
-                _number_widget(vm, "diagnostic_arrangement_subdivision_depth", "Full-view subdivision depth"),
-                _number_widget(vm, "diagnostic_max_curves_per_tile", "Curves per critical tile"),
-                _number_widget(vm, "diagnostic_critical_scratch_bytes", "Critical scratch bytes"),
-                _number_widget(vm, "diagnostic_max_workers", "OpenMP worker cap"),
-                _number_widget(vm, "diagnostic_parallel_scratch_bytes", "Aggregate parallel scratch bytes"),
-                _number_widget(vm, "diagnostic_checkpoint_autosave_seconds", "Checkpoint autosave interval (s)"),
-                _number_widget(vm, "diagnostic_deep_max_pixels", "Deep-scan max pixels"),
-                _number_widget(vm, "diagnostic_deep_max_scratch_bytes", "Deep-scan scratch bytes"),
-                _number_widget(vm, "diagnostic_deep_max_workers", "Deep-scan worker cap"),
-                _number_widget(vm, "diagnostic_deep_max_tiles", "Deep-scan maximum tiles"),
-                _number_widget(vm, "diagnostic_max_results", "Maximum result-list rows"),
-            )), active=[])
-        how_it_works = pn.Accordion((
-            "How geometry checking works",
-            pn.pane.Markdown(
+        advanced_content = pn.Column(
+            _select_widget(vm, "diagnostic_deep_mode", "Deep-scan method", self._watch),
+            _number_widget(vm, "diagnostic_max_pixels", "Maximum fast-grid pixels"),
+            _number_widget(vm, "diagnostic_max_tiles", "Maximum refinement tiles"),
+            _number_widget(vm, "diagnostic_max_components", "Maximum retained components"),
+            _number_widget(vm, "diagnostic_transition_rays", "Maximum rays per direction"),
+            _number_widget(vm, "diagnostic_max_critical_tiles", "Verification batch size cap"),
+            _number_widget(vm, "diagnostic_verification_batches", "Batch-count cap (0 = unlimited)"),
+            _number_widget(vm, "diagnostic_critical_tile_span", "Maximum critical tile span"),
+            _number_widget(vm, "diagnostic_arrangement_tile_span", "Full-view arrangement page span"),
+            _number_widget(vm, "diagnostic_arrangement_batches", "Full-view batches per action (0 = unlimited)"),
+            _number_widget(vm, "diagnostic_arrangement_subdivision_depth", "Full-view subdivision depth"),
+            _number_widget(vm, "diagnostic_max_curves_per_tile", "Curves per critical tile"),
+            _number_widget(vm, "diagnostic_critical_scratch_bytes", "Critical scratch bytes"),
+            _number_widget(vm, "diagnostic_max_workers", "OpenMP worker cap"),
+            _number_widget(vm, "diagnostic_parallel_scratch_bytes", "Aggregate parallel scratch bytes"),
+            _number_widget(vm, "diagnostic_checkpoint_autosave_seconds", "Checkpoint autosave interval (s)"),
+            _number_widget(vm, "diagnostic_deep_max_pixels", "Deep-scan max pixels"),
+            _number_widget(vm, "diagnostic_deep_max_scratch_bytes", "Deep-scan scratch bytes"),
+            _number_widget(vm, "diagnostic_deep_max_workers", "Deep-scan worker cap"),
+            _number_widget(vm, "diagnostic_deep_max_tiles", "Deep-scan maximum tiles"),
+            _number_widget(vm, "diagnostic_max_results", "Maximum result-list rows"),
+        )
+        how_it_works_content = pn.pane.Markdown(
                 "The first action screens the complete visible slice and verifies "
                 "prioritized suspicious regions. The next action analytically "
                 "covers every visible arrangement page. A clean verdict is shown "
-                "only after that full pass completes. Red triangles are gaps, "
-                "magenta diamonds are overlaps, orange crosses are non-adjacent "
-                "transitions, yellow circles are unresolved, and blue regions are "
-                "queued or provisional. Gap claims require an explicitly declared "
-                "required domain.")), active=[])
-        checkpoint_controls = pn.Accordion((
-            "Checkpoint and reproducibility",
-            pn.Column(
-                pn.pane.Markdown(
-                    "Save or load once to arm atomic autosave. Progress is then "
-                    "saved at action completion and periodically during long runs."),
-                _string_widget(vm, "diagnostic_checkpoint_filename",
-                               "Checkpoint JSON", self._watch),
-                load_checkpoint, save_checkpoint,
-                _string_widget(vm, "diagnostic_export_filename",
-                               "Receipt JSON", self._watch),
-                export_receipt,
-            )), active=[])
-        return pn.Column(
-            pn.pane.Markdown("#### Bounded geometry diagnostics"),
-            _select_widget(vm, "diagnostic_quality", "Quality", self._watch),
+                "only after that full pass completes. Confirmed sampled component "
+                "boundaries use an MCNP-inspired red dotted outline with a pale "
+                "halo; amber dotted outlines remain unresolved. Witness markers "
+                "identify the retained evidence point, and blue regions are queued "
+                "or provisional. Gap claims require an explicitly declared required "
+                "domain.")
+        checkpoint_content = pn.Column(
+            pn.pane.Markdown(
+                "Save or load once to arm atomic autosave. Progress is then "
+                "saved at action completion and periodically during long runs."),
+            _string_widget(vm, "diagnostic_checkpoint_filename",
+                           "Checkpoint JSON", self._watch),
+            pn.Row(load_checkpoint, save_checkpoint),
+            _string_widget(vm, "diagnostic_export_filename",
+                           "Receipt JSON", self._watch),
+            export_receipt,
+        )
+        finding_controls = pn.Column(
+            pn.pane.Markdown("#### Findings"),
             _select_widget(vm, "diagnostic_finding_filter", "Show findings", self._watch),
-            profile_help,
-            run, cancel, clear,
-            pn.pane.Markdown("#### Diagnostic verdict"), summary,
-            pn.pane.Markdown("#### Results"),
             _select_widget(vm, "diagnostic_result_sort", "Sort by", self._watch),
             focus_first, results_header, results,
-            pn.pane.Markdown("#### Selected diagnostic"), detail,
-            deep, recheck, selected_actions,
-            checkpoint_controls, advanced, how_it_works,
-        )
+            pn.Row(page_previous, page_next, page_text),
+            css_classes=["aleathor-issues-findings"],
+            sizing_mode="stretch_width", min_width=280)
+        selected_detail = pn.Column(
+            pn.pane.Markdown("#### Verdict"), summary,
+            pn.pane.Markdown("#### Selected issue"), detail,
+            pn.Row(deep, recheck), selected_actions,
+            css_classes=["aleathor-issues-detail"],
+            sizing_mode="stretch_width", min_width=320)
+        analyst_workspace = pn.FlexBox(
+            finding_controls, selected_detail, flex_wrap="wrap", gap="16px",
+            css_classes=["aleathor-issues-columns"],
+            sizing_mode="stretch_width")
+        check_settings_content = pn.Column(
+            quality, profile_help,
+            _select_widget(vm, "diagnostic_required_domain", "Gap domain", self._watch),
+            domain_fields, clear)
+        supporting_controls = pn.Accordion(
+            ("Check settings", check_settings_content),
+            ("Checkpoint and reproducibility", checkpoint_content),
+            ("Advanced diagnostic safety caps", advanced_content),
+            ("How geometry checking works", how_it_works_content),
+            active=[], toggle=True, sizing_mode="stretch_width",
+            css_classes=["aleathor-issues-support"])
+        body = pn.Column(
+            analyst_workspace, supporting_controls,
+            visible=False, sizing_mode="stretch_width",
+            css_classes=["aleathor-issues-body"])
+        header = pn.FlexBox(
+            expanded, header_status, run, cancel, previous, next_result,
+            show_on_plot, flex_wrap="wrap", gap="6px", align_items="center",
+            css_classes=["aleathor-issues-header"], sizing_mode="stretch_width")
+        update_header()
+        return pn.Column(
+            header, body, css_classes=["aleathor-issues-workspace"],
+            sizing_mode="stretch_width", min_width=0)
 
     def _view_controls(self):
         pn, vm = self.pn, self.vm
@@ -525,39 +740,67 @@ if (navigator.clipboard && window.isSecureContext) {
 
     def _viewport_controls(self):
         pn, vm = self.pn, self.vm
-        viewport_fields = pn.Column()
+        pick_center = pn.widgets.Button(label="Pick from plot", width=140)
+        pick_center.on_click(lambda _event: vm.pick_view_center())
 
-        def update_viewport_fields(_event=None):
-            if vm.viewport_mode == "Bounds":
-                viewport_fields.objects = [
-                    _number_widget(vm, "u_min", "U min"), _number_widget(vm, "u_max", "U max"),
-                    _number_widget(vm, "v_min", "V min"), _number_widget(vm, "v_max", "V max"),
-                ]
-            else:
-                viewport_fields.objects = [
-                    pn.pane.Markdown("The current viewport center is retained."),
-                    _number_widget(vm, "u_span", "U span"), _number_widget(vm, "v_span", "V span"),
-                ]
+        def update_pick_center(_event=None):
+            pick_center.label = (
+                "Click the plot…" if vm.picking_view_center else "Pick from plot")
+            pick_center.color = "primary" if vm.picking_view_center else "default"
 
-        self._watch(vm, update_viewport_fields, "viewport_mode")
-        update_viewport_fields()
+        self._watch(vm, update_pick_center, "picking_view_center")
+        update_pick_center()
         viewport = pn.Column(
-            _select_widget(vm, "viewport_mode", "Edit viewport as", self._watch),
-            viewport_fields)
-        zoom_in, zoom_out = pn.widgets.Button(label="Zoom in"), pn.widgets.Button(label="Zoom out")
+            _vector_widgets(vm, "center", "View center"),
+            pick_center,
+            pn.Row(_number_widget(vm, "extent_u", "U width", 110),
+                   _number_widget(vm, "extent_v", "V height", 110)))
+        zoom_in = pn.widgets.Button(label="Zoom in", width=105)
+        zoom_out = pn.widgets.Button(label="Zoom out", width=105)
         zoom_in.on_click(lambda _event: vm.zoom(0.5))
         zoom_out.on_click(lambda _event: vm.zoom(2.0))
         viewport.append(pn.Row(zoom_in, zoom_out))
         return viewport
 
     def _label_controls(self):
-        vm = self.vm
-        self.label_by_widget = _select_widget(vm, "label_by", "Labels", self._watch)
-        return self.pn.Column(
+        pn, vm = self.pn, self.vm
+        self.label_by_widget = _select_widget(
+            vm, "label_by", "Cell / material labels", self._watch,
+            options={"None": "none", "Cell labels": "cell",
+                     "Material labels": "material"})
+        surface_labels = _bool_widget(
+            vm, "show_surface_labels", "Surface labels")
+        method = _select_widget(
+            vm, "surface_label_method", "Placement method", self._watch)
+        method_help = pn.pane.Markdown(sizing_mode="stretch_width")
+        method_descriptions = {
+            "Fast (bounded sparse)": (
+                "**Recommended.** Samples a capped set of visible boundaries, "
+                "so enabling surface labels stays responsive on large models."),
+            "Analytical curves": (
+                "Intersects every visible analytical surface curve. This can be "
+                "slower on models with many surfaces."),
+            "Traced boundaries": (
+                "Attributes every rendered transition and may label more "
+                "disconnected arcs, at the cost of an extra sampling pass."),
+        }
+
+        def update_method_help(_event=None):
+            method_help.object = method_descriptions[vm.surface_label_method]
+
+        self._watch(vm, update_method_help, "surface_label_method")
+        update_method_help()
+        advanced = pn.Accordion(
+            ("Advanced surface placement", pn.Column(method, method_help)),
+            active=[], toggle=True, sizing_mode="stretch_width")
+        return pn.Column(
             self.label_by_widget,
-            _number_widget(vm, "label_min_pixels", "Label min px"),
-            _bool_widget(vm, "show_surface_labels", "Surface labels"),
-            _select_widget(vm, "surface_label_method", "Surface labels from", self._watch),
+            _number_widget(vm, "label_min_pixels", "Minimum region size (px)"),
+            surface_labels,
+            pn.pane.Markdown(
+                "Surface labels use fast bounded placement by default and update "
+                "without rendering the slice again."),
+            advanced,
             _number_widget(vm, "label_font_size", "Font size (pt)"),
         )
 
@@ -591,10 +834,11 @@ if (navigator.clipboard && window.isSecureContext) {
         )
 
 
-def _select_widget(vm, name, title, watch):
+def _select_widget(vm, name, title, watch, options=None):
     parameter = vm.param[name]
     widget = pn.widgets.Select(
-        label=title, options=parameter.objects, value=getattr(vm, name), width=230)
+        label=title, options=options or parameter.objects,
+        value=getattr(vm, name), width=230)
 
     def update_model(event):
         if getattr(vm, name) != event.new:
@@ -657,11 +901,9 @@ def build_controls(view):
     pn = controls.pn
     sections = (
         ("Plane", controls._plane_controls()),
-        ("Viewport", controls._viewport_controls()),
         ("Display", controls._display_controls()),
         ("Labels", controls._label_controls()),
         ("Filters", controls._filter_controls()),
-        ("Errors & Diagnostics", controls._diagnostic_controls()),
         ("Inspect & Collection", controls._inspection_controls()),
         ("Views", controls._view_controls()),
         ("Export", controls._export_controls()),

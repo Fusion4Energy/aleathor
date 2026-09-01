@@ -16,7 +16,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from ..colors import color_grid_key, is_continuous_color_by
+from ...colors import color_grid_key, is_continuous_color_by
 from ..config import FilterConfig
 
 

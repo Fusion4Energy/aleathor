@@ -31,6 +31,11 @@ class InspectionService:
 
     def inspect(self, plane, u: float, v: float) -> Dict[str, Any]:
         point = plane.to_world(u, v)
+        return self.inspect_point(point)
+
+    def inspect_point(self, point) -> Dict[str, Any]:
+        """Inspect an already-known world-space point."""
+        point = tuple(float(value) for value in point)
         cells = self.model.cell_path_at(*point)
         path = [serialize_cell(cell) for cell in cells]
         by_depth = {}

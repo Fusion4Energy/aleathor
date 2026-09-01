@@ -18,6 +18,7 @@ from importlib import resources
 from uuid import uuid4
 
 from .controls import build_controls
+from .issues import build_geometry_issues
 from .plot import BokehSlicePlot
 from .presentation import LEGEND_PAGE_SIZE, color_legend_view
 
@@ -49,6 +50,8 @@ class PanelBokehView:
         self.status = None
         self.selection_text = None
         self.selection_bar = None
+        self.issues_workspace = None
+        self.issues_panel = None
         self.legend_bar = None
         self.legend_title = None
         self.legend_content = None
@@ -90,9 +93,24 @@ class PanelBokehView:
             extension_options["comms"] = notebook_comms
         pn.extension(**extension_options)
         document = pn.state.curdoc
+        dispatcher = None
         if document is not None:
-            self.vm.set_diagnostic_dispatcher(
-                lambda operation, document=document: document.add_next_tick_callback(operation))
+            dispatcher = (
+                lambda operation, document=document:
+                document.add_next_tick_callback(operation))
+        else:
+            # Live notebook widget callbacks run on an asyncio kernel loop.
+            # Retain that loop now so worker completions can safely return to
+            # the UI thread even though pn.state.curdoc is thread-local.
+            try:
+                from asyncio import get_running_loop
+                loop = get_running_loop()
+            except RuntimeError:
+                loop = None
+            if loop is not None:
+                dispatcher = loop.call_soon_threadsafe
+        if dispatcher is not None:
+            self.vm.set_diagnostic_dispatcher(dispatcher)
         if self.context is not None:
             self._capability_probe = self.context.attach(".{}".format(self._root_class))
         self.plot_pane = self.plot.show()
@@ -137,6 +155,15 @@ class PanelBokehView:
             self.vm.diagnostic_focus_bounds), "diagnostic_focus_revision")
 
         controls = build_controls(self)
+        self._watch(
+            self.vm,
+            lambda _event: self.plot.set_display_width(
+                self.vm.plot_size_mode, self.vm.plot_width),
+            ["plot_size_mode", "plot_width"])
+        self.plot.set_display_width(
+            self.vm.plot_size_mode, self.vm.plot_width)
+        self.issues_workspace = build_geometry_issues(self)
+        self.issues_panel = self.issues_workspace
         selection_content = pn.Column(
             self.selection_text, self.collection_text,
             css_classes=["aleathor-panel-selection-content"],
@@ -182,6 +209,7 @@ class PanelBokehView:
             "rail": self.rail, "figure": self.plot.figure,
             "plot_pane": self.plot_pane, "stage": self.stage,
             "main": self.main, "root_model": self.root,
+            "display_layout": self.plot.display_layout,
         }, value="""
 const root = document.querySelector('.%s')
 rail.visible = source.value
@@ -195,6 +223,12 @@ if (document.fullscreenElement === root) {
     if (model.sizing_mode !== 'stretch_both')
       model.sizing_mode = 'stretch_both'
   }
+  figure.width = null
+  plot_pane.width = null
+  figure.height = null
+  plot_pane.height = null
+  figure.frame_width = null
+  figure.frame_height = null
   if (main.align_items !== 'stretch')
     main.align_items = 'stretch'
 }
@@ -205,7 +239,7 @@ requestAnimationFrame(() => requestAnimationFrame(() => {
         topbar = self._topbar(toggle)
         # Feedback has its own row: it is neither part of the controls rail
         # nor a child competing with Bokeh inside the plot stage.
-        objects = [topbar, self.main, self.selection_bar]
+        objects = [topbar, self.main, self.selection_bar, self.issues_workspace]
         if self._capability_probe is not None:
             objects.append(self._capability_probe)
         self.root.objects = objects
@@ -220,6 +254,9 @@ requestAnimationFrame(() => requestAnimationFrame(() => {
         reset = pn.widgets.Button(label="Reset view")
         fullscreen = pn.widgets.Button(label="Fullscreen")
         rendering = pn.indicators.LoadingSpinner(value=False, size=22, width=22, height=22)
+        stop = pn.widgets.Button(
+            label="Stop", color="danger", width=62, disabled=not self.vm.is_rendering)
+        activity = pn.Row(rendering, stop, margin=0)
         back.on_click(lambda _event: self.vm.go_history(-1))
         forward.on_click(lambda _event: self.vm.go_history(1))
         self._watch(self.vm, lambda event: setattr(back, "disabled", not event.new), "can_go_back")
@@ -227,6 +264,8 @@ requestAnimationFrame(() => requestAnimationFrame(() => {
         rendering_label = {True: "Rendering...", False: ""}
         self._watch(self.vm, lambda event: setattr(rendering, "value", event.new), "is_rendering")
         self._watch(self.vm, lambda event: setattr(rendering, "label", rendering_label[event.new]), "is_rendering")
+        self._watch(self.vm, lambda event: setattr(stop, "disabled", not event.new), "is_rendering")
+        stop.on_click(lambda _event: self.vm.cancel_current_action())
         refresh.on_click(lambda _event: self.vm.refresh())
         reset.on_click(lambda _event: self._reset_view())
         reset.js_on_click(args={
@@ -261,6 +300,7 @@ requestAnimationFrame(() => {
             "figure": self.plot.figure, "plot_pane": self.plot_pane,
             "stage": self.stage, "main": self.main, "rail": self.rail,
             "root_model": self.root,
+            "display_layout": self.plot.display_layout,
         }, code="""
 const root = document.querySelector('.%s')
 const setLabel = () => {
@@ -271,18 +311,35 @@ const setSizing = (fullscreenActive) => {
   // Panel shadow roots. `overflow: visible` on both axes is intentional: CSS
   // converts visible to auto when the other axis remains hidden.
   rail.styles = fullscreenActive ? {'overflow': 'visible'} : {}
+  const fixed = display_layout.data.mode[0] === 'fixed'
+  const normalSizing = fixed ? 'fixed' : 'scale_width'
   const models = fullscreenActive
     ? [[figure, plot_pane, stage, main, root_model], 'stretch_both']
-    : [[figure, plot_pane], 'scale_width']
+    : [[figure, plot_pane], normalSizing]
   for (const model of models[0]) {
     if (model != null && model.sizing_mode !== models[1])
       model.sizing_mode = models[1]
   }
   if (!fullscreenActive) {
+    const normalWidth = fixed ? display_layout.data.width[0] : null
+    const normalHeight = fixed ? display_layout.data.height[0] : null
+    figure.width = null
+    plot_pane.width = null
+    figure.height = null
+    plot_pane.height = null
+    figure.frame_width = normalWidth
+    figure.frame_height = normalHeight
     for (const model of [stage, main, root_model]) {
       if (model != null && model.sizing_mode !== 'stretch_width')
         model.sizing_mode = 'stretch_width'
     }
+  } else {
+    figure.width = null
+    plot_pane.width = null
+    figure.height = null
+    plot_pane.height = null
+    figure.frame_width = null
+    figure.frame_height = null
   }
   const alignment = fullscreenActive ? 'stretch' : 'flex-start'
   if (main.align_items !== alignment)
@@ -321,8 +378,7 @@ if (root && !root.dataset.aleathorFullscreenListener) {
         self._update_fullscreen_action(getattr(self.context, "capabilities", None))
         if self.context is not None:
             self.context.watch(self._update_fullscreen_action)
-        items = [toggle, back, forward, refresh, reset, fullscreen]
-        items.append(rendering)
+        items = [toggle, back, forward, refresh, reset, fullscreen, activity]
         return pn.FlexBox(*items,
                           flex_wrap="wrap", gap="6px", css_classes=["aleathor-panel-topbar"])
 

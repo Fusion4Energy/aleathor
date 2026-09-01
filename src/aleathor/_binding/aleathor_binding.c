@@ -16,6 +16,7 @@
 
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
+#include <limits.h>
 #include <structmember.h>
 #include <stdint.h>
 #include <string.h>
@@ -378,6 +379,8 @@ static PyMethodDef AleaTHORSystem_methods[] = {
      "get_cell_by_index(index) -> dict\n\nGet cell by array index."},
     {"get_cells", (PyCFunction)AleaTHORSystem_get_cells, METH_NOARGS,
      "get_cells() -> list of dict\n\nGet all cells."},
+    {"_color_identifiers", (PyCFunction)AleaTHORSystem_color_identifiers, METH_NOARGS,
+     "Return unique categorical identifiers for deterministic color initialization."},
     {"cell_set_importance", (PyCFunction)AleaTHORSystem_cell_set_importance,
      METH_VARARGS, "cell_set_importance(index, particle, value)"},
     {"cell_find", (PyCFunction)AleaTHORSystem_cell_find, METH_VARARGS,
@@ -635,9 +638,10 @@ static PyMethodDef AleaTHORSystem_methods[] = {
      "render_3d(width=800, height=600, eye=None, target=None, up=None, fov=45,\n"
      "          ortho_height=0, color_by='material', mode='solid', background=None,\n"
      "          shadows=True, edges=False, aa_samples=1, universe_depth=-1,\n"
-     "          auxiliary=False) -> {'rgb': ndarray, ...}\n\n"
+     "          auxiliary=False, clips=None) -> {'rgb': ndarray, ...}\n\n"
      "Render the CSG model with libalea's native CPU ray renderer. Set auxiliary\n"
-     "to also return depth, cell_ids, material_ids, and world-space normals."},
+     "to also return depth, cell_ids, material_ids, and world-space normals.\n"
+     "clips contains (nx, ny, nz, d) planes retaining n.x + d >= 0."},
 
     /* Slice curves API (for matplotlib) */
     {"get_slice_curves_z", (PyCFunction)AleaTHORSystem_get_slice_curves_z, METH_VARARGS | METH_KEYWORDS,

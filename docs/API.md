@@ -501,7 +501,9 @@ For most use cases, prefer `model.cells.filter(material=...)` etc., which return
 model.extract_universe(universe_id: int) -> Model
 ```
 
-Extract a universe and all universes it references into a new `Model`.
+Extract a universe and its fill/lattice descendants into a new `Model`. The
+requested universe becomes the extracted model's root universe, so all normal
+queries and plots use that universe's local coordinate system.
 
 ### model.extract_region
 
@@ -598,6 +600,12 @@ when the viewer control still says `"curves"` or `"boundary"`. This prevents a
 large-model label toggle from materializing tens of thousands of curves or a
 full viewport boundary map. Results are cached on the supplied grid, so repeat
 presentation toggles do not repeat provenance queries.
+
+The interactive viewer uses `"sparse"` as its default surface-label placement.
+Its Labels panel exposes one immediate **Surface labels** toggle; the
+analytical and fully traced methods remain available under **Advanced surface
+placement**. The lower-level `model.slice.surface_labels()` API keeps
+`"curves"` as its compatibility default.
 
 `method="boundary"` adds `'edge_count'` to each label: the number of grid edges
 in the labelled arc. `method="sparse"` reports its sampled support estimate in
@@ -748,10 +756,15 @@ plot_slice_filled(
     overlay_vmin=None, overlay_vmax=None,
     overlay_label: str = None,
     contour_by: str = 'cell',
+    color_mapper: ColorMapper = None,
 ) -> Axes
 ```
 
 Grid-based filled plot with contour lines. The recommended way to visualize geometry slices. Low-level grids natively support `color_by="cell"` and `color_by="material"`; derived fields such as density and universe are added automatically by `model.plot()`. `model.plot()` retains categorical cell/material/universe/fill colors for the lifetime of a model, including across slice positions and `plot_views()` calls. Use `show_legend=True` for categorical colors and `show_colorbar=True` for continuous colors.
+
+Every model owns one `aleathor.colors.ColorMapper`, shared by `model.plot()`, ray plots, the
+2D viewer, and native 3D rendering. Pass that mapper explicitly only when
+using the low-level `plot_slice_filled()` function without a model.
 
 ### plot_ray_path
 
@@ -1620,6 +1633,13 @@ class Universe:
 `Universe` is a live model-bound view, including for imported models. Its
 `plot()` method uses local universe coordinates; a universe reused in multiple
 fills or lattice elements has no single implicit world-space placement.
+
+```python
+# Plot z=0 in universe 7's own coordinate system, independently of placement.
+model.get_universe(7).plot(
+    axis="z", value=0.0, bounds=(-2, 2, -2, 2)
+)
+```
 
 ---
 

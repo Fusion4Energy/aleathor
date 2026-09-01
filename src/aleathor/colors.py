@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: EUPL-1.2
 
-"""Color mapping for viewer render results."""
+"""Shared color mapping for plots, renderers, and interactive viewers."""
 
 from __future__ import annotations
 
@@ -29,6 +29,9 @@ _COLOR_BY_GRID_KEYS = {
     "universe": "universe_ids",
     "fill": "fill_universe_ids",
     "importance": "importances",
+    "importance:neutron": "importance_neutron",
+    "importance:photon": "importance_photon",
+    "importance:electron": "importance_electron",
 }
 
 _ALIASES = {
@@ -47,9 +50,18 @@ _ALIASES = {
     "fill_universe": "fill",
     "importance": "importance",
     "importances": "importance",
+    "importance:neutron": "importance:neutron",
+    "importance:photon": "importance:photon",
+    "importance:electron": "importance:electron",
+    "imp_n": "importance:neutron",
+    "imp_p": "importance:photon",
+    "imp_e": "importance:electron",
 }
 
-_CONTINUOUS = {"density", "importance"}
+_CONTINUOUS = {
+    "density", "importance", "importance:neutron", "importance:photon",
+    "importance:electron",
+}
 
 # Keep this public: the Panel colorbar must use the same gradient as the
 # renderer's RGBA image rather than a look-alike palette defined in CSS.
@@ -88,13 +100,17 @@ def _tab_colors() -> List[RGBA]:
         (148, 103, 189), (140, 86, 75), (227, 119, 194), (127, 127, 127),
         (188, 189, 34), (23, 190, 207), (174, 199, 232), (255, 187, 120),
         (152, 223, 138), (255, 152, 150), (197, 176, 213), (196, 156, 148),
-        (247, 182, 210), (199, 199, 199), (219, 219, 141), (158, 218, 229),
+        (102, 194, 165), (252, 141, 98), (141, 160, 203), (231, 138, 195),
+        (166, 216, 84), (255, 217, 47), (229, 196, 148), (179, 179, 179),
+        (51, 160, 44), (251, 154, 153), (94, 79, 162), (153, 153, 51),
+        (102, 51, 0), (0, 128, 128), (220, 20, 60), (65, 105, 225),
     ]
     return [(r, g, b, 255) for r, g, b in base]
 
 
 # Built once; the palette is constant at runtime.
-_PALETTE = _tab_colors()
+DEFAULT_CATEGORICAL_PALETTE = tuple(_tab_colors())
+_PALETTE = DEFAULT_CATEGORICAL_PALETTE
 
 # Reserved colors for special ids (never consume a palette slot).
 _VOID_COLOR: RGBA = (235, 235, 235, 255)   # id < 0
@@ -126,7 +142,8 @@ def _grid_shape(grid: Dict[str, Any]) -> Tuple[int, int]:
 
 def ensure_cell_fields(model, grid: Dict[str, Any]) -> None:
     """Add derived fields by looking up each distinct cell only once."""
-    required = ("densities", "universe_ids", "fill_universe_ids", "importances")
+    required = ("densities", "universe_ids", "fill_universe_ids", "importances",
+                "importance_neutron", "importance_photon", "importance_electron")
     if all(key in grid for key in required):
         return
     cell_ids = grid.get("cell_ids")
@@ -137,7 +154,10 @@ def ensure_cell_fields(model, grid: Dict[str, Any]) -> None:
     densities = np.zeros(unique.size, dtype=float)
     universe_ids = np.full(unique.size, -1, dtype=np.intc)
     fill_ids = np.zeros(unique.size, dtype=np.intc)
-    importances = np.zeros(unique.size, dtype=float)
+    importances = {
+        particle: np.zeros(unique.size, dtype=float)
+        for particle in ("neutron", "photon", "electron")
+    }
     for index, cell_id in enumerate(unique):
         if cell_id < 0:
             continue
@@ -146,13 +166,16 @@ def ensure_cell_fields(model, grid: Dict[str, Any]) -> None:
             densities[index] = getattr(cell, "density", 0.0)
             universe_ids[index] = getattr(cell, "universe", -1)
             fill_ids[index] = getattr(cell, "fill", 0) or 0
-            importances[index] = cell.importance["neutron"]
+            for particle in importances:
+                importances[particle][index] = cell.importance[particle]
         except KeyError:
             continue
     grid.setdefault("densities", densities[inverse])
     grid.setdefault("universe_ids", universe_ids[inverse])
     grid.setdefault("fill_universe_ids", fill_ids[inverse])
-    grid.setdefault("importances", importances[inverse])
+    grid.setdefault("importances", importances["neutron"][inverse])
+    for particle, values in importances.items():
+        grid.setdefault(f"importance_{particle}", values[inverse])
 
 
 def _ensure_color_fields(model, grid: Dict[str, Any]) -> None:
@@ -182,9 +205,9 @@ class ColorMapper:
         color_by: Optional[str] = "material",
     ) -> Tuple[np.ndarray, List[LegendEntry]]:
         color_by = normalize_color_by(color_by)
-        if color_by not in ("cell", "material"):
-            _ensure_color_fields(model, grid)
         key = _COLOR_BY_GRID_KEYS[color_by]
+        if key not in grid and color_by not in ("cell", "material"):
+            _ensure_color_fields(model, grid)
         # Convert the list field to an ndarray once and cache it back into the
         # grid so the contour pass reuses it instead of re-converting.
         values = grid[key]
@@ -226,6 +249,59 @@ class ColorMapper:
         if color_by in _CONTINUOUS:
             raise ValueError("continuous quantities do not have one identifier colour")
         return self._color_for(color_by, int(value))
+
+    def register_ids(self, color_by: str, values: Iterable[int]) -> None:
+        """Pre-register categorical IDs in deterministic numeric order.
+
+        Registration is proportional to the number of distinct identifiers,
+        not the size of a rendered grid. Existing assignments are retained so
+        this is also safe to call after a model has been displayed.
+        """
+        color_by = normalize_color_by(color_by)
+        if color_by in _CONTINUOUS:
+            raise ValueError("continuous quantities do not have identifier colours")
+        self._registry.setdefault(color_by, {})
+        for value in sorted({int(value) for value in values}):
+            self._color_for(color_by, value)
+
+    def colors_for(self, color_by: str, values: Iterable[int]) -> List[RGBA]:
+        """Return stable categorical colors for several identifiers."""
+        color_by = normalize_color_by(color_by)
+        if color_by in _CONTINUOUS:
+            raise ValueError("continuous quantities do not have identifier colours")
+        return [self._color_for(color_by, int(value)) for value in values]
+
+    def matplotlib_colors(self, color_by: str, values: Iterable[int]) -> list:
+        """Return categorical colors as Matplotlib-compatible float tuples."""
+        return [tuple(channel / 255.0 for channel in color)
+                for color in self.colors_for(color_by, values)]
+
+    def native_colors(self, color_by: str, values: Iterable[int]) -> list:
+        """Return ``(id, r, g, b)`` entries accepted by the native renderer."""
+        entries = []
+        for value in values:
+            identifier = int(value)
+            red, green, blue, _ = self.color_for(color_by, identifier)
+            entries.append((identifier, red / 255.0, green / 255.0,
+                            blue / 255.0))
+        return entries
+
+    def continuous_colors(self, values: Iterable[float]) -> list:
+        """Return colors from the shared continuous gradient for scalars."""
+        data = np.asarray(list(values), dtype=float).reshape(1, -1)
+        if data.size == 0:
+            return []
+        image, _ = self._continuous(data)
+        return [tuple(channel / 255.0 for channel in color)
+                for color in image[0]]
+
+    def matplotlib_colormap(self):
+        """Build Matplotlib's scalar colormap from the shared gradient."""
+        from matplotlib.colors import LinearSegmentedColormap
+
+        colors = [tuple(channel / 255.0 for channel in color)
+                  for color in CONTINUOUS_COLOR_STOPS]
+        return LinearSegmentedColormap.from_list("aleathor", colors)
 
     def apply_errors(self, image: np.ndarray, grid: Dict[str, Any]) -> np.ndarray:
         errors = grid.get("errors")
@@ -312,3 +388,58 @@ class ColorMapper:
                 LegendEntry(value=vmax, label=f"{vmax:g}", color=endpoint_colours[1]),
             ]
         return image, legend
+
+
+def model_color_mapper(model) -> ColorMapper:
+    """Return the one color mapper retained for a model's full lifetime.
+
+    Plotting functions, 2D viewers, ray views, and the native 3D renderer all
+    use this accessor so an identifier cannot change color between systems.
+    Lightweight model-like test doubles are supported as long as attributes
+    can be assigned; immutable objects receive an uncached mapper.
+    """
+    mapper = getattr(model, "_color_mapper", None)
+    if mapper is None:
+        mapper = ColorMapper()
+        try:
+            model._color_mapper = mapper
+        except (AttributeError, TypeError):
+            pass
+    return mapper
+
+
+def initialize_model_color_mapper(model) -> ColorMapper:
+    """Create and deterministically seed a model's shared categorical mapper.
+
+    Loaded native systems expose a compact identifier scan that crosses the
+    Python/C boundary once. The fallback supports older extension builds while
+    retaining one metadata pass over the cells.
+    """
+    mapper = model_color_mapper(model)
+    system = getattr(model, "_sys", None)
+    if system is None:
+        return mapper
+
+    identifier_scan = getattr(system, "_color_identifiers", None)
+    if identifier_scan is not None:
+        identifiers = identifier_scan()
+    else:
+        identifiers = {
+            "cell": set(), "material": set(), "universe": set(), "fill": set(),
+        }
+        for index in range(system.cell_count):
+            info = system.get_cell_by_index(index)
+            identifiers["cell"].add(info["cell_id"])
+            identifiers["material"].add(info["material_id"])
+            identifiers["universe"].add(info["universe_id"])
+            fill = info.get("fill_universe", 0)
+            if fill > 0:
+                identifiers["fill"].add(fill)
+            identifiers["fill"].update(
+                value for value in (info.get("lat_fill") or ()) if value > 0)
+        for index in range(system.material_count()):
+            identifiers["material"].add(system.material_get_id(index))
+
+    for color_by in ("cell", "material", "universe", "fill"):
+        mapper.register_ids(color_by, identifiers[color_by])
+    return mapper

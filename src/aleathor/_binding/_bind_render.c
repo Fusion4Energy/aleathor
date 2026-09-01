@@ -26,6 +26,62 @@ static int render_parse_vec3(PyObject* object, const char* name, double out[3]) 
     return 1;
 }
 
+static int render_parse_clips(PyObject* object, render_config_t* config) {
+    if (!object || object == Py_None) return 0;
+    PyObject* planes = PySequence_Fast(
+        object, "clips must be a sequence of (nx, ny, nz, d) planes");
+    if (!planes) return -1;
+    const Py_ssize_t count = PySequence_Fast_GET_SIZE(planes);
+    if (count > RENDER_MAX_CLIPS) {
+        Py_DECREF(planes);
+        PyErr_Format(PyExc_ValueError, "at most %d clip planes are supported",
+                     RENDER_MAX_CLIPS);
+        return -1;
+    }
+    for (Py_ssize_t index = 0; index < count; ++index) {
+        PyObject* entry = PySequence_Fast(
+            PySequence_Fast_GET_ITEM(planes, index),
+            "each clip plane must contain nx, ny, nz, and d");
+        if (!entry) {
+            Py_DECREF(planes);
+            return -1;
+        }
+        if (PySequence_Fast_GET_SIZE(entry) != 4) {
+            Py_DECREF(entry);
+            Py_DECREF(planes);
+            PyErr_SetString(PyExc_ValueError,
+                            "each clip plane must contain four values");
+            return -1;
+        }
+        double values[4];
+        for (int component = 0; component < 4; ++component)
+            values[component] = PyFloat_AsDouble(
+                PySequence_Fast_GET_ITEM(entry, component));
+        Py_DECREF(entry);
+        if (PyErr_Occurred()) {
+            Py_DECREF(planes);
+            return -1;
+        }
+        const double length = sqrt(values[0] * values[0] +
+                                   values[1] * values[1] +
+                                   values[2] * values[2]);
+        if (!isfinite(length) || length <= 1e-15 || !isfinite(values[3])) {
+            Py_DECREF(planes);
+            PyErr_SetString(PyExc_ValueError,
+                            "clip plane values must be finite and the normal non-zero");
+            return -1;
+        }
+        render_clip_plane_t* clip = &config->clips[index];
+        clip->normal[0] = values[0] / length;
+        clip->normal[1] = values[1] / length;
+        clip->normal[2] = values[2] / length;
+        clip->d = values[3] / length;
+    }
+    config->num_clips = (int)count;
+    Py_DECREF(planes);
+    return 0;
+}
+
 static int render_dict_add_array_copy(PyObject* dictionary, const char* key,
                                       const void* values, int ndim,
                                       const npy_intp* dimensions, int typenum) {
@@ -50,6 +106,81 @@ static int render_color_mode(const char* value, render_color_mode_t* out) {
     return 0;
 }
 
+static int render_python_color_id_compare(const void* left, const void* right) {
+    const render_color_entry_t* a = left;
+    const render_color_entry_t* b = right;
+    return (a->id > b->id) - (a->id < b->id);
+}
+
+static int render_parse_custom_colors(PyObject* object, render_config_t* config) {
+    if (!object || object == Py_None) return 0;
+    PyObject* entries = PySequence_Fast(
+        object, "custom_colors must be a sequence of (id, r, g, b) entries");
+    if (!entries) return -1;
+    Py_ssize_t count = PySequence_Fast_GET_SIZE(entries);
+    if (count > INT_MAX) {
+        Py_DECREF(entries);
+        PyErr_SetString(PyExc_OverflowError, "too many custom color entries");
+        return -1;
+    }
+    if (count > 0) {
+        config->custom_colors = calloc((size_t)count, sizeof(render_color_entry_t));
+        if (!config->custom_colors) {
+            Py_DECREF(entries);
+            PyErr_NoMemory();
+            return -1;
+        }
+    }
+    config->num_custom_colors = (int)count;
+    for (Py_ssize_t index = 0; index < count; ++index) {
+        PyObject* entry = PySequence_Fast(
+            PySequence_Fast_GET_ITEM(entries, index),
+            "each custom color must be an (id, r, g, b) sequence");
+        if (!entry) {
+            Py_DECREF(entries);
+            return -1;
+        }
+        if (PySequence_Fast_GET_SIZE(entry) != 4) {
+            Py_DECREF(entry);
+            Py_DECREF(entries);
+            PyErr_SetString(PyExc_ValueError,
+                            "each custom color must contain id, r, g, and b");
+            return -1;
+        }
+        long identifier = PyLong_AsLong(PySequence_Fast_GET_ITEM(entry, 0));
+        double channels[3];
+        for (int channel = 0; channel < 3; ++channel)
+            channels[channel] = PyFloat_AsDouble(
+                PySequence_Fast_GET_ITEM(entry, channel + 1));
+        Py_DECREF(entry);
+        if (PyErr_Occurred()) {
+            Py_DECREF(entries);
+            return -1;
+        }
+        if (identifier < INT_MIN || identifier > INT_MAX ||
+            !isfinite(channels[0]) || !isfinite(channels[1]) ||
+            !isfinite(channels[2]) || channels[0] < 0.0 || channels[0] > 1.0 ||
+            channels[1] < 0.0 || channels[1] > 1.0 ||
+            channels[2] < 0.0 || channels[2] > 1.0) {
+            Py_DECREF(entries);
+            PyErr_SetString(PyExc_ValueError,
+                            "custom color ids must fit int and RGB values must be in [0, 1]");
+            return -1;
+        }
+        render_color_entry_t* color = &config->custom_colors[index];
+        color->id = (int)identifier;
+        color->r = (float)channels[0];
+        color->g = (float)channels[1];
+        color->b = (float)channels[2];
+    }
+    Py_DECREF(entries);
+    if (config->num_custom_colors > 1)
+        qsort(config->custom_colors, (size_t)config->num_custom_colors,
+              sizeof(render_color_entry_t), render_python_color_id_compare);
+    config->custom_colors_sorted = 1;
+    return 0;
+}
+
 static int render_mode(const char* value, render_mode_t* out) {
     if (strcmp(value, "solid") == 0) *out = RENDER_MODE_SOLID;
     else if (strcmp(value, "xray") == 0) *out = RENDER_MODE_XRAY;
@@ -66,22 +197,26 @@ static int render_mode(const char* value, render_mode_t* out) {
 
 static PyObject* AleaTHORSystem_render_3d(AleaTHORSystemObject* self,
                                            PyObject* args, PyObject* kwds) {
-    int width = 800, height = 600, shadows = 1, edges = 0, aa_samples = 1;
+    int width = 800, height = 600, shadows = 0, edges = 0, aa_samples = 1;
     int universe_depth = -1, auxiliary = 0;
     double fov = RENDER_DEFAULT_FOV, ortho_height = 0.0;
+    double xray_density_scale = 0.1;
     const char* color_by = "material";
     const char* mode = "solid";
     PyObject *eye = NULL, *target = NULL, *up = NULL, *background = NULL;
+    PyObject *custom_colors = NULL, *clips = NULL;
     static char* kwlist[] = {
         "width", "height", "eye", "target", "up", "fov", "ortho_height",
         "color_by", "mode", "background", "shadows", "edges", "aa_samples",
-        "universe_depth", "auxiliary", NULL
+        "universe_depth", "auxiliary", "xray_density_scale", "custom_colors",
+        "clips", NULL
     };
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|iiOOOddssOppiip", kwlist,
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|iiOOOddssOppiipdOO", kwlist,
                                      &width, &height, &eye, &target, &up, &fov,
                                      &ortho_height, &color_by, &mode, &background,
                                      &shadows, &edges, &aa_samples, &universe_depth,
-                                     &auxiliary))
+                                     &auxiliary, &xray_density_scale, &custom_colors,
+                                     &clips))
         return NULL;
     if (!self->sys) {
         PyErr_SetString(PyExc_RuntimeError, "System not initialized");
@@ -90,6 +225,11 @@ static PyObject* AleaTHORSystem_render_3d(AleaTHORSystemObject* self,
     if (width < 1 || height < 1 || aa_samples < 1 || aa_samples > RENDER_MAX_AA) {
         PyErr_Format(PyExc_ValueError, "width and height must be positive; aa_samples must be in [1, %d]",
                      RENDER_MAX_AA);
+        return NULL;
+    }
+    if (!isfinite(xray_density_scale) || xray_density_scale < 0.0) {
+        PyErr_SetString(PyExc_ValueError,
+                        "xray_density_scale must be finite and non-negative");
         return NULL;
     }
     if (ensure_query_acceleration(self) < 0) return NULL;
@@ -105,6 +245,11 @@ static PyObject* AleaTHORSystem_render_3d(AleaTHORSystemObject* self,
     config.aa_samples = aa_samples;
     config.universe_depth = universe_depth;
     config.aux_output = auxiliary;
+    config.xray_density_scale = (float)xray_density_scale;
+    if (render_parse_clips(clips, &config) != 0)
+        goto failed_config;
+    if (render_parse_custom_colors(custom_colors, &config) != 0)
+        goto failed_config;
     if (render_color_mode(color_by, &config.color_mode) != 0 ||
         render_mode(mode, &config.render_mode) != 0)
         goto failed_config;

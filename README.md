@@ -107,6 +107,54 @@ Plot a slice:
 model.plot(axis="z", value=0.0, bounds=(-100, 100, -100, 100), color_by="material")
 ```
 
+Open the interactive 2D viewer with a world-space center and an in-plane
+width/height extent:
+
+```python
+view = ath.viewer(
+    model,
+    axis="z",
+    center=(100.0, 200.0, 300.0),
+    extent=(40.0, 20.0),
+)
+view.show()
+```
+
+Coordinate-plane axes display real X/Y/Z values. Arbitrary planes retain
+their plane-local U/V coordinates, referenced to the plane origin. The legacy
+`bounds=(u_min, u_max, v_min, v_max)` input remains accepted.
+The Display controls fill the available horizontal space by default; choose
+**Fixed width** there to set the on-screen plot width in pixels. Its height
+continues to follow the slice aspect ratio.
+
+Open the lightweight Panel 3D viewer in a notebook:
+
+```python
+view = ath.viewer3d(model, width=640, height=480)
+view.show()
+```
+
+The 3D viewer can retain a world-space half-space with a clipping plane:
+
+```python
+clip = ath.ClipPlane(
+    point=(0.0, 0.0, 0.0),
+    normal=(1.0, 0.0, 0.0),
+    keep="positive",
+)
+view = ath.viewer3d(model, clip_planes=(clip,))
+view.show()
+```
+
+Up to 16 clip planes may be supplied; their retained half-spaces are
+intersected. The Panel viewer currently provides a compact editor for the
+first plane, including axis presets and retained-side flipping.
+
+The 3D viewer displays frames from the native exact-CSG ray renderer directly
+in a Panel image pane; it does not use a Bokeh plot or tessellate the geometry.
+Use the camera fields and **Fit model** / **Render** controls to update the
+view. The same facade can be used without a UI through `view.render()`.
+
 Get raw slice data:
 
 ```python
