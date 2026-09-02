@@ -82,7 +82,7 @@ class Viewer3DState:
 
     width: int = 640
     height: int = 480
-    max_pixels: int = 1_000_000
+    max_pixels: Optional[int] = None
     eye: Optional[Vector3] = None
     target: Optional[Vector3] = None
     up: Vector3 = (0.0, 0.0, 1.0)
@@ -99,12 +99,16 @@ class Viewer3DState:
     def render_kwargs(self):
         """Return validated keyword arguments for the native renderer."""
         width, height = int(self.width), int(self.height)
-        max_pixels = int(self.max_pixels)
         if width < 1 or height < 1:
             raise ValueError("width and height must be positive")
-        if max_pixels < 1 or width * height > max_pixels:
-            raise ValueError(
-                f"render size {width}x{height} exceeds max_pixels={max_pixels}")
+        if self.max_pixels is not None:
+            max_pixels = int(self.max_pixels)
+            if max_pixels < 1:
+                raise ValueError("max_pixels must be positive when provided")
+            if width * height > max_pixels:
+                raise ValueError(
+                    f"render size {width}x{height} exceeds "
+                    f"max_pixels={max_pixels}")
         aa_samples = int(self.aa_samples)
         if aa_samples < 1 or aa_samples > 8:
             raise ValueError("aa_samples must be in [1, 8]")

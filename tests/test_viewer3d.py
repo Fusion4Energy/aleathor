@@ -90,6 +90,7 @@ def test_viewer3d_renders_through_native_model_api():
 def test_viewer3d_state_validates_render_budget_and_camera():
     from aleathor.viewer3d import ClipPlane, Viewer3DState
 
+    assert Viewer3DState(width=1280, height=960).render_kwargs()["width"] == 1280
     with pytest.raises(ValueError, match="max_pixels"):
         Viewer3DState(width=20, height=20, max_pixels=399).render_kwargs()
     with pytest.raises(ValueError, match="different"):
