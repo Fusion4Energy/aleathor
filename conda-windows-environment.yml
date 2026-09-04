@@ -6,7 +6,6 @@
 # After activation, build aleathor with:
 #
 #   set CONDA_CLANG=1
-#   set USE_OPENMP=1
 #   python -m pip install --no-build-isolation --no-deps --force-reinstall .
 
 name: aleathor-build
@@ -26,5 +25,4 @@ dependencies:
   - pytest
   - pytest-cov
   - clang_win-64
-  - llvm-openmp
   - jom

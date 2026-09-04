@@ -27,10 +27,6 @@
 #ifdef I
 #undef I
 #endif
-#ifdef _OPENMP
-#include <omp.h>
-#endif
-
 /* Public API headers */
 #include "alea.h"
 #include "alea_mcnp.h"
@@ -44,25 +40,6 @@
 #include "alea_nucdata.h"
 
 #include <signal.h>
-
-/* Force the Python extension itself to reference the OpenMP runtime when it is
- * compiled as an OpenMP build. This makes dependency inspection reliable even
- * if linker behavior around static archives changes. */
-static int aleathor_openmp_max_threads(void) {
-#ifdef _OPENMP
-    return omp_get_max_threads();
-#else
-    return 1;
-#endif
-}
-
-static int aleathor_binding_openmp_enabled(void) {
-#ifdef _OPENMP
-    return 1;
-#else
-    return 0;
-#endif
-}
 
 /* SIGINT cooperative-interruption helpers.
  * While the GIL is released Python cannot run its own SIGINT handler.
@@ -1033,7 +1010,7 @@ static PyMethodDef AleaTHORSystem_methods[] = {
      METH_VARARGS | METH_KEYWORDS,
      "transition_slice_screen_batch(origin, normal, up, bounds, options=None, "
      "requested_workers=0, max_parallel_scratch_bytes=0) -> dict\n\n"
-     "Screen bounded page views with deterministic OpenMP ordinal output."},
+     "Screen bounded page views with deterministic parallel ordinal output."},
 
     /* Grid overlap check */
     {"check_grid_overlaps", (PyCFunction)AleaTHORSystem_check_grid_overlaps,

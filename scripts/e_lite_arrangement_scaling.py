@@ -108,13 +108,10 @@ def main() -> int:
     phase = monotonic()
     model._sys.prepare_query_acceleration()
     emit("queries_prepared", seconds=monotonic() - phase)
-    openmp = {
-        "core_enabled": bool(_alea.OPENMP_ENABLED),
-        "core_max_threads": int(_alea.OPENMP_MAX_THREADS),
-        "binding_enabled": bool(_alea.BINDING_OPENMP_ENABLED),
-        "binding_max_threads": int(_alea.BINDING_OPENMP_MAX_THREADS),
+    parallel = {
+        "max_threads": int(_alea.PARALLEL_MAX_THREADS),
     }
-    emit("native_parallel_build", **openmp,
+    emit("native_parallel_build", **parallel,
          requested_workers=args.workers)
     local_point, _projection = project_receipt_to_plane(model._sys)
     x, y, z = local_point_to_world(model._sys, local_point)
@@ -129,7 +126,7 @@ def main() -> int:
             "max_pages_per_span": args.max_pages_per_span,
             "max_seconds_per_span": args.max_seconds_per_span,
         },
-        "native_parallel_build": openmp,
+        "native_parallel_build": parallel,
         "scales": [],
     }
     exit_code = 0

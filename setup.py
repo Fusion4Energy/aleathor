@@ -14,16 +14,7 @@ import numpy
 
 IS_WINDOWS = sys.platform == "win32"
 IS_MACOS = sys.platform == "darwin"
-USE_OPENMP = os.environ.get("USE_OPENMP", "").strip() == "1"
 CONDA_CLANG = os.environ.get("CONDA_CLANG", "").strip() == "1"
-CONDA_PREFIX = os.environ.get("CONDA_PREFIX", "").strip()
-LIBOMP_PREFIX = os.environ.get("LIBOMP_PREFIX", "").strip() or CONDA_PREFIX
-
-
-def _uses_clang():
-    """Return true when the requested C compiler is a clang frontend."""
-    cc = os.environ.get("CC", "").strip()
-    return CONDA_CLANG or "clang" in Path(cc).name.lower()
 
 if IS_WINDOWS and CONDA_CLANG:
     # Tell setuptools/distutils to use the already-activated conda compiler
@@ -100,31 +91,18 @@ class BuildExtWithLibrary(build_ext):
                     "-File", str(vendor / "build-msvc.ps1"),
                     "RELEASE=1",
                 ]
-            if USE_OPENMP:
-                args.append("USE_OPENMP=1")
-                if CONDA_CLANG:
-                    # clang-cl's supported OpenMP spelling; -fopenmp (bare or
-                    # via /clang:) is dropped in CL mode and loops stay serial.
-                    args.append("OMP_FLAGS=/openmp")
-                print("OpenMP support enabled")
+            args.append("USE_TINYPAR=1")
             args.append("full")
         else:
-            # Build command: always RELEASE=1, optionally USE_OPENMP=1.
-            args = ["make", "RELEASE=1"]
+            # AleaTHOR always enables libalea's native tinypar backend.
+            args = ["make", "RELEASE=1", "USE_TINYPAR=1"]
             # Default to portable builds (safe for pip installs); users who
             # want -march=native can set PORTABLE=0.
             if os.environ.get("PORTABLE", "1").strip() != "0":
                 args.append("PORTABLE=1")
-            if USE_OPENMP:
-                args.append("USE_OPENMP=1")
-                if LIBOMP_PREFIX and "LIBOMP_PREFIX" not in os.environ:
-                    args.append(f"LIBOMP_PREFIX={LIBOMP_PREFIX}")
-                print("OpenMP support enabled")
             args.append("full")
 
         build_env = os.environ.copy()
-        if not USE_OPENMP:
-            build_env.pop("USE_OPENMP", None)
 
         print("libalea build command:", " ".join(args))
         clean_args = args[:-1] + ["clean"]
@@ -152,16 +130,6 @@ class BuildExtWithLibrary(build_ext):
             print("STDOUT:", result.stdout)
             print("STDERR:", result.stderr)
             raise RuntimeError(f"Failed to build C library: {result.stderr}")
-
-        if USE_OPENMP and IS_WINDOWS:
-            output = f"{result.stdout}\n{result.stderr}"
-            expected_flag = "/openmp" if CONDA_CLANG else "/openmp:llvm"
-            if expected_flag not in output:
-                print("STDOUT:", result.stdout)
-                print("STDERR:", result.stderr)
-                raise RuntimeError(
-                    f"OpenMP requested, but libalea build output did not contain {expected_flag}"
-                )
 
         print("C library built successfully")
 
@@ -192,65 +160,13 @@ def get_extension():
         compile_args = ["/std:c11", "/O2"]
         link_args = [f"/WHOLEARCHIVE:{lib_path}"]
         libraries = []  # math is in the MSVC CRT; no -lm
-        if USE_OPENMP:
-            # clang-cl silently drops -fopenmp (bare or via /clang:); /openmp
-            # is its supported alias and lowers pragmas into __kmpc_* calls.
-            compile_args.append("/openmp" if CONDA_CLANG else "/openmp:llvm")
-            if LIBOMP_PREFIX:
-                omp_prefix = Path(LIBOMP_PREFIX)
-                omp_import_lib = None
-                omp_includes = [
-                    omp_prefix / "Library" / "include",
-                    omp_prefix / "include",
-                ]
-                omp_libs = [
-                    omp_prefix / "Library" / "lib",
-                    omp_prefix / "lib",
-                ]
-                for omp_include in omp_includes:
-                    if omp_include.exists():
-                        include_dirs.append(str(omp_include))
-                        break
-                for omp_lib in omp_libs:
-                    if omp_lib.exists():
-                        library_dirs.append(str(omp_lib))
-                        break
-                if library_dirs[-1] != "csrc/libalea/bin":
-                    import_libs = [
-                        Path(library_dirs[-1]) / "libomp.lib",
-                        Path(library_dirs[-1]) / "libomp140.x86_64.lib",
-                        Path(library_dirs[-1]) / "omp.lib",
-                    ]
-                    for import_lib in import_libs:
-                        if import_lib.exists():
-                            link_args.append(str(import_lib))
-                            omp_import_lib = import_lib
-                            break
-                    else:
-                        if CONDA_CLANG:
-                            raise RuntimeError(
-                                f"OpenMP requested, but no libomp import library was found in {library_dirs[-1]}"
-                            )
-                        libraries.append("libomp")
-                else:
-                    if CONDA_CLANG:
-                        raise RuntimeError(
-                            f"OpenMP requested, but no OpenMP library directory was found under {omp_prefix}"
-                        )
-                    libraries.append("libomp")
-                if omp_import_lib:
-                    print(f"Windows OpenMP import library: {omp_import_lib}")
     elif IS_MACOS:
         # Apple ld64 does not support --whole-archive; use -force_load.
         compile_args = ["-std=c11", "-O2"]
         link_args = [f"-Wl,-force_load,{lib_path}"]
         libraries = ["m"]
-        if USE_OPENMP:
-            compile_args.extend(["-Xpreprocessor", "-fopenmp"])
-            if LIBOMP_PREFIX:
-                compile_args.append(f"-I{LIBOMP_PREFIX}/include")
-                link_args.append(f"-L{LIBOMP_PREFIX}/lib")
-            libraries.append("omp")
+        compile_args.append("-pthread")
+        link_args.append("-pthread")
     else:
         compile_args = ["-std=c11", "-O2"]
         link_args = [
@@ -259,14 +175,8 @@ def get_extension():
             "-Wl,--no-whole-archive",
         ]
         libraries = ["m"]
-        if USE_OPENMP:
-            compile_args.append("-fopenmp")
-            link_args.append("-fopenmp")
-            if LIBOMP_PREFIX:
-                compile_args.append(f"-I{LIBOMP_PREFIX}/include")
-                link_args.append(f"-L{LIBOMP_PREFIX}/lib")
-            if _uses_clang():
-                libraries.append("omp")
+        compile_args.append("-pthread")
+        link_args.append("-pthread")
 
     return Extension(
         name="_alea",

@@ -13,6 +13,14 @@ from pathlib import Path
 import pytest
 
 
+def test_native_parallel_capability_constants():
+    import _alea
+
+    assert _alea.PARALLEL_BACKEND == "tinypar"
+    assert _alea.PARALLEL_MAX_THREADS >= 1
+    assert not hasattr(_alea, "PARALLEL_ENABLED")
+
+
 # =========================================================================
 # slicing module
 # =========================================================================

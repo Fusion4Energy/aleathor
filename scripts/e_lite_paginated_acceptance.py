@@ -53,9 +53,9 @@ def main() -> int:
     parser.add_argument("--resume", action="store_true",
                         help="resume the last page checkpoint and skip coarse screening")
     parser.add_argument("--workers", type=int, default=1,
-                        help="requested OpenMP verification workers")
+                        help="requested parallel verification workers")
     parser.add_argument("--parallel-scratch-mib", type=int, default=320,
-                        help="aggregate OpenMP scratch ceiling in MiB")
+                        help="aggregate parallel scratch ceiling in MiB")
     args = parser.parse_args()
     if (args.batch_size < 1 or args.max_batches < 0 or args.workers < 1 or
             args.parallel_scratch_mib < 1):

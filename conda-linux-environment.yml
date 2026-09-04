@@ -7,10 +7,6 @@
 #
 #   python -m pip install -e .
 #
-# OpenMP:
-#
-#   USE_OPENMP=1 python -m pip install -e .
-
 name: aleathor-build
 channels:
   - conda-forge
@@ -24,4 +20,3 @@ dependencies:
   - pytest
   - make
   - c-compiler
-  - llvm-openmp

@@ -956,7 +956,7 @@ seeded two-dimensional Sobol sequence. `ray_sampling="custom"` uses
 the unit face; the same pattern is scaled into every transverse voxel-face
 tile. `ray_directions` selects any nonempty subset of `("x", "y", "z")`.
 Segment track lengths are split at mesh planes and normalized into voxel
-material and cell fractions. OpenMP builds process independent columns in
+material and cell fractions. Threaded builds process independent columns in
 parallel; results are deterministic across worker counts. Streaming visitors
 are not yet supported for ray sampling.
 
@@ -1137,8 +1137,8 @@ Find empty space in the geometry using octree decomposition. Identifies axis-ali
 
 Use `bounds` for an axis-aligned bbox. Use `region` to supply an existing finite CSG region, such as `-outer_box` or `-outer_sphere`; this lets void merging reuse that region instead of generating a new box clip.
 
-Octree classification uses bounded OpenMP workers when the installed extension
-was built with OpenMP. `workers=0` requests the runtime maximum and `workers=1`
+Octree classification uses bounded tinypar workers. `workers=0` requests the
+backend maximum and `workers=1`
 forces serial classification. A zero `max_parallel_scratch_bytes` also forces
 the serial path. Candidate ordering and CSG construction remain serial, so
 parallel scheduling does not change generated boxes, surfaces, or later cell

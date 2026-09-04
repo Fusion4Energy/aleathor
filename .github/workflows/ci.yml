@@ -101,22 +101,8 @@ jobs:
           pytest tests -v
 
   test-conda:
-    name: conda (${{ matrix.platform }}, openmp=${{ matrix.openmp }})
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: windows
-            runner: windows-latest
-            environment-file: conda-windows-environment.yml
-            openmp: "0"
-            conda-clang: "1"
-          - platform: windows
-            runner: windows-latest
-            environment-file: conda-windows-environment.yml
-            openmp: "1"
-            conda-clang: "1"
+    name: conda toolchain (windows)
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
         with:
@@ -124,42 +110,23 @@ jobs:
       - uses: conda-incubator/setup-miniconda@v4
         with:
           miniforge-version: latest
-          environment-file: ${{ matrix.environment-file }}
+          environment-file: conda-windows-environment.yml
           activate-environment: aleathor-build
           auto-activate: false
           conda-remove-defaults: true
       - name: Show conda environments
         run: conda info --envs
       - name: Install and test
-        if: matrix.platform != 'windows'
-        shell: bash -el {0}
-        env:
-          CONDA_CLANG: ${{ matrix.conda-clang }}
-        run: |
-          if [ "${{ matrix.openmp }}" = "1" ]; then
-            export USE_OPENMP=1
-          fi
-          python -m pip install -e ".[test]"
-          python -c "import _alea; print(_alea.__file__)"
-          python -m pytest tests -v
-      - name: Install and test
-        if: matrix.platform == 'windows'
         shell: pwsh
         env:
-          CONDA_CLANG: ${{ matrix.conda-clang }}
+          CONDA_CLANG: "1"
         run: |
           (& conda "shell.powershell" "hook") | Out-String | Invoke-Expression
           conda activate aleathor-build
-
-          if ("${{ matrix.openmp }}" -eq "1") {
-            $env:USE_OPENMP = "1"
-          } else {
-            Remove-Item Env:USE_OPENMP -ErrorAction SilentlyContinue
-          }
 
           python -c "import os, sys, shutil; print(sys.executable); print(os.environ.get('CONDA_PREFIX')); print(shutil.which('clang-cl')); print(shutil.which('llvm-lib')); print(shutil.which('lld-link')); print(shutil.which('jom'))"
           # All dependencies are provided by conda-forge.  Avoid pip build
           # isolation and dependency resolution, which would contact PyPI.
           python -m pip install --no-build-isolation --no-deps --force-reinstall .
-          python -c "import aleathor, _alea; print(aleathor.__file__); print(_alea.__file__); assert aleathor.HAS_NATIVE; assert _alea.OPENMP_ENABLED == ${{ matrix.openmp }}"
+          python -c "import aleathor, _alea; print(aleathor.__file__); print(_alea.__file__); assert aleathor.HAS_NATIVE; assert _alea.PARALLEL_MAX_THREADS >= 1"
           python -m pytest tests -v

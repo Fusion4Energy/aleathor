@@ -644,7 +644,7 @@ if (navigator.clipboard && window.isSecureContext) {
             _number_widget(vm, "diagnostic_arrangement_subdivision_depth", "Full-view subdivision depth"),
             _number_widget(vm, "diagnostic_max_curves_per_tile", "Curves per critical tile"),
             _number_widget(vm, "diagnostic_critical_scratch_bytes", "Critical scratch bytes"),
-            _number_widget(vm, "diagnostic_max_workers", "OpenMP worker cap"),
+            _number_widget(vm, "diagnostic_max_workers", "Parallel worker cap"),
             _number_widget(vm, "diagnostic_parallel_scratch_bytes", "Aggregate parallel scratch bytes"),
             _number_widget(vm, "diagnostic_checkpoint_autosave_seconds", "Checkpoint autosave interval (s)"),
             _number_widget(vm, "diagnostic_deep_max_pixels", "Deep-scan max pixels"),

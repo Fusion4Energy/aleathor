@@ -1646,7 +1646,7 @@ class VoidApi:
                  ) -> 'VoidResult':
         """Find empty space using deterministic, bounded octree decomposition.
 
-        ``workers=0`` requests the OpenMP runtime maximum and ``workers=1``
+        ``workers=0`` requests the parallel backend maximum and ``workers=1``
         forces serial classification. A zero parallel scratch budget also
         selects the serial path. Candidate ordering and CSG materialization
         remain serial so generated surface and cell IDs are deterministic.
@@ -2415,7 +2415,7 @@ class AnalysisApi:
         mismatch rather than raising.
 
         Rounded world-event occurrence reconstruction runs as one bounded
-        native batch. ``workers=0`` uses the OpenMP runtime maximum; pass
+        native batch. ``workers=0`` uses the parallel backend maximum; pass
         ``workers=1`` to force serial execution. The parallel scratch limit
         bounds the number of workers selected for that batch.
         """
@@ -3713,7 +3713,7 @@ class AnalysisApi:
         Concrete universe occurrences are currently discovered from sampled
         page paths, so a completed plan is bounded analytical evidence rather
         than complete occurrence enumeration.
-        All limits, pagination, resume, cancellation, and OpenMP options are
+        All limits, pagination, resume, cancellation, and parallel options are
         forwarded to :meth:`verify_slice_transition_components`. Resource-
         saturated pages are subdivided by default through at most four levels;
         set ``max_subdivision_depth=0`` to retain terminal incomplete pages.

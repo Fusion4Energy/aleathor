@@ -341,13 +341,12 @@ The package uses a custom `setup.py` that:
    library for the active toolchain.
 3. Installs the extension alongside the Python package.
 
-`USE_OPENMP=1` enables OpenMP in both `libalea` and the Python binding. Release
-assets currently include direct Windows MSVC wheels with OpenMP disabled and
-conda Windows wheels with OpenMP enabled.
+Aleathor always enables libalea's bundled native tinypar worker backend. The
+Python binding does not link a separate parallel runtime.
 
 Void generation prepares hierarchy caches on the caller thread, constructs a
 stable octree frontier in octant order, and classifies complete frontier
-subtrees with bounded OpenMP workers. Candidate collection and CSG
+subtrees with bounded parallel workers. Candidate collection and CSG
 materialization remain serial because they append shared nodes, primitives,
 surfaces, and automatic IDs. This split preserves byte-stable result ordering
 and transactional rollback independently of worker scheduling.

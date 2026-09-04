@@ -7,11 +7,6 @@
 #
 #   python -m pip install -e .
 #
-# OpenMP uses llvm-openmp from this environment. setup.py defaults
-# LIBOMP_PREFIX to CONDA_PREFIX when USE_OPENMP=1.
-#
-#   USE_OPENMP=1 python -m pip install -e .
-
 name: aleathor-build
 channels:
   - conda-forge
@@ -25,4 +20,3 @@ dependencies:
   - pytest
   - make
   - c-compiler
-  - llvm-openmp

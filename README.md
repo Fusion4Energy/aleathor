@@ -27,9 +27,8 @@ See [Current Status](docs/STATUS.md) for the detailed state of the codebase.
 ## Installation
 
 Windows users can install prebuilt release wheels for Python 3.12, 3.13, and
-3.14. The direct Windows wheels are built with MSVC and OpenMP disabled; the
-conda Windows zip assets include OpenMP-enabled wheels and a matching conda
-runtime environment.
+3.14. Native worker threads are provided by libalea's bundled tinypar backend,
+so no separate parallel runtime is required.
 
 For source installs, clone with submodules:
 
@@ -60,20 +59,18 @@ used by the documentation.
 | Variable | Default | Effect |
 |----------|---------|--------|
 | `PORTABLE` | `1` | When `0`, compile with `-march=native`. Do not distribute wheels built this way. |
-| `USE_OPENMP` | `0` | When `1`, enable OpenMP if the compiler supports it. |
-| `LIBOMP_PREFIX` | unset | Prefix containing `include/` and `lib/` for clang/libomp OpenMP builds. Defaults to `CONDA_PREFIX` when available. |
 | `CONDA_CLANG` | `0` | On Windows, when `1`, build with an activated conda clang-cl toolchain instead of Visual Studio discovery. |
 
 Example:
 
 ```bash
-PORTABLE=0 USE_OPENMP=1 pip install -e .
+PORTABLE=0 pip install -e .
 ```
 
 For a source build from PyPI:
 
 ```bash
-PORTABLE=0 USE_OPENMP=1 pip install --no-binary aleathor aleathor
+PORTABLE=0 pip install --no-binary aleathor aleathor
 ```
 
 ## Quick Start

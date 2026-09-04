@@ -32,15 +32,56 @@ uv run python benchmarks/benchmark_rendering.py \
 ```
 
 Do not compare timings across developer laptops or hosted CI runners: CPU
-model, thread count, BLAS/OpenMP configuration, and thermal state make such
+model, thread count, BLAS/parallel configuration, and thermal state make such
 thresholds noisy. Commit or enforce a baseline only on a pinned performance
 runner. Cross-section plotting is intentionally excluded from this default
 suite because it requires a representative licensed ACE library; add a
 separate data-pinned benchmark when that dataset is available in CI.
 
+## OpenMP versus tinypar 2-D grid comparison
+
+`parallel_slice_grid.py` isolates the native slice-grid stage used by the 2-D
+viewer. It detects an OpenMP build from the legacy capability constants and a
+tinypar build from `PARALLEL_BACKEND`. Each result includes wall time, process
+CPU time, effective CPU-thread utilization, and a checksum of the cell and
+material grids.
+
+Build `main` in a separate worktree so the comparison does not modify it or
+replace the tinypar checkout's extension:
+
+```bash
+git worktree add /tmp/aleathor-openmp main
+git -C /tmp/aleathor-openmp submodule update --init --recursive
+
+python3 -m venv /tmp/aleathor-openmp-venv
+/tmp/aleathor-openmp-venv/bin/pip install --upgrade pip setuptools wheel
+USE_OPENMP=1 /tmp/aleathor-openmp-venv/bin/pip install /tmp/aleathor-openmp
+
+python3 -m venv /tmp/aleathor-tinypar-venv
+/tmp/aleathor-tinypar-venv/bin/pip install --upgrade pip setuptools wheel
+/tmp/aleathor-tinypar-venv/bin/pip install .
+```
+
+Run both from a neutral directory against the same representative model and
+slice. Set the OpenMP count to the tinypar build's reported hardware count:
+
+```bash
+cd /tmp
+OMP_NUM_THREADS=8 /tmp/aleathor-openmp-venv/bin/python \
+  /path/to/aleathor/benchmarks/parallel_slice_grid.py /path/to/model.i \
+  --axis z --value 0 --bounds -100 100 -100 100 --resolution 2000 2000
+
+/tmp/aleathor-tinypar-venv/bin/python \
+  /path/to/aleathor/benchmarks/parallel_slice_grid.py /path/to/model.i \
+  --axis z --value 0 --bounds -100 100 -100 100 --resolution 2000 2000
+```
+
+The two receipts must have the same checksum. Compare median wall time only on
+the same machine, ideally with other CPU-heavy processes stopped.
+
 ## Parallel void generation
 
-Compare serial and bounded OpenMP octree classification on a deterministic
+Compare serial and bounded parallel octree classification on a deterministic
 array of solid spheres:
 
 ```bash
@@ -51,7 +92,7 @@ PYTHONPATH=src python benchmarks/benchmark_void_generation.py \
 The benchmark drops each uncommitted `VoidResult` between repetitions so the
 transactional CSG additions are rolled back. It verifies exact box ordering
 between serial and parallel runs and prints the selected-worker statistics.
-Build AleaTHOR with `USE_OPENMP=1` before testing more than one worker.
+AleaTHOR builds always enable tinypar native worker threads.
 
 ## Large-model geometry diagnostics
 
@@ -96,5 +137,5 @@ PYTHONPATH=src python benchmarks/benchmark_mcnp_lost_particles.py \
   --output /tmp/lost-particle-benchmark.json
 ```
 
-Build AleaTHOR with `USE_OPENMP=1` before comparing multiple workers. As with
+AleaTHOR builds always enable tinypar native worker threads. As with
 the rendering benchmark, compare timings only on the same machine and build.

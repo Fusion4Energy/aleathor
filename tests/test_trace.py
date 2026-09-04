@@ -40,3 +40,23 @@ def test_trace_segments_expose_surface_ids(cell_aware):
 
     assert {11, 22}.issubset(raw_exit_surface_ids)
     assert {11, 22}.issubset(public_exit_surface_ids)
+
+
+def test_trace_many_uses_parallel_compact_batch_with_paths():
+    model = _surface_trace_model()
+    origins = [(-15, 0, 0), (15, 0, 0)]
+    directions = [(1, 0, 0), (-1, 0, 0)]
+
+    traces = model.trace_many(
+        origins, directions, max_distance=30, include_paths=True)
+
+    assert len(traces) == 2
+    assert all(len(trace) == 5 for trace in traces)
+    assert all(segment.path for trace in traces for segment in trace
+               if segment.cell is not None)
+    assert all(entry.cell is not None
+               for trace in traces for segment in trace
+               for entry in segment.path)
+    assert [segment.cell.id if segment.cell else None
+            for segment in traces[0]] == [
+        segment.cell.id if segment.cell else None for segment in traces[1]]

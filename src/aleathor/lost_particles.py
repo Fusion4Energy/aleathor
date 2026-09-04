@@ -834,7 +834,7 @@ def analyze_mcnp_lost_particles(analysis_api: Any,
     """Run focused local transition diagnostics for parsed MCNP loss records.
 
     Occurrence reconstruction is submitted as one bounded native batch.
-    ``workers=0`` uses the OpenMP runtime maximum; use ``workers=1`` for
+    ``workers=0`` uses the parallel backend maximum; use ``workers=1`` for
     explicitly serial execution.
     """
     if isinstance(source, (str, Path)):

@@ -15,157 +15,8 @@ env:
   MPLBACKEND: Agg
 
 jobs:
-  build-conda-windows-openmp:
-    name: conda wheel (windows, py${{ matrix.python-tag }}, openmp=1)
-    runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - python-version: "3.12"
-            python-tag: "3.12"
-          - python-version: "3.13"
-            python-tag: "3.13"
-          - python-version: "3.14"
-            python-tag: "3.14"
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-
-      - uses: conda-incubator/setup-miniconda@v4
-        with:
-          miniforge-version: latest
-          auto-activate: false
-          conda-remove-defaults: true
-
-      - name: Create conda build environment
-        shell: pwsh
-        run: |
-          conda create -y -n aleathor-build -c conda-forge `
-            python=${{ matrix.python-version }} pip setuptools wheel python-build `
-            numpy matplotlib panel bokeh jupyter_bokeh ipykernel pytest `
-            clang_win-64 llvm-openmp jom
-
-      - name: Build and test conda OpenMP wheel
-        shell: pwsh
-        env:
-          CONDA_CLANG: "1"
-          USE_OPENMP: "1"
-          PYTHON_VERSION: ${{ matrix.python-version }}
-          PYTHON_TAG: ${{ matrix.python-tag }}
-        run: |
-          function Get-CondaMarkedValue {
-            param(
-              [string]$Marker,
-              [string[]]$Arguments
-            )
-            $output = & conda run -n aleathor-build @Arguments
-            $line = $output | Where-Object { $_ -like "$Marker=*" } | Select-Object -Last 1
-            if (-not $line) {
-              Write-Host ($output -join "`n")
-              throw "Could not find marker $Marker in conda run output"
-            }
-            return $line.Substring($Marker.Length + 1).Trim()
-          }
-
-          conda run -n aleathor-build python -c "import os; print('USE_OPENMP=' + str(os.environ.get('USE_OPENMP'))); print('CONDA_CLANG=' + str(os.environ.get('CONDA_CLANG'))); print('CONDA_PREFIX=' + str(os.environ.get('CONDA_PREFIX')))"
-
-          $condaPrefix = Get-CondaMarkedValue "ALEATHOR_CONDA_PREFIX" @("python", "-c", "import os; print('ALEATHOR_CONDA_PREFIX=' + os.environ['CONDA_PREFIX'])")
-          $ompLib = "$condaPrefix\Library\lib\libomp.lib"
-          $ompDll = "$condaPrefix\Library\bin\libomp.dll"
-          if (-not (Test-Path $ompLib)) {
-            throw "OpenMP conda build requested, but $ompLib was not found"
-          }
-          if (-not (Test-Path $ompDll)) {
-            throw "OpenMP conda build requested, but $ompDll was not found"
-          }
-          Write-Host "OpenMP import library: $ompLib"
-          Write-Host "OpenMP runtime DLL: $ompDll"
-
-          conda run -n aleathor-build python -m build --wheel --no-isolation
-          Get-ChildItem dist/*.whl | ForEach-Object {
-            $parts = $_.Name.Split("-", 3)
-            Rename-Item $_.FullName -NewName "$($parts[0])-$($parts[1])-1condaopenmp-$($parts[2])"
-          }
-
-          $wheel = Get-ChildItem dist/*.whl | Select-Object -First 1
-          if (-not $wheel) {
-            throw "No wheel was produced in dist/"
-          }
-          Write-Host "Built wheel: $($wheel.FullName)"
-          conda run -n aleathor-build python -m pip install --no-deps --force-reinstall $wheel.FullName
-          $extPath = Get-CondaMarkedValue "ALEATHOR_EXT_PATH" @("python", "-c", "import _alea; print('ALEATHOR_EXT_PATH=' + _alea.__file__)")
-          $openmpEnabled = Get-CondaMarkedValue "ALEATHOR_OPENMP_ENABLED" @("python", "-c", "import _alea; print('ALEATHOR_OPENMP_ENABLED=' + str(_alea.OPENMP_ENABLED))")
-          $openmpMaxThreads = Get-CondaMarkedValue "ALEATHOR_OPENMP_MAX_THREADS" @("python", "-c", "import _alea; print('ALEATHOR_OPENMP_MAX_THREADS=' + str(_alea.OPENMP_MAX_THREADS))")
-          $bindingOpenmpEnabled = Get-CondaMarkedValue "ALEATHOR_BINDING_OPENMP_ENABLED" @("python", "-c", "import _alea; print('ALEATHOR_BINDING_OPENMP_ENABLED=' + str(_alea.BINDING_OPENMP_ENABLED))")
-          $bindingOpenmpMaxThreads = Get-CondaMarkedValue "ALEATHOR_BINDING_OPENMP_MAX_THREADS" @("python", "-c", "import _alea; print('ALEATHOR_BINDING_OPENMP_MAX_THREADS=' + str(_alea.BINDING_OPENMP_MAX_THREADS))")
-          Write-Host "OPENMP_ENABLED=$openmpEnabled"
-          Write-Host "OPENMP_MAX_THREADS=$openmpMaxThreads"
-          Write-Host "BINDING_OPENMP_ENABLED=$bindingOpenmpEnabled"
-          Write-Host "BINDING_OPENMP_MAX_THREADS=$bindingOpenmpMaxThreads"
-          Write-Host "Extension path: $extPath"
-
-          if ($openmpEnabled -ne "1") {
-            throw "OpenMP conda wheel reports libalea OPENMP_ENABLED=$openmpEnabled"
-          }
-          if ($bindingOpenmpEnabled -ne "1") {
-            throw "OpenMP conda wheel reports binding BINDING_OPENMP_ENABLED=$bindingOpenmpEnabled"
-          }
-
-          $deps = (conda run -n aleathor-build llvm-objdump -p "$extPath") -join "`n"
-          Write-Host "Extension DLL dependencies:"
-          ($deps -split "`n" | Where-Object { $_ -match "DLL Name:" }) | ForEach-Object { Write-Host $_ }
-          if ($deps -notmatch "DLL Name:\s+libomp\.dll") {
-            Write-Host $deps
-            throw "OpenMP conda wheel does not depend on libomp.dll"
-          }
-          if ($deps -notmatch "__kmpc_") {
-            Write-Host $deps
-            throw "OpenMP conda wheel links libomp.dll, but does not import compiler-generated __kmpc_* OpenMP calls; libalea parallel regions were not compiled as OpenMP"
-          }
-
-          conda run -n aleathor-build python -m pytest tests -x
-
-          New-Item -ItemType Directory -Force release-assets | Out-Null
-          @(
-            "name: aleathor-runtime",
-            "channels:",
-            "  - conda-forge",
-            "dependencies:",
-            "  - python=$env:PYTHON_VERSION",
-            "  - pip",
-            "  - numpy",
-            "  - matplotlib",
-            "  - llvm-openmp"
-          ) | Set-Content conda-runtime-environment.yml
-
-          $wheelName = $wheel.Name
-          @(
-            "aleathor conda OpenMP wheel (Windows, Python $env:PYTHON_VERSION)",
-            "",
-            "This archive contains a wheel built in a conda environment and a matching runtime environment file.",
-            "Extract this zip first. Do not pass this zip file itself to pip; install the .whl inside it.",
-            "",
-            "Install:",
-            "  conda env create -f conda-runtime-environment.yml",
-            "  conda activate aleathor-runtime",
-            "  python --version",
-            "  python -m pip install .\$wheelName",
-            "",
-            "Verify:",
-            '  python -c "import sys, aleathor, _alea; print(sys.executable); print(sys.version); print(aleathor.__version__); print(_alea.__file__); print(_alea.OPENMP_ENABLED); print(_alea.BINDING_OPENMP_ENABLED)"'
-          ) | Set-Content README.txt
-
-          Compress-Archive -Path dist/*.whl, conda-runtime-environment.yml, README.txt -DestinationPath "release-assets/aleathor-windows-py${env:PYTHON_TAG}-conda-openmp.zip"
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: release-conda-windows-py${{ matrix.python-tag }}-openmp1
-          path: release-assets/*.zip
-
   build-msvc-windows:
-    name: msvc wheel (windows, py${{ matrix.python-version }}, openmp=0)
+    name: msvc wheel (windows, py${{ matrix.python-version }})
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -184,7 +35,6 @@ jobs:
         shell: pwsh
         run: |
           Remove-Item Env:CONDA_CLANG -ErrorAction SilentlyContinue
-          Remove-Item Env:USE_OPENMP -ErrorAction SilentlyContinue
 
           python -m pip install --upgrade pip
           python -m pip install build pytest
@@ -197,17 +47,17 @@ jobs:
           Write-Host "Built wheel: $($wheel.FullName)"
 
           python -m pip install --force-reinstall $wheel.FullName
-          python -c "import sys, aleathor, _alea; print(sys.executable); print(sys.version); print(aleathor.__version__); print(_alea.__file__); print(_alea.OPENMP_ENABLED); print(_alea.BINDING_OPENMP_ENABLED)"
-          python -c "import _alea; assert _alea.OPENMP_ENABLED == 0; assert _alea.BINDING_OPENMP_ENABLED == 0"
+          python -c "import sys, aleathor, _alea; print(sys.executable); print(sys.version); print(aleathor.__version__); print(_alea.__file__); print(_alea.PARALLEL_MAX_THREADS)"
+          python -c "import _alea; assert _alea.PARALLEL_MAX_THREADS >= 1"
           python -m pytest tests -x
 
       - uses: actions/upload-artifact@v7
         with:
-          name: release-msvc-windows-py${{ matrix.python-version }}-openmp0
+          name: release-msvc-windows-py${{ matrix.python-version }}
           path: dist/*.whl
 
   upload-github-release-assets:
-    needs: [build-conda-windows-openmp, build-msvc-windows]
+    needs: [build-msvc-windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write

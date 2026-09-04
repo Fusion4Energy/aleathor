@@ -1395,51 +1395,106 @@ static PyObject* AleaTHORSystem_raycast_hier_fast_batch(AleaTHORSystemObject* se
         PyErr_SetString(PyExc_ValueError, "origins and directions must have shape (n_rays, 3)"); return NULL;
     }
     Py_ssize_t n = PyArray_DIM(origins, 0);
-    alea_raycast_result_t **results = calloc((size_t)n, sizeof(*results));
-    if (!results) { Py_DECREF(origins); Py_DECREF(directions); return PyErr_NoMemory(); }
-    for (Py_ssize_t i = 0; i < n; ++i) {
-        results[i] = alea_raycast_result_create();
-        if (!results[i]) {
-            for (Py_ssize_t j = 0; j < i; ++j) alea_raycast_result_free(results[j]);
-            free(results); Py_DECREF(origins); Py_DECREF(directions); return PyErr_NoMemory();
-        }
-        alea_raycast_result_set_path_capture(results[i], include_paths);
-    }
     double *o = PyArray_DATA(origins), *d = PyArray_DATA(directions);
-    int failed = 0;
+    alea_raycast_batch_result_t* result = alea_raycast_batch_result_create();
+    if (!result) {
+        Py_DECREF(origins); Py_DECREF(directions);
+        return PyErr_NoMemory();
+    }
+    alea_raycast_batch_options_t options = {
+        .struct_size = sizeof(options),
+        .fields = ALEA_RAY_BATCH_MATERIAL | ALEA_RAY_BATCH_DENSITY |
+                  ALEA_RAY_BATCH_SURFACES | ALEA_RAY_BATCH_RESOLUTION_FLAGS |
+                  (include_paths ? ALEA_RAY_BATCH_FULL_PATHS : 0),
+        .projected_depth = -1,
+    };
+    int rc;
     sighandler_func old_sigint = install_sigint();
     Py_BEGIN_ALLOW_THREADS
-    #pragma omp parallel for schedule(dynamic, 8)
-    for (Py_ssize_t i = 0; i < n; ++i) {
-        if (alea_raycast_hier_fast_segments(self->sys, o[3*i], o[3*i+1], o[3*i+2],
-                                             d[3*i], d[3*i+1], d[3*i+2], t_max, results[i]) != 0) {
-            #pragma omp atomic write
-            failed = 1;
-        }
-    }
+    rc = alea_raycast_hier_batch(
+        self->sys, o, d, (size_t)n, t_max, &options, result);
     Py_END_ALLOW_THREADS
     Py_DECREF(origins); Py_DECREF(directions);
-    if (restore_sigint(old_sigint) || failed) {
-        for (Py_ssize_t i = 0; i < n; ++i) alea_raycast_result_free(results[i]);
-        free(results); if (!PyErr_Occurred()) PyErr_SetString(PyExc_RuntimeError, "Batch raycast failed"); return NULL;
+    if (restore_sigint(old_sigint) || rc != 0) {
+        alea_raycast_batch_result_destroy(result);
+        if (!PyErr_Occurred()) PyErr_SetString(PyExc_RuntimeError, alea_error());
+        return NULL;
     }
+
+    const uint64_t* ray_offsets = alea_raycast_batch_ray_offsets(result);
+    const double* enters = alea_raycast_batch_t_enter(result);
+    const double* exits = alea_raycast_batch_t_exit(result);
+    const int32_t* cells = alea_raycast_batch_cell_ids(result);
+    const int32_t* materials = alea_raycast_batch_material_ids(result);
+    const double* densities = alea_raycast_batch_densities(result);
+    const int32_t* enter_surfaces = alea_raycast_batch_enter_surface_ids(result);
+    const int32_t* exit_surfaces = alea_raycast_batch_exit_surface_ids(result);
+    const uint8_t* resolution_flags = alea_raycast_batch_resolution_flags(result);
+    const uint64_t* path_offsets = include_paths
+        ? alea_raycast_batch_segment_path_offsets(result) : NULL;
+    const int32_t* path_cells = include_paths
+        ? alea_raycast_batch_path_cell_ids(result) : NULL;
+    const int32_t* path_materials = include_paths
+        ? alea_raycast_batch_path_material_ids(result) : NULL;
+    const int32_t* path_universes = include_paths
+        ? alea_raycast_batch_path_universe_ids(result) : NULL;
+    const int32_t* path_fills = include_paths
+        ? alea_raycast_batch_path_fill_universes(result) : NULL;
+    const int32_t* path_depths = include_paths
+        ? alea_raycast_batch_path_depths(result) : NULL;
+    const uint8_t* path_lattice = include_paths
+        ? alea_raycast_batch_path_is_lattice(result) : NULL;
+    const double* path_origins = include_paths
+        ? alea_raycast_batch_path_lattice_origins_xyz(result) : NULL;
+    const uint64_t* path_keys = include_paths
+        ? alea_raycast_batch_path_occurrence_keys(result) : NULL;
+
     PyObject *batch = PyList_New(n);
-    if (!batch) { for (Py_ssize_t i = 0; i < n; ++i) alea_raycast_result_free(results[i]); free(results); return NULL; }
+    if (!batch) { alea_raycast_batch_result_destroy(result); return NULL; }
     for (Py_ssize_t i = 0; i < n; ++i) {
-        size_t count = alea_raycast_segment_count(results[i]);
+        size_t count = (size_t)(ray_offsets[i + 1] - ray_offsets[i]);
         PyObject *segments = PyList_New(count);
         if (!segments) { Py_DECREF(batch); batch = NULL; break; }
         for (size_t j = 0; j < count; ++j) {
-            double a,b,rho; int cell,mat,enter,exit;
-            alea_raycast_segment_get(results[i], j, &a, &b, &cell, &mat, &rho, &enter, &exit);
-            uint8_t rflags;
-            if (alea_raycast_segment_resolution_flags(results[i], j, &rflags) != 0) {
-                Py_DECREF(segments); Py_DECREF(batch); batch = NULL;
-                PyErr_SetString(PyExc_RuntimeError, "Failed to read ray segment flags");
-                break;
+            size_t segment_index = (size_t)ray_offsets[i] + j;
+            PyObject *item = Py_BuildValue(
+                "{s:d,s:d,s:i,s:i,s:d,s:i,s:i,s:i}",
+                "t_enter", enters[segment_index],
+                "t_exit", exits[segment_index],
+                "cell_id", cells[segment_index],
+                "material_id", materials[segment_index],
+                "density", densities[segment_index],
+                "enter_surface_id", enter_surfaces[segment_index],
+                "exit_surface_id", exit_surfaces[segment_index],
+                "resolution_flags", resolution_flags[segment_index]);
+            if (item && include_paths) {
+                size_t path_count = (size_t)(
+                    path_offsets[segment_index + 1] - path_offsets[segment_index]);
+                PyObject* path = PyList_New(path_count);
+                if (!path) { Py_DECREF(item); item = NULL; }
+                for (size_t k = 0; item && k < path_count; ++k) {
+                    size_t path_index = (size_t)path_offsets[segment_index] + k;
+                    PyObject* entry = Py_BuildValue(
+                        "{s:i,s:i,s:i,s:i,s:i,s:i,s:(ddd),s:K}",
+                        "cell_id", path_cells[path_index],
+                        "material_id", path_materials[path_index],
+                        "universe_id", path_universes[path_index],
+                        "fill_universe", path_fills[path_index],
+                        "depth", path_depths[path_index],
+                        "is_lattice", (int)path_lattice[path_index],
+                        "lattice_origin", path_origins[3 * path_index],
+                        path_origins[3 * path_index + 1],
+                        path_origins[3 * path_index + 2],
+                        "occurrence_key", (unsigned long long)path_keys[path_index]);
+                    if (!entry) { Py_DECREF(item); item = NULL; break; }
+                    PyList_SET_ITEM(path, k, entry);
+                }
+                if (item && PyDict_SetItemString(item, "path", path) != 0) {
+                    Py_DECREF(item); item = NULL;
+                }
+                Py_XDECREF(path);
             }
-            PyObject *item = Py_BuildValue("{s:d,s:d,s:i,s:i,s:d,s:i,s:i,s:i}", "t_enter",a,"t_exit",b,"cell_id",cell,"material_id",mat,"density",rho,"enter_surface_id",enter,"exit_surface_id",exit,"resolution_flags",rflags);
-            if (!item || (include_paths && raycast_attach_path(item, results[i], j) != 0)) {
+            if (!item) {
                 Py_XDECREF(item);
                 Py_DECREF(segments); Py_DECREF(batch); batch = NULL; break;
             }
@@ -1448,8 +1503,8 @@ static PyObject* AleaTHORSystem_raycast_hier_fast_batch(AleaTHORSystemObject* se
         if (!batch) break;
         PyList_SET_ITEM(batch, i, segments);
     }
-    for (Py_ssize_t i = 0; i < n; ++i) alea_raycast_result_free(results[i]);
-    free(results); return batch;
+    alea_raycast_batch_result_destroy(result);
+    return batch;
 }
 
 /* Copy one compact native field into a NumPy array.  The compact batch result
