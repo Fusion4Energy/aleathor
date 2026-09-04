@@ -179,6 +179,7 @@ typedef struct {
     double *x;
     double *y;
     double *z;
+    double *ray_points;
 } mesh_node_buffers_t;
 
 static void mesh_node_buffers_free(mesh_node_buffers_t *nodes) {
@@ -186,6 +187,7 @@ static void mesh_node_buffers_free(mesh_node_buffers_t *nodes) {
     free(nodes->x);
     free(nodes->y);
     free(nodes->z);
+    free(nodes->ray_points);
     memset(nodes, 0, sizeof(*nodes));
 }
 
@@ -265,6 +267,7 @@ static int mesh_parse_sampling_mode(PyObject *options,
     else if (strcmp(value, "subcell") == 0) *mode = ALEA_MESH_SAMPLE_SUBCELL;
     else if (strcmp(value, "stratified") == 0) *mode = ALEA_MESH_SAMPLE_STRATIFIED;
     else if (strcmp(value, "adaptive") == 0) *mode = ALEA_MESH_SAMPLE_ADAPTIVE;
+    else if (strcmp(value, "ray") == 0) *mode = ALEA_MESH_SAMPLE_RAY;
     else {
         PyErr_Format(PyExc_ValueError, "unsupported mesh sampling mode: %s", value);
         return -1;
@@ -302,6 +305,23 @@ static int mesh_parse_bounds_mode(PyObject *options,
     return 0;
 }
 
+static int mesh_parse_ray_origin_mode(PyObject *options,
+                                      alea_mesh_ray_origin_mode_t *mode) {
+    PyObject *item = PyDict_GetItemString(options, "ray_origin_mode");
+    if (!item) return 0;
+    const char *value = PyUnicode_AsUTF8(item);
+    if (!value) return -1;
+    if (strcmp(value, "grid") == 0) *mode = ALEA_MESH_RAY_ORIGINS_GRID;
+    else if (strcmp(value, "sobol") == 0) *mode = ALEA_MESH_RAY_ORIGINS_SOBOL;
+    else if (strcmp(value, "custom") == 0) *mode = ALEA_MESH_RAY_ORIGINS_CUSTOM;
+    else {
+        PyErr_Format(PyExc_ValueError,
+                     "unsupported ray origin mode: %s", value);
+        return -1;
+    }
+    return 0;
+}
+
 static int mesh_parse_nodes(PyObject *options, const char *name, int expected,
                             double **storage, const double **target) {
     PyObject *item = PyDict_GetItemString(options, name);
@@ -334,6 +354,53 @@ static int mesh_parse_nodes(PyObject *options, const char *name, int expected,
     return 0;
 }
 
+static int mesh_parse_ray_points(PyObject *options, mesh_node_buffers_t *buffers,
+                                 alea_mesh_config_t *cfg) {
+    PyObject *item = PyDict_GetItemString(options, "ray_points");
+    if (!item || item == Py_None) return 0;
+    PyObject *points = PySequence_Fast(item,
+        "ray_points must be a sequence of (u, v) pairs");
+    if (!points) return -1;
+    Py_ssize_t count = PySequence_Fast_GET_SIZE(points);
+    if (count <= 0 || (size_t)count > UINT32_MAX) {
+        Py_DECREF(points);
+        PyErr_SetString(PyExc_ValueError, "ray_points must not be empty");
+        return -1;
+    }
+    double *values = malloc((size_t)count * 2u * sizeof(*values));
+    if (!values) {
+        Py_DECREF(points);
+        PyErr_NoMemory();
+        return -1;
+    }
+    for (Py_ssize_t i = 0; i < count; i++) {
+        PyObject *pair = PySequence_Fast(PySequence_Fast_GET_ITEM(points, i),
+                                         "each ray point must be a (u, v) pair");
+        if (!pair || PySequence_Fast_GET_SIZE(pair) != 2) {
+            Py_XDECREF(pair);
+            free(values);
+            Py_DECREF(points);
+            if (!PyErr_Occurred())
+                PyErr_SetString(PyExc_ValueError,
+                                "each ray point must contain two values");
+            return -1;
+        }
+        values[2 * i] = PyFloat_AsDouble(PySequence_Fast_GET_ITEM(pair, 0));
+        values[2 * i + 1] = PyFloat_AsDouble(PySequence_Fast_GET_ITEM(pair, 1));
+        Py_DECREF(pair);
+        if (PyErr_Occurred()) {
+            free(values);
+            Py_DECREF(points);
+            return -1;
+        }
+    }
+    Py_DECREF(points);
+    buffers->ray_points = values;
+    cfg->ray_points = values;
+    cfg->ray_point_count = (uint32_t)count;
+    return 0;
+}
+
 static int mesh_config_from_dict(PyObject *options, alea_mesh_config_t *cfg,
                                  mesh_node_buffers_t *nodes) {
     if (!PyDict_Check(options)) {
@@ -360,14 +427,28 @@ static int mesh_config_from_dict(PyObject *options, alea_mesh_config_t *cfg,
         mesh_option_uint64(options, "max_total_samples", &cfg->max_total_samples) < 0 ||
         mesh_option_uint64(options, "sampling_seed", &cfg->sampling_seed) < 0 ||
         mesh_option_int(options, "workers", &cfg->workers) < 0 ||
+        mesh_option_int(options, "ray_grid_u", &cfg->ray_grid_u) < 0 ||
+        mesh_option_int(options, "ray_grid_v", &cfg->ray_grid_v) < 0 ||
+        mesh_parse_ray_origin_mode(options, &cfg->ray_origin_mode) < 0 ||
+        mesh_option_uint32(options, "ray_samples", &cfg->ray_samples) < 0 ||
         mesh_option_uint32(options, "fields", &cfg->fields) < 0 ||
         mesh_parse_bounds_mode(options, &cfg->bounds_mode) < 0 ||
         mesh_parse_format(options, &cfg->format) < 0)
         return -1;
 
+    uint32_t ray_directions = cfg->ray_directions;
+    if (mesh_option_uint32(options, "ray_directions", &ray_directions) < 0)
+        return -1;
+    if (ray_directions > UINT8_MAX) {
+        PyErr_SetString(PyExc_ValueError, "ray_directions exceeds uint8 range");
+        return -1;
+    }
+    cfg->ray_directions = (uint8_t)ray_directions;
+
     if (mesh_parse_nodes(options, "x_nodes", cfg->nx, &nodes->x, &cfg->x_nodes) < 0 ||
         mesh_parse_nodes(options, "y_nodes", cfg->ny, &nodes->y, &cfg->y_nodes) < 0 ||
-        mesh_parse_nodes(options, "z_nodes", cfg->nz, &nodes->z, &cfg->z_nodes) < 0)
+        mesh_parse_nodes(options, "z_nodes", cfg->nz, &nodes->z, &cfg->z_nodes) < 0 ||
+        mesh_parse_ray_points(options, nodes, cfg) < 0)
         return -1;
     return 0;
 }
@@ -379,6 +460,7 @@ static const char *mesh_sampling_mode_name(alea_mesh_sampling_mode_t mode) {
         case ALEA_MESH_SAMPLE_SUBCELL: return "subcell";
         case ALEA_MESH_SAMPLE_STRATIFIED: return "stratified";
         case ALEA_MESH_SAMPLE_ADAPTIVE: return "adaptive";
+        case ALEA_MESH_SAMPLE_RAY: return "ray";
         default: return "unknown";
     }
 }
@@ -493,6 +575,41 @@ static PyObject *mesh_result_to_dict(alea_mesh_result_t *mesh) {
             return NULL;
         }
     }
+    if (mesh->cell_fraction_spans) {
+        uint32_t *offsets = malloc(((size_t)total + 1) * sizeof(*offsets));
+        int *cells = malloc(mesh->cell_fraction_count * sizeof(*cells));
+        int *materials = malloc(mesh->cell_fraction_count * sizeof(*materials));
+        double *fractions = malloc(mesh->cell_fraction_count * sizeof(*fractions));
+        if (!offsets || (mesh->cell_fraction_count &&
+                         (!cells || !materials || !fractions))) {
+            free(offsets); free(cells); free(materials); free(fractions);
+            Py_DECREF(result);
+            PyErr_NoMemory();
+            return NULL;
+        }
+        for (Py_ssize_t i = 0; i < total; i++)
+            offsets[i] = mesh->cell_fraction_spans[i].offset;
+        offsets[total] = (uint32_t)mesh->cell_fraction_count;
+        for (size_t i = 0; i < mesh->cell_fraction_count; i++) {
+            cells[i] = mesh->cell_fractions[i].cell_id;
+            materials[i] = mesh->cell_fractions[i].material_id;
+            fractions[i] = mesh->cell_fractions[i].fraction;
+        }
+        if (mesh_dict_take_array(result, "cell_fraction_offsets", (void **)&offsets,
+                                 total + 1, NPY_UINT32) < 0 ||
+            mesh_dict_take_array(result, "cell_fraction_cell_ids", (void **)&cells,
+                                 (Py_ssize_t)mesh->cell_fraction_count, NPY_INT) < 0 ||
+            mesh_dict_take_array(result, "cell_fraction_material_ids",
+                                 (void **)&materials,
+                                 (Py_ssize_t)mesh->cell_fraction_count, NPY_INT) < 0 ||
+            mesh_dict_take_array(result, "cell_fraction_values", (void **)&fractions,
+                                 (Py_ssize_t)mesh->cell_fraction_count,
+                                 NPY_DOUBLE) < 0) {
+            free(offsets); free(cells); free(materials); free(fractions);
+            Py_DECREF(result);
+            return NULL;
+        }
+    }
 #undef MESH_SET_VALUE
     return result;
 }
@@ -586,6 +703,9 @@ static PyObject *AleaTHORSystem_mesh_export_configured(
 
 static PyObject *adaptive_result_to_dict(const alea_adaptive_grid_result_t *grid) {
     npy_intp one[1] = {(npy_intp)grid->cell_count};
+    npy_intp offsets_dim[1] = {(npy_intp)grid->cell_count + 1};
+    npy_intp fraction_dim[1] = {(npy_intp)grid->fraction_count};
+    npy_intp cell_fraction_dim[1] = {(npy_intp)grid->cell_fraction_count};
     npy_intp children_dims[2] = {(npy_intp)grid->cell_count, 8};
     npy_intp bounds_dims[2] = {(npy_intp)grid->cell_count, 6};
     PyObject *result = PyDict_New();
@@ -593,6 +713,10 @@ static PyObject *adaptive_result_to_dict(const alea_adaptive_grid_result_t *grid
     PyObject *leaves = NULL, *flags = NULL, *bounds = NULL, *materials = NULL;
     PyObject *cells = NULL, *mixed = NULL, *ties = NULL, *refinement = NULL;
     PyObject *dominant = NULL, *errors = NULL, *samples = NULL;
+    PyObject *fraction_offsets = NULL, *fraction_materials = NULL;
+    PyObject *fraction_values = NULL, *cell_fraction_offsets = NULL;
+    PyObject *cell_fraction_cells = NULL, *cell_fraction_materials = NULL;
+    PyObject *cell_fraction_values = NULL;
     if (!result ||
         !(ids = PyArray_SimpleNew(1, one, NPY_UINT64)) ||
         !(parents = PyArray_SimpleNew(1, one, NPY_UINT64)) ||
@@ -608,7 +732,14 @@ static PyObject *adaptive_result_to_dict(const alea_adaptive_grid_result_t *grid
         !(refinement = PyArray_SimpleNew(1, one, NPY_UINT8)) ||
         !(dominant = PyArray_SimpleNew(1, one, NPY_DOUBLE)) ||
         !(errors = PyArray_SimpleNew(1, one, NPY_DOUBLE)) ||
-        !(samples = PyArray_SimpleNew(1, one, NPY_UINT32)))
+        !(samples = PyArray_SimpleNew(1, one, NPY_UINT32)) ||
+        !(fraction_offsets = PyArray_SimpleNew(1, offsets_dim, NPY_UINT32)) ||
+        !(fraction_materials = PyArray_SimpleNew(1, fraction_dim, NPY_INT)) ||
+        !(fraction_values = PyArray_SimpleNew(1, fraction_dim, NPY_DOUBLE)) ||
+        !(cell_fraction_offsets = PyArray_SimpleNew(1, offsets_dim, NPY_UINT32)) ||
+        !(cell_fraction_cells = PyArray_SimpleNew(1, cell_fraction_dim, NPY_INT)) ||
+        !(cell_fraction_materials = PyArray_SimpleNew(1, cell_fraction_dim, NPY_INT)) ||
+        !(cell_fraction_values = PyArray_SimpleNew(1, cell_fraction_dim, NPY_DOUBLE)))
         goto error;
 
     for (size_t i = 0; i < grid->cell_count; i++) {
@@ -632,6 +763,28 @@ static PyObject *adaptive_result_to_dict(const alea_adaptive_grid_result_t *grid
         ((double *)PyArray_DATA((PyArrayObject *)dominant))[i] = cell->dominant_fraction;
         ((double *)PyArray_DATA((PyArrayObject *)errors))[i] = cell->estimated_error;
         ((uint32_t *)PyArray_DATA((PyArrayObject *)samples))[i] = cell->sample_count;
+        ((uint32_t *)PyArray_DATA((PyArrayObject *)fraction_offsets))[i] =
+            cell->fraction_span.offset;
+        ((uint32_t *)PyArray_DATA((PyArrayObject *)cell_fraction_offsets))[i] =
+            cell->cell_fraction_span.offset;
+    }
+    ((uint32_t *)PyArray_DATA((PyArrayObject *)fraction_offsets))[grid->cell_count] =
+        (uint32_t)grid->fraction_count;
+    ((uint32_t *)PyArray_DATA((PyArrayObject *)cell_fraction_offsets))[grid->cell_count] =
+        (uint32_t)grid->cell_fraction_count;
+    for (size_t i = 0; i < grid->fraction_count; i++) {
+        ((int *)PyArray_DATA((PyArrayObject *)fraction_materials))[i] =
+            grid->fractions[i].material_id;
+        ((double *)PyArray_DATA((PyArrayObject *)fraction_values))[i] =
+            grid->fractions[i].fraction;
+    }
+    for (size_t i = 0; i < grid->cell_fraction_count; i++) {
+        ((int *)PyArray_DATA((PyArrayObject *)cell_fraction_cells))[i] =
+            grid->cell_fractions[i].cell_id;
+        ((int *)PyArray_DATA((PyArrayObject *)cell_fraction_materials))[i] =
+            grid->cell_fractions[i].material_id;
+        ((double *)PyArray_DATA((PyArrayObject *)cell_fraction_values))[i] =
+            grid->cell_fractions[i].fraction;
     }
 
 #define ADAPTIVE_SET(KEY, VALUE) do { \
@@ -646,6 +799,13 @@ static PyObject *adaptive_result_to_dict(const alea_adaptive_grid_result_t *grid
     ADAPTIVE_SET("tie_flags", ties); ADAPTIVE_SET("refinement_flags", refinement);
     ADAPTIVE_SET("dominant_fractions", dominant); ADAPTIVE_SET("estimated_errors", errors);
     ADAPTIVE_SET("sample_counts", samples);
+    ADAPTIVE_SET("fraction_offsets", fraction_offsets);
+    ADAPTIVE_SET("fraction_material_ids", fraction_materials);
+    ADAPTIVE_SET("fraction_values", fraction_values);
+    ADAPTIVE_SET("cell_fraction_offsets", cell_fraction_offsets);
+    ADAPTIVE_SET("cell_fraction_cell_ids", cell_fraction_cells);
+    ADAPTIVE_SET("cell_fraction_material_ids", cell_fraction_materials);
+    ADAPTIVE_SET("cell_fraction_values", cell_fraction_values);
 #undef ADAPTIVE_SET
     PyObject *value;
 #define ADAPTIVE_META(KEY, EXPR) do { \
@@ -666,6 +826,10 @@ error:
     Py_XDECREF(leaves); Py_XDECREF(flags); Py_XDECREF(bounds); Py_XDECREF(materials);
     Py_XDECREF(cells); Py_XDECREF(mixed); Py_XDECREF(ties); Py_XDECREF(refinement);
     Py_XDECREF(dominant); Py_XDECREF(errors); Py_XDECREF(samples); Py_XDECREF(result);
+    Py_XDECREF(fraction_offsets); Py_XDECREF(fraction_materials);
+    Py_XDECREF(fraction_values); Py_XDECREF(cell_fraction_offsets);
+    Py_XDECREF(cell_fraction_cells); Py_XDECREF(cell_fraction_materials);
+    Py_XDECREF(cell_fraction_values);
     return NULL;
 }
 

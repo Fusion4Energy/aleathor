@@ -204,6 +204,14 @@ def test_lost_particle_analysis_reuses_local_transition_diagnostic(
         "mcnp_only_cell_ids": [140583, 999999],
         "model_only_cell_ids": [],
     }
+    assert record["surface_context"] == {
+        "surface_id": 140476,
+        "active_universe_id": 167,
+        "same_universe_references": [{
+            "cell_id": 139259, "universe_id": 167, "sense": -1,
+        }],
+        "other_universe_references": [],
+    }
 
 
 def test_lost_particle_analysis_does_not_use_travel_distance_as_probe(
@@ -280,6 +288,10 @@ def test_lost_particle_analysis_reports_consistent_transition(tmp_path):
     assert record["candidate_comparison"]["relationship"] == \
         "shared_exact_surface_candidates"
     assert record["candidate_comparison"]["shared_cell_ids"] == [2]
+    assert record["surface_context"]["same_universe_references"] == [
+        {"cell_id": 1, "universe_id": 0, "sense": -1},
+        {"cell_id": 2, "universe_id": 0, "sense": 1},
+    ]
 
 
 def test_lost_particle_analysis_resolves_consistent_world_occurrence(tmp_path):

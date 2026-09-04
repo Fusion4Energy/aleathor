@@ -121,9 +121,39 @@
   border: 1px solid var(--aleathor-border); box-sizing: border-box;
 }
 .aleathor-panel-legend-empty { color: var(--aleathor-muted-foreground); }
-.aleathor-panel-colorbar { max-width: 440px; padding: 2px 0; }
-.aleathor-panel-colorbar-gradient { height: 14px; border: 1px solid var(--aleathor-border); }
-.aleathor-panel-colorbar-endpoints { display: flex; justify-content: space-between; font-size: 0.9em; }
+.aleathor-panel-colorbar {
+  width: min(100%, 620px); padding: 6px 2px 2px; box-sizing: border-box;
+  color: var(--aleathor-foreground);
+}
+.aleathor-panel-colorbar-track {
+  height: 22px; border: 1px solid color-mix(in srgb, var(--aleathor-border) 80%, white);
+  border-radius: 7px; box-sizing: border-box; overflow: hidden;
+  box-shadow: inset 0 1px 1px rgb(255 255 255 / 20%), 0 1px 3px rgb(0 0 0 / 22%);
+}
+.aleathor-panel-colorbar-ticks,
+.aleathor-panel-colorbar-labels {
+  display: grid; grid-template-columns: repeat(5, 1fr);
+}
+.aleathor-panel-colorbar-ticks { height: 7px; margin: 0 1px; }
+.aleathor-panel-colorbar-ticks span {
+  width: 1px; height: 6px; justify-self: center;
+  background: var(--aleathor-muted-foreground);
+}
+.aleathor-panel-colorbar-ticks span:first-child { justify-self: start; }
+.aleathor-panel-colorbar-ticks span:last-child { justify-self: end; }
+.aleathor-panel-colorbar-labels {
+  color: var(--aleathor-muted-foreground); font-size: 0.82em;
+  font-variant-numeric: tabular-nums; line-height: 1.2;
+}
+.aleathor-panel-colorbar-labels span { justify-self: center; }
+.aleathor-panel-colorbar-labels span:first-child { justify-self: start; }
+.aleathor-panel-colorbar-labels span:last-child { justify-self: end; }
+.aleathor-panel-colorbar-constant { width: min(100%, 360px); }
+.aleathor-panel-colorbar-constant-value {
+  display: flex; justify-content: space-between; gap: 12px; margin-top: 6px;
+  color: var(--aleathor-foreground); font-variant-numeric: tabular-nums;
+}
+.aleathor-panel-colorbar-constant-value small { color: var(--aleathor-muted-foreground); }
 .aleathor-panel-status {
   margin-top: 4px; min-height: 24px; color: var(--aleathor-muted-foreground);
 }

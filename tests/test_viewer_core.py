@@ -31,6 +31,32 @@ def _lost_particle_viewer_report():
             "occurrence_reconstruction": {
                 "status": "resolved_consistent",
                 "ancestor_cell_ids": [10, 11],
+                "ancestor_universe_ids": [0, 4],
+                "resolution_evidence": "transform_evidence",
+                "point_matches": True,
+                "direction_matches": True,
+            },
+            "transition": {
+                "before_point": (0.999, 2.0, 3.0),
+                "after_point": (1.001, 2.0, 3.0),
+                "probe_distance": 0.001,
+                "current_sense": -1,
+                "current_before_contains": True,
+                "current_after_contains": False,
+                "after_coverage_kind": "gap",
+                "used_coverage_fallback": True,
+                "owner_cell_ids": [],
+                "candidate_cell_ids": [21],
+            },
+            "surface_context": {
+                "active_universe_id": 7,
+                "same_universe_references": [
+                    {"cell_id": 20, "universe_id": 7, "sense": -1},
+                    {"cell_id": 21, "universe_id": 7, "sense": 1},
+                ],
+                "other_universe_references": [
+                    {"cell_id": 90, "universe_id": 12, "sense": -1},
+                ],
             },
         }, {
             "record_index": 1,
@@ -157,6 +183,7 @@ def test_panel_styles_follow_vscode_and_system_color_themes():
 def test_lost_particle_report_presentation_groups_and_filters():
     from aleathor.viewer.panel.presentation import (
         lost_particle_group_catalog, lost_particle_group_detail,
+        lost_particle_group_technical_detail,
         lost_particle_summary_text)
 
     report = _lost_particle_viewer_report()
@@ -176,18 +203,31 @@ def test_lost_particle_report_presentation_groups_and_filters():
     assert confirmed["group_index"] == [0]
     assert review["group_index"] == [1]
     detail = lost_particle_group_detail(report, 0)
-    assert "P1 · Gap · 2 occurrence(s)" in detail
-    assert "Assessment:" in detail
-    assert "Recommended action:" in detail
-    assert "Affected histories:** `101, 102`" in detail
-    assert "Record:** `0`" in detail
-    assert "World witness:** `(5, 6, 7)`" in detail
-    assert "Hierarchy:** `10 → 11`" in detail
+    technical = lost_particle_group_technical_detail(report, 0)
+    assert "High priority · Uncovered space after a boundary" in detail
+    assert "Seen in 2 particle histories" in detail
+    assert "Cell **C20** ends at surface **S72**" in detail
+    assert "Inspect next:" in detail
+    assert "Affected histories:** `101, 102`" in technical
+    assert "Record:** `0`" in technical
+    assert "World witness:** `(5, 6, 7)`" in technical
+    assert "Hierarchy:** `10 → 11`" in technical
+    assert "Universe path:** `U0 → U4 → U7`" in technical
+    assert "Placement evidence:** `transform evidence` · point matches · direction matches" in technical
+    assert "Two-sided boundary check" in technical
+    assert "Reported cell C20:** before `yes` · after `no`" in technical
+    assert "After crossing:** `gap`; owner(s): `none`" in technical
+    assert "In active universe U7:" in technical
+    assert "C20 (`-1`, negative side)" in technical
+    assert "Other universes (not direct local neighbours):** U12" in technical
 
     second = lost_particle_group_detail(report, 0, record_index=1)
-    assert "Record:** `1`" in second
-    assert "History:** `102`" in second
-    assert "World witness" not in second
+    second_technical = lost_particle_group_technical_detail(
+        report, 0, record_index=1)
+    assert "Seen in 2 particle histories" in second
+    assert "Record:** `1`" in second_technical
+    assert "History:** `102`" in second_technical
+    assert "World witness" not in second_technical
 
 
 def test_consistent_lost_particle_transition_is_presented_as_not_reproduced():
@@ -213,8 +253,8 @@ def test_consistent_lost_particle_transition_is_presented_as_not_reproduced():
     assert catalog["priority"] == ["P3"]
     assert catalog["severity"] == ["Not reproduced"]
     assert "not reproduced" in lost_particle_summary_text(report)
-    assert "not reproduced or explained" in detail
-    assert "exact deck revision" in detail
+    assert "Not reproduced · Transition is coherent" in detail
+    assert "lost particle was not reproduced" in detail
 
 
 def test_standalone_lost_particle_report_validates_input(monkeypatch):
@@ -234,7 +274,8 @@ def test_standalone_lost_particle_report_validates_input(monkeypatch):
     assert set(component.occurrence.options.values()) == {0, 1}
     assert component.occurrence.value == 0
     component.occurrence.value = 1
-    assert "History:** `102`" in component.detail.object
+    assert "Seen in 2 particle histories" in component.detail.object
+    assert "History:** `102`" in component.technical_detail.object
     with pytest.raises(ValueError, match="not an analyzed"):
         lost_particle_report_view({"schema": "wrong"})
     with pytest.raises(TypeError, match="mapping"):
@@ -2662,7 +2703,9 @@ def test_lost_particle_report_is_a_standalone_panel_component():
     assert pn.panel(component) is not None
     assert component.__panel__().get_root() is not None
     assert component.selected_group_index == 0
-    assert "Gap · 2 occurrence(s)" in component.detail.object
+    assert "High priority · Uncovered space after a boundary" in \
+        component.detail.object
+    assert component.technical.active == []
     assert list(component.finding.options.values()) == [0, 1]
 
     component.finding_filter.value = "Confirmed geometry defects"
@@ -2670,7 +2713,36 @@ def test_lost_particle_report_is_a_standalone_panel_component():
     component.finding_filter.value = "All cases"
     component.finding.value = 1
     assert component.selected_group_index == 1
-    assert "Reported Cell Contains Neither Side" in component.detail.object
+    assert "Review needed · Reported cell does not match the crossing" in \
+        component.detail.object
+
+    component.close()
+
+
+def test_lost_particle_report_embeds_synchronized_2d_location(simple_model):
+    from aleathor import lost_particle_report_view
+
+    component = lost_particle_report_view(
+        _lost_particle_viewer_report(), model=simple_model,
+        location_extent=4.0, location_pixel_size=(8, 8))
+
+    assert component.location_component is not None
+    assert component.location_viewer.state.viewport.center == (5.0, 6.0, 7.0)
+    assert component.location_viewer.plane.axis == "y"
+    assert component.location_component._bokeh_view.compact is True
+    component.__panel__().get_root()
+    overlay = component.location_component._bokeh_view.plot.external_points.data
+    assert overlay["x"] == [5.0]
+    assert overlay["y"] == [7.0]
+    assert overlay["marker"] == ["star"]
+    assert "History 101" in overlay["label"][0]
+
+    # Record 1 has only universe-local coordinates. Do not place it in world
+    # space as though those coordinates belonged to the root universe.
+    component.occurrence.value = 1
+    assert component.location_component is None
+    assert "world-space position is unavailable" in \
+        component.location.objects[0].object
 
     component.close()
 
@@ -3391,6 +3463,17 @@ def test_color_legend_view_pages_categorical_ids_and_uses_shared_continuous_grad
     assert colorbar["kind"] == "continuous"
     assert "rgb({},{},{})".format(*CONTINUOUS_COLOR_STOPS[0]) in colorbar["html"]
     assert "rgb({},{},{})".format(*CONTINUOUS_COLOR_STOPS[-1]) in colorbar["html"]
+    assert "aleathor-panel-colorbar-ticks" in colorbar["html"]
+    assert all(value in colorbar["html"] for value in ("1.25", "1.5", "1.75"))
+
+    constant = SimpleNamespace(
+        color_by="importance:neutron",
+        legend=[LegendEntry(value=0.5, label="0.5", color=(33, 145, 140, 255))],
+    )
+    constant_colorbar = color_legend_view(constant)
+    assert constant_colorbar["title"] == "IMP_N"
+    assert "aleathor-panel-colorbar-constant" in constant_colorbar["html"]
+    assert "Constant across visible cells" in constant_colorbar["html"]
 
 
 def test_panel_filter_restricts_categorical_legend_to_displayed_values():

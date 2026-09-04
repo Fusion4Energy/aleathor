@@ -19,10 +19,13 @@ from .ray_slice import RaySliceResult, RaySliceValidationResult, trace_ray_slice
 from .viewer import SliceViewer, viewer
 
 
-def lost_particle_report_view(report):
-    """Create a standalone notebook component for an analyzed MCNP report."""
+def lost_particle_report_view(report, *, model=None, location_extent=100.0,
+                              location_pixel_size=(500, 500)):
+    """Create a notebook report with optional synchronized 2D geometry."""
     from .lost_particle_report import lost_particle_report_view as build
-    return build(report)
+    return build(
+        report, model=model, location_extent=location_extent,
+        location_pixel_size=location_pixel_size)
 
 __all__ = [
     "ViewerState",

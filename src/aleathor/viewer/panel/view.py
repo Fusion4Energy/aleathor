@@ -31,9 +31,10 @@ SELECTION_CONTENT_HEIGHT = 265
 
 
 class PanelBokehView:
-    def __init__(self, view_model, context=None):
+    def __init__(self, view_model, context=None, *, compact=False):
         self.vm = view_model
         self.context = context
+        self.compact = bool(compact)
         self.pn = None
         self.figure = None
         self.source = None
@@ -199,7 +200,8 @@ class PanelBokehView:
         self.main = pn.FlexBox(
             self.rail, self.stage, flex_wrap="nowrap", align_items="flex-start", gap="12px",
             css_classes=["aleathor-panel-main"], sizing_mode="stretch_width")
-        toggle = pn.widgets.Toggle(label="Controls", value=True)
+        toggle = pn.widgets.Toggle(label="Controls", value=not self.compact)
+        self.rail.visible = toggle.value
         self._watch(toggle, lambda event: setattr(self.rail, "visible", event.new), "value")
         # The Python watcher keeps Panel state authoritative. The local update
         # also preserves the fullscreen cross-axis stretch while the rail is
@@ -239,7 +241,9 @@ requestAnimationFrame(() => requestAnimationFrame(() => {
         topbar = self._topbar(toggle)
         # Feedback has its own row: it is neither part of the controls rail
         # nor a child competing with Bokeh inside the plot stage.
-        objects = [topbar, self.main, self.selection_bar, self.issues_workspace]
+        objects = [topbar, self.main]
+        if not self.compact:
+            objects.extend([self.selection_bar, self.issues_workspace])
         if self._capability_probe is not None:
             objects.append(self._capability_probe)
         self.root.objects = objects
@@ -407,6 +411,10 @@ if (root && !root.dataset.aleathorFullscreenListener) {
         """Optional facade hook used when selection is cleared externally."""
         self.plot.clear_selection_markers()
         self.vm.refresh_selection_summary()
+
+    def set_external_points(self, data) -> None:
+        """Publish a point overlay owned by an embedding component."""
+        self.plot.set_external_points(data)
 
     def close(self) -> None:
         """Release top-level Param watchers and invalidate the plot adapter."""

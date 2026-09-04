@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from math import isfinite
 
 import panel as pn
 
@@ -14,6 +15,7 @@ from ..lost_particles import MCNP_LOST_PARTICLE_ANALYSIS_SCHEMA
 from .panel.presentation import (LOST_PARTICLE_FILTERS,
                                  lost_particle_group_catalog,
                                  lost_particle_group_detail,
+                                 lost_particle_group_technical_detail,
                                  lost_particle_selected_record,
                                  lost_particle_summary_text)
 
@@ -31,11 +33,13 @@ def _catalog_options(catalog) -> dict[str, int]:
     count = len(catalog.get("group_index", ()))
     for row in range(count):
         group_index = int(catalog["group_index"][row])
-        finding = str(catalog["finding"][row]).replace("_", " ").capitalize()
-        label = "{} · Case #{} · {} · {}× · U{} · {} · S{}".format(
-            catalog["priority"][row], group_index, finding,
-            catalog["count"][row], catalog["universe"][row],
-            catalog["transition"][row], catalog["surface"][row])
+        title = catalog.get("title", catalog["finding"])[row]
+        label = "{} · {} · {} histories · {} · S{} · U{}".format(
+            catalog["priority"][row], title,
+            catalog["count"][row], catalog["transition"][row],
+            catalog["surface"][row], catalog["universe"][row])
+        if label in options:
+            label += " · case {}".format(group_index)
         options[label] = group_index
     return options
 
@@ -54,14 +58,94 @@ def _occurrence_options(report, record_indices) -> dict[str, int]:
     return options
 
 
-class LostParticleReportView(pn.viewable.Viewer):
-    """Independent grouped-report browser with no geometry-viewer coupling."""
+def _world_witness(group, record):
+    """Return a trustworthy world point/direction, or ``(None, None)``."""
+    if record is None:
+        return None, None
+    occurrence = record.get("occurrence_reconstruction") or {}
+    event = record.get("event_log") or {}
+    status = str(occurrence.get("status", ""))
+    if status.startswith("resolved_") and event.get("world_point") is not None:
+        point = event["world_point"]
+        direction = event.get("world_direction")
+    elif int(group.get("universe_id", -1)) == 0 and record.get("point") is not None:
+        point = record["point"]
+        direction = record.get("direction")
+    else:
+        return None, None
+    point = tuple(float(value) for value in point)
+    if len(point) != 3 or not all(isfinite(value) for value in point):
+        return None, None
+    if direction is not None:
+        direction = tuple(float(value) for value in direction)
+        if len(direction) != 3 or not all(isfinite(value) for value in direction):
+            direction = None
+    return point, direction
 
-    def __init__(self, report, context=None, **params):
+
+def _location_axis(direction) -> str:
+    """Choose a coordinate plane that keeps most particle motion in view."""
+    if direction is None or not any(abs(value) > 1e-15 for value in direction):
+        return "z"
+    return min(zip(("x", "y", "z"), direction), key=lambda item: abs(item[1]))[0]
+
+
+def _location_overlay(report, group, plane, selected_record_index, extent):
+    records = {
+        int(record.get("record_index", -1)): record
+        for record in report.get("records", ())
+    }
+    data = {
+        "x": [], "y": [], "marker": [], "size": [], "color": [],
+        "alpha": [], "label": [],
+    }
+    in_plane_tolerance = max(1e-8, 0.005 * max(extent))
+    for record_index in group.get("record_indices", ()):
+        record = records.get(int(record_index))
+        point, _direction = _world_witness(group, record)
+        if point is None:
+            continue
+        u, v, distance = plane.from_world(point)
+        selected = int(record_index) == int(selected_record_index)
+        in_plane = abs(distance) <= in_plane_tolerance
+        data["x"].append(u)
+        data["y"].append(v)
+        data["marker"].append("star" if selected else "circle")
+        data["size"].append(22 if selected else 11)
+        data["color"].append("#e53935" if selected else "#ffb300")
+        data["alpha"].append(1.0 if selected or in_plane else 0.28)
+        suffix = "" if in_plane else " · projected; {:.4g} from slice".format(
+            abs(distance))
+        data["label"].append("History {}{}".format(
+            record.get("history_number", "?"), suffix))
+    return data
+
+
+class LostParticleReportView(pn.viewable.Viewer):
+    """Grouped report browser with optional synchronized geometry context."""
+
+    def __init__(self, report, context=None, *, model=None,
+                 location_extent=100.0, location_pixel_size=(500, 500),
+                 **params):
         _validate_report(report)
         super().__init__(**params)
         self.report = report
         self.context = context
+        self.model = model
+        extent = ((float(location_extent), float(location_extent))
+                  if isinstance(location_extent, (int, float)) else
+                  tuple(float(value) for value in location_extent))
+        if (len(extent) != 2 or not all(isfinite(value) and value > 0.0
+                                        for value in extent)):
+            raise ValueError("location_extent must contain two positive values")
+        pixel_size = tuple(int(value) for value in location_pixel_size)
+        if len(pixel_size) != 2 or min(pixel_size) < 1:
+            raise ValueError(
+                "location_pixel_size must contain two positive integers")
+        self.location_extent = extent
+        self.location_pixel_size = pixel_size
+        self.location_component = None
+        self.location_viewer = None
         self.selected_group_index = -1
         self._group_indices = []
         self._publishing = False
@@ -86,8 +170,15 @@ class LostParticleReportView(pn.viewable.Viewer):
             "", sizing_mode="stretch_width")
         self.detail = pn.pane.Markdown(
             "Select a ranked case to inspect its evidence.",
-            sizing_mode="stretch_width", height=430,
+            sizing_mode="stretch_width",
+            styles={"overflow-wrap": "anywhere"})
+        self.technical_detail = pn.pane.Markdown(
+            "", sizing_mode="stretch_width", height=430,
             styles={"overflow-y": "auto", "overflow-wrap": "anywhere"})
+        self.technical = pn.Accordion(
+            ("Technical evidence", self.technical_detail), active=[],
+            toggle=True, sizing_mode="stretch_width")
+        self.location = pn.Column(sizing_mode="stretch_width")
 
         self._watchers = [
             (self.finding_filter,
@@ -101,16 +192,19 @@ class LostParticleReportView(pn.viewable.Viewer):
             self.finding_filter, self.search, flex_wrap="wrap",
             gap="8px", align_items="end", sizing_mode="stretch_width")
         guide = pn.pane.Markdown(
-            "**How to use this report:** start with **P1** cases, which reproduce "
-            "a geometry defect. **P2** cases need model-revision or precision "
-            "checks. **P3** means the printed transition is coherent in the loaded "
-            "model, but the MCNP loss remains unexplained and was not reproduced. "
-            "Repeated histories are grouped; use the occurrence selector to compare "
-            "their individual witnesses.",
+            "Start with **high-priority** cases. Each case explains what happened "
+            "and what to inspect next. Open **Technical evidence** only when you "
+            "need coordinates, hierarchy placement, surface signs, or individual "
+            "particle histories.",
             sizing_mode="stretch_width")
-        self._root = pn.Card(
+        report_objects = [
             self.summary, guide, controls, self.catalog_status, self.finding,
-            self.occurrence, self.detail,
+            self.occurrence, self.detail]
+        if self.model is not None:
+            report_objects.append(self.location)
+        report_objects.append(self.technical)
+        self._root = pn.Card(
+            *report_objects,
             title="MCNP lost-particle report", collapsed=False,
             sizing_mode="stretch_width")
         self._publish_catalog(initial)
@@ -167,6 +261,10 @@ class LostParticleReportView(pn.viewable.Viewer):
         self.detail.object = lost_particle_group_detail(
             self.report, self.selected_group_index,
             record_index=preferred_index)
+        self.technical_detail.object = lost_particle_group_technical_detail(
+            self.report, self.selected_group_index,
+            record_index=preferred_index)
+        self._update_location(group, preferred)
 
     def _select_occurrence(self, event) -> None:
         if self._publishing:
@@ -175,6 +273,64 @@ class LostParticleReportView(pn.viewable.Viewer):
         self.detail.object = lost_particle_group_detail(
             self.report, self.selected_group_index,
             record_index=record_index)
+        self.technical_detail.object = lost_particle_group_technical_detail(
+            self.report, self.selected_group_index,
+            record_index=record_index)
+        group = next((item for item in self.report.get("groups", ())
+                      if int(item.get("group_index", -1)) ==
+                      self.selected_group_index), None)
+        record = next((item for item in self.report.get("records", ())
+                       if int(item.get("record_index", -1)) ==
+                       int(record_index)), None) if record_index is not None else None
+        self._update_location(group, record)
+
+    def _update_location(self, group, record) -> None:
+        if self.model is None:
+            return
+        point, direction = _world_witness(group or {}, record)
+        if point is None:
+            if self.location_component is not None:
+                self.location_component.close()
+                self.location_component = None
+                self.location_viewer = None
+            self.location.objects = [pn.pane.Markdown(
+                "#### Location\nA world-space position is unavailable for this "
+                "occurrence. Its coordinates are local to an unresolved universe "
+                "placement.")]
+            return
+
+        from .panel.component import PanelSliceViewer
+        from .plane import SlicePlane
+        from .viewer import SliceViewer
+
+        axis = _location_axis(direction)
+        axis_index = {"x": 0, "y": 1, "z": 2}[axis]
+        plane = SlicePlane.from_axis(axis, point[axis_index])
+        selected_index = int(record.get("record_index", -1))
+        overlay = _location_overlay(
+            self.report, group, plane, selected_index, self.location_extent)
+        heading = pn.pane.Markdown(
+            "#### Location\nThe red star is the selected loss. Amber points are "
+            "other occurrences in this case; faded points are projected from "
+            "outside the current {}-slice.".format(axis.upper()))
+
+        if self.location_component is None:
+            self.location_viewer = SliceViewer(
+                self.model, axis=axis, center=point,
+                extent=self.location_extent,
+                pixel_size=self.location_pixel_size,
+                color_by="material", line_by="cell")
+            self.location_component = PanelSliceViewer.from_viewer(
+                self.location_viewer, compact=True)
+        else:
+            session = self.location_component.session
+            session.plane_mode = "Coordinate plane"
+            session.axis = axis
+            session.center_x, session.center_y, session.center_z = point
+            session.extent_u, session.extent_v = self.location_extent
+            session.apply(plane=True, record_history=False)
+        self.location_component.set_external_points(overlay)
+        self.location.objects = [heading, self.location_component]
 
     def close(self) -> None:
         """Detach component-owned parameter watchers."""
@@ -184,12 +340,17 @@ class LostParticleReportView(pn.viewable.Viewer):
         for owner, watcher in self._watchers:
             owner.param.unwatch(watcher)
         self._watchers.clear()
+        if self.location_component is not None:
+            self.location_component.close()
+            self.location_component = None
+            self.location_viewer = None
         if self.context is not None:
             self.context.close()
 
 
-def lost_particle_report_view(report):
-    """Return an independent Panel component for an analyzed MCNP report."""
+def lost_particle_report_view(report, *, model=None, location_extent=100.0,
+                              location_pixel_size=(500, 500)):
+    """Return a report component, optionally with synchronized 2D geometry."""
     # Panel checks extension state before invoking ``Viewer.__panel__`` during
     # notebook display, so initialize it before returning the component.
     _validate_report(report)
@@ -200,4 +361,7 @@ def lost_particle_report_view(report):
     if context.panel_notebook_comms is not None:
         extension_options["comms"] = context.panel_notebook_comms
     pn.extension(**extension_options)
-    return LostParticleReportView(report, context=context)
+    return LostParticleReportView(
+        report, context=context, model=model,
+        location_extent=location_extent,
+        location_pixel_size=location_pixel_size)

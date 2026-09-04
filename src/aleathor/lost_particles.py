@@ -569,6 +569,39 @@ def _compare_surface_candidates(system: Any, record: Mapping[str, Any],
     }
 
 
+def _surface_context(system: Any, record: Mapping[str, Any],
+                     universe_id: int) -> Dict[str, Any]:
+    """Capture indexed ownership evidence for the reported surface.
+
+    This is deliberately an index lookup rather than another containment or
+    coverage query. It lets report consumers explain whether candidate cells
+    really use the surface, with which sense, and in which universe.
+    """
+    surface_id = int(record["surface_id"])
+    references = [
+        {
+            "cell_id": int(reference["cell_id"]),
+            "universe_id": int(reference["universe_id"]),
+            "sense": int(reference["sense"]),
+        }
+        for reference in system.surface_cell_references(surface_id)
+    ]
+    references.sort(key=lambda item: (
+        item["universe_id"], item["cell_id"], item["sense"]))
+    return {
+        "surface_id": surface_id,
+        "active_universe_id": int(universe_id),
+        "same_universe_references": [
+            reference for reference in references
+            if reference["universe_id"] == universe_id
+        ],
+        "other_universe_references": [
+            reference for reference in references
+            if reference["universe_id"] != universe_id
+        ],
+    }
+
+
 def _affine_point(matrix: Sequence[float],
                   point: Sequence[float]) -> Tuple[float, float, float]:
     return tuple(
@@ -830,6 +863,7 @@ def analyze_mcnp_lost_particles(analysis_api: Any,
     model._ensure_query_caches()
     analyzed: list[dict] = []
     occurrence_requests = []
+    surface_contexts: Dict[Tuple[int, int], Dict[str, Any]] = {}
     statuses: Counter[str] = Counter()
     for record in parsed.get("records", ()):
         item = dict(record)
@@ -853,6 +887,11 @@ def analyze_mcnp_lost_particles(analysis_api: Any,
             analyzed.append(item)
             continue
 
+        surface_context_key = (int(record["surface_id"]), universe_id)
+        if surface_context_key not in surface_contexts:
+            surface_contexts[surface_context_key] = _surface_context(
+                model._sys, record, universe_id)
+        item["surface_context"] = surface_contexts[surface_context_key]
         candidate_comparison = _compare_surface_candidates(
             model._sys, record, universe_id)
         if candidate_comparison is not None:

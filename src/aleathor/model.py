@@ -1058,6 +1058,7 @@ _MESH_RESULT_FIELDS = {
     "tie_flags": 1 << 6,
     "estimated_errors": 1 << 7,
     "refinement_flags": 1 << 8,
+    "cell_fractions": 1 << 9,
 }
 
 _MESH_EXPORT_FIELDS = {
@@ -1111,6 +1112,9 @@ class MeshApi:
         mixed_threshold: float, target_error: float,
         max_refine_depth: int, max_samples_per_voxel: int,
         max_total_samples: int, sampling_seed: int, workers: int,
+        ray_grid: Tuple[int, int], ray_directions: Sequence[str],
+        ray_sampling: str, ray_samples: int,
+        ray_points: Optional[Sequence[Tuple[float, float]]],
     ) -> Dict[str, Any]:
         nodes = {"x_nodes": x_nodes, "y_nodes": y_nodes, "z_nodes": z_nodes}
         dimensions = {"x_nodes": nx, "y_nodes": ny, "z_nodes": nz}
@@ -1121,6 +1125,31 @@ class MeshApi:
                     raise ValueError(f"{name} must contain at least two values")
                 nodes[name] = values
                 dimensions[name] = len(values) - 1
+        if len(ray_grid) != 2 or ray_grid[0] <= 0 or ray_grid[1] <= 0:
+            raise ValueError("ray_grid must contain two positive dimensions")
+        if ray_sampling not in {"grid", "sobol", "custom"}:
+            raise ValueError("ray_sampling must be 'grid', 'sobol', or 'custom'")
+        if ray_samples <= 0:
+            raise ValueError("ray_samples must be positive")
+        normalized_ray_points = None
+        if ray_points is not None:
+            normalized_ray_points = tuple(tuple(point) for point in ray_points)
+            if not normalized_ray_points or any(len(point) != 2 for point in normalized_ray_points):
+                raise ValueError("ray_points must contain one or more (u, v) pairs")
+            if any(not (0.0 < float(u) < 1.0 and 0.0 < float(v) < 1.0)
+                   for u, v in normalized_ray_points):
+                raise ValueError("ray_points must lie strictly inside the normalized unit face")
+        if ray_sampling == "custom" and normalized_ray_points is None:
+            raise ValueError("ray_points are required when ray_sampling='custom'")
+        if ray_sampling != "custom" and normalized_ray_points is not None:
+            raise ValueError("ray_points may only be used when ray_sampling='custom'")
+        direction_bits = {"x": 1, "y": 2, "z": 4}
+        unknown_directions = set(ray_directions) - direction_bits.keys()
+        if unknown_directions or not ray_directions:
+            raise ValueError("ray_directions must be a non-empty subset of ('x', 'y', 'z')")
+        ray_direction_mask = 0
+        for direction in ray_directions:
+            ray_direction_mask |= direction_bits[direction]
         options: Dict[str, Any] = {
             "nx": dimensions["x_nodes"],
             "ny": dimensions["y_nodes"],
@@ -1137,8 +1166,15 @@ class MeshApi:
             "max_total_samples": max_total_samples,
             "sampling_seed": sampling_seed,
             "workers": workers,
+            "ray_grid_u": ray_grid[0],
+            "ray_grid_v": ray_grid[1],
+            "ray_origin_mode": ray_sampling,
+            "ray_samples": ray_samples,
+            "ray_directions": ray_direction_mask,
             **{name: values for name, values in nodes.items() if values is not None},
         }
+        if normalized_ray_points is not None:
+            options["ray_points"] = normalized_ray_points
         if bounds is not None:
             if len(bounds) != 6:
                 raise ValueError("bounds must contain (xmin, xmax, ymin, ymax, zmin, zmax)")
@@ -1164,13 +1200,19 @@ class MeshApi:
         max_refine_depth: int = 3, max_samples_per_voxel: int = 32768,
         max_total_samples: int = 0,
         sampling_seed: int = 0x6A09E667F3BCC909, workers: int = 1,
+        ray_grid: Tuple[int, int] = (4, 4),
+        ray_directions: Sequence[str] = ("x", "y", "z"),
+        ray_sampling: str = "grid", ray_samples: int = 16,
+        ray_points: Optional[Sequence[Tuple[float, float]]] = None,
         export_fields: Optional[Sequence[str]] = _DEFAULT_MESH_EXPORT_FIELDS,
         max_fraction_materials: int = 64,
     ) -> None:
         """Sample and export a structured rectilinear mesh.
 
         ``sampling_mode`` accepts ``"center"``, ``"corners"``, ``"subcell"``,
-        ``"stratified"``, or ``"adaptive"``. Custom node arrays create a
+        ``"stratified"``, ``"adaptive"``, or ``"ray"``. Ray origins use a
+        regular grid, a seeded Sobol sequence, or normalized custom points.
+        Custom node arrays create a
         nonuniform rectilinear grid. Export fields control the optional Gmsh/VTK
         cell-data arrays; include ``"material_fractions"`` to write dense
         per-material sampled fractions.
@@ -1181,7 +1223,8 @@ class MeshApi:
             nx, ny, nz, bounds, x_nodes, y_nodes, z_nodes, format,
             void_material_id, auto_pad, sampling_mode, subsamples_per_axis,
             mixed_threshold, target_error, max_refine_depth,
-            max_samples_per_voxel, max_total_samples, sampling_seed, workers)
+            max_samples_per_voxel, max_total_samples, sampling_seed, workers,
+            ray_grid, ray_directions, ray_sampling, ray_samples, ray_points)
         options["export_fields"] = _mesh_field_mask(
             export_fields, _MESH_EXPORT_FIELDS, "export")
         options["max_fraction_materials"] = max_fraction_materials
@@ -1199,13 +1242,17 @@ class MeshApi:
         max_refine_depth: int = 3, max_samples_per_voxel: int = 32768,
         max_total_samples: int = 0,
         sampling_seed: int = 0x6A09E667F3BCC909, workers: int = 1,
+        ray_grid: Tuple[int, int] = (4, 4),
+        ray_directions: Sequence[str] = ("x", "y", "z"),
+        ray_sampling: str = "grid", ray_samples: int = 16,
+        ray_points: Optional[Sequence[Tuple[float, float]]] = None,
         fields: Optional[Sequence[str]] = None,
     ) -> Dict[str, Any]:
         """Sample geometry on a structured rectilinear mesh.
 
         Result arrays are flat with X varying fastest. ``fields`` selects
         retained arrays; ``None`` retains every available result, including
-        packed sampled material fractions.
+        packed sampled material and concrete-cell fractions.
         """
         model = self._model
         model._ensure_sys()
@@ -1213,7 +1260,8 @@ class MeshApi:
             nx, ny, nz, bounds, x_nodes, y_nodes, z_nodes, "gmsh",
             void_material_id, auto_pad, sampling_mode, subsamples_per_axis,
             mixed_threshold, target_error, max_refine_depth,
-            max_samples_per_voxel, max_total_samples, sampling_seed, workers)
+            max_samples_per_voxel, max_total_samples, sampling_seed, workers,
+            ray_grid, ray_directions, ray_sampling, ray_samples, ray_points)
         options["fields"] = _mesh_field_mask(fields, _MESH_RESULT_FIELDS, "result")
         return model._sys.mesh_sample_configured(options)
 
@@ -1229,6 +1277,10 @@ class MeshApi:
         max_refine_depth: int = 3, max_samples_per_voxel: int = 32768,
         max_total_samples: int = 0,
         sampling_seed: int = 0x6A09E667F3BCC909, workers: int = 1,
+        ray_grid: Tuple[int, int] = (4, 4),
+        ray_directions: Sequence[str] = ("x", "y", "z"),
+        ray_sampling: str = "grid", ray_samples: int = 16,
+        ray_points: Optional[Sequence[Tuple[float, float]]] = None,
         max_grid_depth: int = 4, max_cells: int = 1_000_000,
         refine_mixed: bool = True, refine_high_error: bool = True,
     ) -> Dict[str, Any]:
@@ -1236,7 +1288,8 @@ class MeshApi:
 
         The returned arrays contain both internal and leaf cells. Stable IDs are
         one-based; ``parent_ids == 0`` identifies roots and ``child_ids == 0``
-        identifies absent children.
+        identifies absent children. Packed material and concrete-cell fractions
+        are indexed by the same cell-array positions.
         """
         model = self._model
         model._ensure_sys()
@@ -1244,7 +1297,8 @@ class MeshApi:
             nx, ny, nz, bounds, x_nodes, y_nodes, z_nodes, "gmsh",
             void_material_id, auto_pad, sampling_mode, subsamples_per_axis,
             mixed_threshold, target_error, max_refine_depth,
-            max_samples_per_voxel, max_total_samples, sampling_seed, workers)
+            max_samples_per_voxel, max_total_samples, sampling_seed, workers,
+            ray_grid, ray_directions, ray_sampling, ray_samples, ray_points)
         options.update(max_grid_depth=max_grid_depth, max_cells=max_cells,
                        refine_mixed=refine_mixed,
                        refine_high_error=refine_high_error)
@@ -1264,6 +1318,10 @@ class MeshApi:
         max_refine_depth: int = 3, max_samples_per_voxel: int = 32768,
         max_total_samples: int = 0,
         sampling_seed: int = 0x6A09E667F3BCC909, workers: int = 1,
+        ray_grid: Tuple[int, int] = (4, 4),
+        ray_directions: Sequence[str] = ("x", "y", "z"),
+        ray_sampling: str = "grid", ray_samples: int = 16,
+        ray_points: Optional[Sequence[Tuple[float, float]]] = None,
         max_grid_depth: int = 4, max_cells: int = 1_000_000,
         refine_mixed: bool = True, refine_high_error: bool = True,
     ) -> None:
@@ -1274,7 +1332,8 @@ class MeshApi:
             nx, ny, nz, bounds, x_nodes, y_nodes, z_nodes, format,
             void_material_id, auto_pad, sampling_mode, subsamples_per_axis,
             mixed_threshold, target_error, max_refine_depth,
-            max_samples_per_voxel, max_total_samples, sampling_seed, workers)
+            max_samples_per_voxel, max_total_samples, sampling_seed, workers,
+            ray_grid, ray_directions, ray_sampling, ray_samples, ray_points)
         options.update(max_grid_depth=max_grid_depth, max_cells=max_cells,
                        refine_mixed=refine_mixed,
                        refine_high_error=refine_high_error)
@@ -3770,16 +3829,45 @@ class AnalysisApi:
         self._model._ensure_sys()
         return self._model._sys.compute_bounding_sphere(tolerance)
 
-    def estimate_volumes(self, n_rays=100000):
+    def estimate_volumes(
+        self,
+        n_rays: int = 100000,
+        *,
+        seed: int = 42,
+        rng: str = "philox4x32-10",
+        workers: Optional[int] = None,
+        target_rel_error: Optional[float] = None,
+        max_rays: Optional[int] = None,
+        batch_size: int = 10000,
+        progress: Optional[Callable[[int, int, float], bool]] = None,
+    ):
         """Estimate physical volumes per concrete hierarchical placement.
 
-        Returns a dict with ``volumes``, ``rel_errors`` and ``paths`` (one
-        path-identity dict per entry). Path identity preserves fill ancestry,
-        transformations, and lattice coordinates when a cell definition is
-        reused at multiple physical placements.
+        ``seed`` selects a ray-indexed reproducible sample stream. ``rng`` may
+        be ``"philox4x32-10"`` (the production default) or
+        ``"legacy-lcg32"`` for comparisons with earlier results. ``workers``
+        limits parallel execution (``None`` uses the runtime default). When
+        ``target_rel_error`` is supplied, estimation stops at a batch boundary
+        once every physical path reaches the target, or at ``max_rays``. A
+        truthy return from ``progress(completed, maximum, max_error)`` cancels
+        the run successfully and returns the partial estimate.
+
+        The returned dict includes path-aligned ``volumes`` and ``rel_errors``
+        plus an execution receipt: ``rays_completed``, worker counts,
+        ``maximum_relative_error``, ``converged``, ``cancelled``, and the RNG
+        algorithm/address-version needed to reproduce the sample stream.
         """
         self._model._ensure_query_caches()
-        return self._model._sys.estimate_volumes(n_rays)
+        return self._model._sys.estimate_volumes(
+            n_rays=n_rays,
+            seed=seed,
+            rng=rng,
+            workers=0 if workers is None else workers,
+            target_rel_error=target_rel_error,
+            max_rays=max_rays,
+            batch_size=batch_size,
+            progress=progress,
+        )
 
     def volume_path_at_point(self, x, y, z):
         """Resolve a world-space point to its concrete volume path, or None."""

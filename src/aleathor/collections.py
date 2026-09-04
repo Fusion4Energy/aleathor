@@ -609,20 +609,48 @@ class Cell:
         self.fill = None
 
     def contains(self, x: float, y: float, z: float) -> bool:
-        """Check if point is inside this cell.
+        """Return whether any concrete occurrence contains a world point.
 
-        Args:
-            x, y, z: Point coordinates
+        The complete hierarchy is resolved from the root universe. Unlike the
+        normal single-owner point query, this retains competing overlap branches
+        and parent fill cells, so every placed occurrence of this cell is
+        considered. Use :meth:`contains_local` to evaluate only this cell's CSG
+        definition in its own universe coordinates.
 
-        Returns:
-            True if point is inside this cell
+        Raises:
+            RuntimeError: If the hierarchy contains too many hits to establish
+                that no occurrence of this cell contains the point.
         """
         self._model._ensure_query_caches()
-        result = self._model._sys.find_cell(x, y, z)
-        if result is None:
-            return False
-        cell_idx = result[0]
-        return cell_idx == self._index
+        capacity = 256
+        maximum_capacity = 16384
+        while True:
+            coverage = self._model._sys.find_all_cells_coverage(
+                float(x), float(y), float(z), max_hits=capacity,
+                universe_id=0, universe_depth=-1)
+            if any(int(hit["cell_index"]) == self._index
+                   for hit in coverage["hits"]):
+                return True
+            if not coverage["truncated"]:
+                return False
+            if capacity >= maximum_capacity:
+                raise RuntimeError(
+                    "global cell containment is inconclusive: the point "
+                    "intersects at least {} hierarchy hits".format(
+                        maximum_capacity))
+            capacity = min(maximum_capacity, capacity * 2)
+
+    def contains_local(self, x: float, y: float, z: float) -> bool:
+        """Evaluate this cell's CSG definition in universe-local coordinates.
+
+        This does not resolve fills, transforms, lattice placements, competing
+        cells, or root-universe ownership. A reusable cell definition therefore
+        has one local answer even when it has no concrete global placement.
+        """
+        info = self._get_info()
+        self._model._ensure_sys()
+        return bool(self._model._sys.point_inside(
+            int(info["root_node"]), float(x), float(y), float(z)))
 
     def __repr__(self) -> str:
         info = self._get_info()

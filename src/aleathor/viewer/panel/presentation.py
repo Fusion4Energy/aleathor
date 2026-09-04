@@ -43,6 +43,21 @@ LOST_PARTICLE_FILTERS = (
     "All cases", "Confirmed geometry defects", "Needs analyst review",
     "Not reproduced in loaded model")
 
+_LOST_PARTICLE_TITLES = {
+    "gap": "Uncovered space after a boundary",
+    "overlap": "Multiple cells own the same space",
+    "undefined_fill": "Undefined filled region",
+    "missing_neighbor": "Missing cell across a boundary",
+    "non_adjacent_transition": "Boundary-neighbour mismatch",
+    "valid": "Transition is coherent",
+    "surface_chain_corner": "Coincident surfaces at a corner",
+    "reported_cell_contains_neither_side": "Reported cell does not match the crossing",
+    "reported_surface_not_active_at_witness": "Reported surface is not the active boundary",
+    "direction_enters_reported_cell": "Reported direction is reversed",
+    "boundary_evidence_not_stable": "Boundary evidence is unstable",
+    "outside_print_precision": "Printed point is not precise enough",
+}
+
 
 _LOST_PARTICLE_ACTIONS = {
     "gap": "Inspect the current cell boundary and the intended receiving cell; look for an uncovered sliver across the reported surface.",
@@ -111,6 +126,27 @@ def _lost_particle_record(report, record_index):
     return None
 
 
+def _surface_reference_text(reference) -> str:
+    sense = int(reference.get("sense", 0))
+    side = ("negative" if sense == -1 else
+            "positive" if sense == 1 else "both/ambiguous")
+    return "C{} (`{:+d}`, {} side)".format(
+        reference.get("cell_id", "?"), sense, side)
+
+
+def _surface_reference_list(references, limit=24) -> str:
+    references = list(references)
+    text = " · ".join(
+        _surface_reference_text(reference) for reference in references[:limit])
+    if len(references) > limit:
+        text += " · … (+{} more)".format(len(references) - limit)
+    return text
+
+
+def _yes_no(value) -> str:
+    return "yes" if value else "no"
+
+
 def lost_particle_summary_text(report) -> str:
     """Return the compact, user-facing summary for an optional MCNP report."""
     if not report:
@@ -173,8 +209,8 @@ def lost_particle_group_catalog(report, *, finding_filter="All cases",
                                 search=""):
     """Return bounded table columns for grouped lost-particle findings."""
     data = {name: [] for name in (
-        "group_index", "priority", "severity", "finding", "count", "universe",
-        "transition", "surface", "placement", "action")}
+        "group_index", "priority", "severity", "finding", "title", "count",
+        "universe", "transition", "surface", "placement", "action")}
     query = str(search or "").strip().lower()
     groups = sorted(
         (report or {}).get("groups", ()),
@@ -215,6 +251,9 @@ def lost_particle_group_catalog(report, *, finding_filter="All cases",
         data["priority"].append(_lost_particle_priority(group))
         data["severity"].append(severity)
         data["finding"].append(subtype)
+        data["title"].append(_LOST_PARTICLE_TITLES.get(
+            group.get("diagnosis_subtype") or group.get("kind"),
+            _humanized(subtype)))
         data["count"].append(int(group.get("record_count", 0)))
         data["universe"].append("—" if universe is None else str(universe))
         data["transition"].append(
@@ -226,12 +265,11 @@ def lost_particle_group_catalog(report, *, finding_filter="All cases",
     return data
 
 
-def lost_particle_group_detail(report, group_index, record_index=None) -> str:
-    """Describe one selected defect group without exposing raw report JSON."""
+def _lost_particle_selection(report, group_index, record_index=None):
     group = next((item for item in (report or {}).get("groups", ())
                   if int(item.get("group_index", -1)) == int(group_index)), None)
     if group is None:
-        return "Select a grouped finding to inspect its evidence."
+        return None, None
     record = (_lost_particle_record(report, record_index)
               if record_index is not None else
               lost_particle_selected_record(report, group_index))
@@ -239,15 +277,93 @@ def lost_particle_group_detail(report, group_index, record_index=None) -> str:
             int(record.get("record_index", -1)) not in {
                 int(value) for value in group.get("record_indices", ())}):
         record = lost_particle_selected_record(report, group_index)
+    return group, record
+
+
+def _lost_particle_plain_finding(group, record) -> str:
+    subtype = group.get("diagnosis_subtype") or group.get("kind")
+    current = group.get("current_cell_id", "?")
+    after = group.get("after_cell_id", -1)
+    surface = group.get("surface_id", "?")
+    transition = (record or {}).get("transition") or {}
+    if subtype == "non_adjacent_transition":
+        return (
+            "Cell **C{}** ends at surface **S{}**. Immediately across that "
+            "surface AleaTHOR finds **C{}**, but C{} does not declare S{} as "
+            "one of its boundaries.".format(
+                current, surface, after, after, surface))
+    if subtype in {"gap", "undefined_fill", "missing_neighbor"}:
+        return (
+            "Cell **C{}** ends at surface **S{}**, but no valid receiving cell "
+            "owns the point immediately across it.".format(current, surface))
+    if subtype == "overlap":
+        owners = transition.get("owner_cell_ids", ())
+        owner_text = ", ".join("C{}".format(value) for value in owners)
+        return (
+            "After leaving **C{}** through **S{}**, the point is owned by "
+            "multiple cells{}.".format(
+                current, surface,
+                ": **{}**".format(owner_text) if owner_text else ""))
+    if subtype in {"valid", "surface_chain_corner"}:
+        return (
+            "AleaTHOR finds a coherent transition from **C{}** to **C{}** at "
+            "**S{}**. The lost particle was not reproduced in this model.".format(
+                current, after, surface))
+    return _lost_particle_assessment(group)
+
+
+def _lost_particle_plain_action(group) -> str:
+    subtype = group.get("diagnosis_subtype") or group.get("kind")
+    current = group.get("current_cell_id", "?")
+    after = group.get("after_cell_id", -1)
+    surface = group.get("surface_id", "?")
+    if subtype == "non_adjacent_transition":
+        return (
+            "Inspect **C{}** and **S{}**. Check whether C{} is missing this "
+            "surface or uses a different coincident surface.".format(
+                after, surface, after))
+    if subtype in {"gap", "undefined_fill", "missing_neighbor"}:
+        return "Inspect the region immediately across **S{}** from **C{}**.".format(
+            surface, current)
+    if subtype == "overlap":
+        return "Compare the region expressions of the cells listed as owners."
+    return _lost_particle_action(group)
+
+
+def lost_particle_group_detail(report, group_index, record_index=None) -> str:
+    """Return the short, plain-language explanation for one selected group."""
+    group, record = _lost_particle_selection(report, group_index, record_index)
+    if group is None:
+        return "Select a grouped finding to inspect its evidence."
+    subtype = group.get("diagnosis_subtype") or group.get("kind")
+    title = _LOST_PARTICLE_TITLES.get(
+        subtype, _humanized(subtype))
+    priority = _lost_particle_priority(group)
+    priority_text = {
+        "P1": "High priority", "P2": "Review needed",
+        "P3": "Not reproduced",
+    }[priority]
+    count = int(group.get("record_count", 0))
+    return "  \n".join([
+        "#### {} · {}".format(priority_text, title),
+        "**Seen in {} particle histor{}.**".format(
+            count, "y" if count == 1 else "ies"),
+        "**What happened:** {}".format(
+            _lost_particle_plain_finding(group, record)),
+        "**Inspect next:** {}".format(_lost_particle_plain_action(group)),
+    ])
+
+
+def lost_particle_group_technical_detail(
+        report, group_index, record_index=None) -> str:
+    """Describe the detailed evidence for one selected defect group."""
+    group, record = _lost_particle_selection(report, group_index, record_index)
+    if group is None:
+        return "No technical evidence is available."
     subtype = str(group.get("diagnosis_subtype") or group.get("kind") or
                   "unclassified").replace("_", " ")
-    priority = _lost_particle_priority(group)
     lines = [
-        "#### {} · {} · {} occurrence(s)".format(
-            priority, subtype.title(), group.get("record_count", 0)),
-        "**Assessment:** {}".format(_lost_particle_assessment(group)),
-        "**Recommended action:** {}".format(_lost_particle_action(group)),
-        "##### Investigation target",
+        "##### {} evidence".format(subtype.title()),
         "**Universe:** `{}` · **Transition:** `{} → {}` · **Surface:** `{}`".format(
             group.get("universe_id", "?"), group.get("current_cell_id", "?"),
             group.get("after_cell_id", "unresolved"), group.get("surface_id", "?")),
@@ -275,6 +391,25 @@ def lost_particle_group_detail(report, group_index, record_index=None) -> str:
         if ancestors:
             lines.append("**Hierarchy:** `{}`".format(
                 " → ".join(str(value) for value in ancestors)))
+        ancestor_universes = occurrence.get("ancestor_universe_ids", ())
+        if ancestor_universes:
+            universe_path = list(ancestor_universes) + [
+                group.get("universe_id", "?")]
+            lines.append("**Universe path:** `{}`".format(
+                " → ".join("U{}".format(value) for value in universe_path)))
+        resolution_evidence = occurrence.get("resolution_evidence")
+        if resolution_evidence:
+            consistency = []
+            if "point_matches" in occurrence:
+                consistency.append("point {}".format(
+                    "matches" if occurrence["point_matches"] else "mismatch"))
+            if "direction_matches" in occurrence:
+                consistency.append("direction {}".format(
+                    "matches" if occurrence["direction_matches"] else "mismatch"))
+            lines.append("**Placement evidence:** `{}`{}".format(
+                str(resolution_evidence).replace("_", " "),
+                " · {}".format(" · ".join(consistency))
+                if consistency else ""))
         event = record.get("event_log") or {}
         if event.get("world_point") is not None and str(status).startswith("resolved_"):
             lines.append("**World witness:** `{}`".format(
@@ -304,6 +439,68 @@ def lost_particle_group_detail(report, group_index, record_index=None) -> str:
         if evidence:
             lines.append("##### Evidence quality")
             lines.append(" · ".join(evidence))
+        if transition:
+            lines.append("##### Two-sided boundary check")
+            before_point = transition.get("before_point")
+            after_point = transition.get("after_point")
+            if before_point is not None and after_point is not None:
+                lines.append("**Probe:** `{}` → `{}` (distance `{:.4g}`)".format(
+                    _vector_text(before_point), _vector_text(after_point),
+                    float(transition.get("probe_distance", 0.0))))
+            current_sense = int(transition.get("current_sense", 0))
+            sense_text = ("negative" if current_sense == -1 else
+                          "positive" if current_sense == 1 else
+                          "both/ambiguous")
+            lines.append(
+                "**Reported cell C{}:** before `{}` · after `{}` · "
+                "surface sense `{:+d}` ({})".format(
+                    group.get("current_cell_id", "?"),
+                    _yes_no(transition.get("current_before_contains")),
+                    _yes_no(transition.get("current_after_contains")),
+                    current_sense, sense_text))
+            owners = transition.get("owner_cell_ids", ())
+            after_coverage = _humanized(
+                transition.get("after_coverage_kind"), "Unresolved").lower()
+            if (transition.get("used_coverage_fallback") or
+                    after_coverage != "unresolved"):
+                lines.append("**After crossing:** `{}`; owner(s): `{}`".format(
+                    after_coverage,
+                    ", ".join("C{}".format(value) for value in owners) or "none"))
+            else:
+                lines.append(
+                    "**After crossing:** full coverage was not needed; "
+                    "exact-surface adjacency supplied the receiver.")
+            model_candidates = transition.get("candidate_cell_ids", ())
+            if model_candidates:
+                lines.append("**Model receiving candidates:** `{}`".format(
+                    ", ".join("C{}".format(value)
+                              for value in model_candidates)))
+
+        surface_context = record.get("surface_context") or {}
+        if surface_context:
+            lines.append("##### Cells sharing the reported surface")
+            same_universe = surface_context.get("same_universe_references", ())
+            if same_universe:
+                lines.append("**In active universe U{}:** {}".format(
+                    surface_context.get("active_universe_id", "?"),
+                    _surface_reference_list(same_universe)))
+            else:
+                lines.append(
+                    "**In the active universe:** no cell references this surface.")
+            other_universe = surface_context.get("other_universe_references", ())
+            if other_universe:
+                by_universe = {}
+                for reference in other_universe:
+                    by_universe.setdefault(
+                        reference.get("universe_id", "?"), []).append(reference)
+                lines.append(
+                    "**Other universes (not direct local neighbours):** {}".format(
+                        " · ".join(
+                            "U{}: {}".format(
+                                universe, _surface_reference_list(values))
+                            for universe, values in sorted(
+                                by_universe.items(),
+                                key=lambda item: str(item[0])))))
         if candidates:
             mcnp_only = candidates.get("mcnp_only_cell_ids", ())
             model_only = candidates.get("model_only_cell_ids", ())
@@ -394,16 +591,47 @@ def _continuous_legend_html(entries, color_by: str) -> str:
     if not entries:
         return '<div class="aleathor-panel-legend-empty">No finite values in this slice.</div>'
     colors = ", ".join("rgb({},{},{})".format(*stop) for stop in CONTINUOUS_COLOR_STOPS)
-    values = [entry.label for entry in entries]
-    if len(values) == 1:
-        endpoints = '<span>{}</span>'.format(escape(values[0]))
-    else:
-        endpoints = '<span>{}</span><span>{}</span>'.format(escape(values[0]), escape(values[-1]))
+    title = _color_title(color_by)
+    if len(entries) == 1:
+        red, green, blue, _alpha = (int(value) for value in entries[0].color)
+        value = escape(_continuous_tick_label(entries[0].value))
+        return (
+            '<div class="aleathor-panel-colorbar aleathor-panel-colorbar-constant" '
+            'role="img" aria-label="{} constant value {}">'
+            '<div class="aleathor-panel-colorbar-track" '
+            'style="background:rgb({},{},{})"></div>'
+            '<div class="aleathor-panel-colorbar-constant-value">'
+            '<span>{}</span><small>Constant across visible cells</small>'
+            '</div></div>'
+        ).format(escape(title), value, red, green, blue, value)
+
+    minimum = float(entries[0].value)
+    maximum = float(entries[-1].value)
+    tick_values = np.linspace(minimum, maximum, 5)
+    ticks = "".join('<span></span>' for _value in tick_values)
+    labels = "".join(
+        '<span>{}</span>'.format(escape(_continuous_tick_label(value)))
+        for value in tick_values)
     return (
-        '<div class="aleathor-panel-colorbar" aria-label="{} color scale">'
-        '<div class="aleathor-panel-colorbar-gradient" style="background:linear-gradient(to right,{})"></div>'
-        '<div class="aleathor-panel-colorbar-endpoints">{}</div></div>'
-    ).format(escape(_color_title(color_by)), colors, endpoints)
+        '<div class="aleathor-panel-colorbar" role="img" '
+        'aria-label="{} color scale from {} to {}">'
+        '<div class="aleathor-panel-colorbar-track" '
+        'style="background:linear-gradient(to right,{})"></div>'
+        '<div class="aleathor-panel-colorbar-ticks" aria-hidden="true">{}</div>'
+        '<div class="aleathor-panel-colorbar-labels">{}</div></div>'
+    ).format(escape(title), escape(_continuous_tick_label(minimum)),
+             escape(_continuous_tick_label(maximum)), colors, ticks, labels)
+
+
+def _continuous_tick_label(value) -> str:
+    """Format a compact color-scale tick without hiding small magnitudes."""
+    value = float(value)
+    if value == 0.0:
+        return "0"
+    magnitude = abs(value)
+    if magnitude >= 10_000 or magnitude < 0.001:
+        return "{:.3e}".format(value)
+    return "{:.4g}".format(value)
 
 
 def _color_title(color_by: str) -> str:

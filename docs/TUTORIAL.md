@@ -368,6 +368,73 @@ mixed = mesh["mixed_flags"]
 fractions = mesh["dominant_fractions"]
 ```
 
+For large structured models, axis-aligned track-length sampling is available.
+`ray_grid=(4, 4)` places a regular 4-by-4 grid of rays at sub-face centers in
+every transverse voxel-face tile. Each ray crosses a complete mesh column:
+
+```python
+mesh = model.mesh.sample(
+    nx=180,
+    ny=180,
+    nz=100,
+    bounds=(-1800, 1800, -1800, 1800, -1000, 1000),
+    sampling_mode="ray",
+    ray_grid=(4, 4),
+    ray_directions=("x", "y", "z"),
+    workers=0,
+)
+
+# Sparse material fractions for voxel i.
+i = 0
+begin, end = mesh["fraction_offsets"][i:i + 2]
+material_ids = mesh["fraction_material_ids"][begin:end]
+material_fractions = mesh["fraction_values"][begin:end]
+
+# Sparse concrete-cell fractions for the same voxel.
+begin, end = mesh["cell_fraction_offsets"][i:i + 2]
+cell_ids = mesh["cell_fraction_cell_ids"][begin:end]
+cell_materials = mesh["cell_fraction_material_ids"][begin:end]
+cell_fractions = mesh["cell_fraction_values"][begin:end]
+```
+
+Ray fractions are normalized track-length estimates. A ray grid of `(u, v)`
+uses `u * v` rays per requested direction and voxel. Origins are placed at the
+centers of regular sub-face tiles, never on a mesh boundary.
+
+Choose Sobol origins when you want to increase coverage without requiring a
+square tensor grid:
+
+```python
+mesh = model.mesh.sample(
+    nx=180, ny=180, nz=100,
+    bounds=(-1800, 1800, -1800, 1800, -1000, 1000),
+    sampling_mode="ray",
+    ray_sampling="sobol",
+    ray_samples=64,
+    sampling_seed=20260903,
+    workers=0,
+)
+```
+
+Or provide a reusable face pattern in normalized coordinates. Coordinates must
+lie strictly inside the unit face so rays do not start on tile boundaries:
+
+```python
+mesh = model.mesh.sample(
+    nx=180, ny=180, nz=100,
+    bounds=(-1800, 1800, -1800, 1800, -1000, 1000),
+    sampling_mode="ray",
+    ray_sampling="custom",
+    ray_points=((0.25, 0.25), (0.75, 0.25),
+                (0.25, 0.75), (0.75, 0.75)),
+    workers=0,
+)
+```
+
+`sample_adaptive` returns these same packed material and concrete-cell
+fractions for every internal and leaf octree cell. Index them with the adaptive
+cell-array index in exactly the same way as the structured example above.
+
 Use deterministic stratified or adaptive composition estimates, select retained
 diagnostics, or provide nonuniform node positions:
 

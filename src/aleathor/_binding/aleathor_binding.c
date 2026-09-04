@@ -871,8 +871,11 @@ static PyMethodDef AleaTHORSystem_methods[] = {
     {"compute_bounding_sphere", (PyCFunction)AleaTHORSystem_compute_bounding_sphere, METH_VARARGS,
      "compute_bounding_sphere(tol=1.0) -> (cx, cy, cz, radius)\n\n"
      "Compute a tight bounding sphere for the entire model."},
-    {"estimate_volumes", (PyCFunction)AleaTHORSystem_estimate_volumes, METH_VARARGS,
-     "estimate_volumes(n_rays) -> dict\n\n"
+    {"estimate_volumes", (PyCFunction)AleaTHORSystem_estimate_volumes,
+     METH_VARARGS | METH_KEYWORDS,
+     "estimate_volumes(n_rays=100000, seed=42, workers=0, "
+     "target_rel_error=None, max_rays=None, batch_size=10000, "
+     "progress=None, rng='philox4x32-10') -> dict\n\n"
      "Estimate physical volumes per concrete hierarchical placement.\n"
      "Returns dict with 'volumes', 'rel_errors'\n"
      "and 'paths' (one path-identity dict per entry)."},

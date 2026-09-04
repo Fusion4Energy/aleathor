@@ -128,6 +128,44 @@ class TestCellFiltering:
 class TestPointQueryApi:
     """Tests for point-query API names."""
 
+    def test_cell_contains_local_evaluates_an_unplaced_definition(self):
+        import aleathor as ath
+
+        model = ath.Model()
+        model.add_cell(
+            -ath.Sphere(10.0, 0.0, 0.0, radius=1.0),
+            cell_id=1, universe=0)
+        cell = model.add_cell(
+            -ath.Sphere(0.0, 0.0, 0.0, radius=2.0),
+            cell_id=81, universe=8)
+
+        assert cell.contains_local(0.0, 0.0, 0.0)
+        assert not cell.contains_local(3.0, 0.0, 0.0)
+        assert not cell.contains(0.0, 0.0, 0.0)
+
+    def test_cell_contains_retains_every_overlapping_world_claimant(self):
+        import aleathor as ath
+
+        model = ath.Model()
+        big = model.add_cell(
+            -ath.Sphere(0.0, 0.0, 0.0, radius=8.0), cell_id=1)
+        small = model.add_cell(
+            -ath.Sphere(0.0, 0.0, 0.0, radius=3.0), cell_id=2)
+
+        assert big.contains(0.0, 0.0, 0.0)
+        assert small.contains(0.0, 0.0, 0.0)
+
+    def test_cell_contains_includes_parent_and_terminal_occurrences(self):
+        import aleathor as ath
+
+        model = ath.Model()
+        sphere = ath.Sphere(0.0, 0.0, 0.0, radius=2.0)
+        parent = model.add_cell(-sphere, cell_id=1, fill=8)
+        child = model.add_cell(-sphere, cell_id=2, universe=8)
+
+        assert parent.contains(0.0, 0.0, 0.0)
+        assert child.contains(0.0, 0.0, 0.0)
+
     def test_cell_at_returns_terminal_cell(self, simple_model):
         """cell_at is the normal point query."""
         cell = simple_model.cell_at(0, 0, 0)
@@ -188,6 +226,11 @@ class TestMeshApi:
         fractions = dict(zip(mesh["fraction_material_ids"].tolist(),
                              mesh["fraction_values"].tolist()))
         assert fractions == pytest.approx({1: 0.5, 2: 0.5})
+        assert mesh["cell_fraction_offsets"].tolist() == [0, 2]
+        cell_fractions = dict(zip(mesh["cell_fraction_cell_ids"].tolist(),
+                                  mesh["cell_fraction_values"].tolist()))
+        assert cell_fractions == pytest.approx({10: 0.5, 20: 0.5})
+        assert set(mesh["cell_fraction_material_ids"].tolist()) == {1, 2}
 
     def test_sample_supports_selected_fields_and_custom_nodes(self, simple_model):
         mesh = simple_model.mesh.sample(
@@ -206,6 +249,69 @@ class TestMeshApi:
         assert mesh["sample_counts"].size == 4
         assert "cell_ids" not in mesh
         assert "fraction_offsets" not in mesh
+
+    def test_ray_mesh_uses_structured_face_grid(self):
+        import aleathor as ath
+
+        model = ath.Model("ray split voxel")
+        plane = ath.Plane(1.0, 0.0, 0.0, 0.0)
+        model.add_cell(region=-plane, material=2, cell_id=20)
+        model.add_cell(region=+plane, material=1, cell_id=10)
+
+        mesh = model.mesh.sample(
+            nx=1, ny=1, nz=1,
+            bounds=(-1, 1, -1, 1, -1, 1),
+            sampling_mode="ray",
+            ray_grid=(2, 2),
+            ray_directions=("x", "y", "z"),
+        )
+
+        assert mesh["sampling_mode"] == "ray"
+        assert mesh["sample_counts"].tolist() == [12]
+        materials = dict(zip(mesh["fraction_material_ids"].tolist(),
+                             mesh["fraction_values"].tolist()))
+        assert materials == pytest.approx({1: 0.5, 2: 0.5})
+        cells = dict(zip(mesh["cell_fraction_cell_ids"].tolist(),
+                         mesh["cell_fraction_values"].tolist()))
+        assert cells == pytest.approx({10: 0.5, 20: 0.5})
+
+    def test_ray_mesh_supports_sobol_and_custom_face_points(self):
+        import aleathor as ath
+
+        model = ath.Model("ray origin modes")
+        plane = ath.Plane(1.0, 0.0, 0.0, 0.0)
+        model.add_cell(region=-plane, material=2, cell_id=20)
+        model.add_cell(region=+plane, material=1, cell_id=10)
+
+        sobol = model.mesh.sample(
+            nx=1, ny=1, nz=1,
+            bounds=(-1, 1, -1, 1, -1, 1),
+            sampling_mode="ray", ray_sampling="sobol", ray_samples=7,
+            ray_directions=("x", "y", "z"), sampling_seed=12345,
+        )
+        assert sobol["sample_counts"].tolist() == [21]
+        assert sum(sobol["fraction_values"]) == pytest.approx(1.0)
+
+        custom = model.mesh.sample(
+            nx=1, ny=1, nz=1,
+            bounds=(-1, 1, -1, 1, -1, 1),
+            sampling_mode="ray", ray_sampling="custom",
+            ray_points=((0.25, 0.25), (0.75, 0.75)),
+            ray_directions=("z",),
+        )
+        assert custom["sample_counts"].tolist() == [2]
+        materials = dict(zip(custom["fraction_material_ids"].tolist(),
+                             custom["fraction_values"].tolist()))
+        assert materials == pytest.approx({1: 0.5, 2: 0.5})
+
+    def test_ray_mesh_validates_custom_face_points(self, simple_model):
+        with pytest.raises(ValueError, match="ray_points are required"):
+            simple_model.mesh.sample(sampling_mode="ray", ray_sampling="custom")
+        with pytest.raises(ValueError, match="strictly inside"):
+            simple_model.mesh.sample(
+                sampling_mode="ray", ray_sampling="custom",
+                ray_points=((0.0, 0.5),),
+            )
 
     def test_adaptive_sample_exposes_octree_arrays(self):
         import aleathor as ath
@@ -229,6 +335,11 @@ class TestMeshApi:
         assert grid["parent_ids"][0] == 0
         assert np.count_nonzero(grid["is_leaf"]) == 8
         assert grid["child_ids"][0].tolist() == list(range(2, 10))
+        assert grid["fraction_offsets"].size == grid["cell_count"] + 1
+        assert grid["cell_fraction_offsets"].size == grid["cell_count"] + 1
+        for i in range(grid["cell_count"]):
+            begin, end = grid["fraction_offsets"][i:i + 2]
+            assert sum(grid["fraction_values"][begin:end]) == pytest.approx(1.0)
 
     def test_structured_and_adaptive_export(self, simple_model, tmp_path):
         structured = tmp_path / "mesh.vtk"
@@ -358,10 +469,53 @@ class TestHierarchicalQueries:
     def test_estimate_volumes(self, simple_model):
         result = simple_model.analysis.estimate_volumes(n_rays=200)
 
-        assert set(result) >= {"volumes", "rel_errors", "paths"}
+        assert set(result) >= {
+            "volumes", "rel_errors", "paths", "rays_completed", "seed",
+            "actual_workers", "converged", "cancelled", "rng_algorithm",
+            "rng_address_version",
+        }
         assert len(result["volumes"]) == len(result["paths"])
         assert len(result["volumes"]) == len(result["rel_errors"])
         assert all("cell_id" in path for path in result["paths"])
+        assert result["rays_completed"] == 200
+        assert result["seed"] == 42
+        assert result["rng_algorithm"] == "philox4x32-10"
+        assert result["rng_address_version"] == 1
+
+    def test_estimate_volumes_options_are_reproducible_and_cancellable(
+        self, simple_model
+    ):
+        receipts = []
+
+        def progress(completed, maximum, maximum_error):
+            receipts.append((completed, maximum, maximum_error))
+            return completed >= 100
+
+        kwargs = dict(
+            n_rays=300,
+            seed=1234,
+            workers=1,
+            batch_size=50,
+            progress=progress,
+        )
+        first = simple_model.analysis.estimate_volumes(**kwargs)
+        receipts.clear()
+        second = simple_model.analysis.estimate_volumes(**kwargs)
+
+        assert first["cancelled"] is True
+        assert first["rays_completed"] == 100
+        assert first["volumes"] == second["volumes"]
+        assert first["rel_errors"] == second["rel_errors"]
+        assert receipts[-1][0:2] == (100, 300)
+
+        legacy = simple_model.analysis.estimate_volumes(
+            n_rays=100, seed=1234, rng="legacy-lcg32", workers=1
+        )
+        assert legacy["rng_algorithm"] == "legacy-lcg32"
+        assert legacy["volumes"] != first["volumes"]
+
+        with pytest.raises(ValueError, match="unknown RNG"):
+            simple_model.analysis.estimate_volumes(n_rays=10, rng="mt19937")
 
     def test_volume_estimation_has_one_public_entry_point(self, simple_model):
         assert not hasattr(simple_model.analysis, "estimate_cell_volumes")

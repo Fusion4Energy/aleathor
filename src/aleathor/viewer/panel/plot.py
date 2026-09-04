@@ -44,6 +44,7 @@ class BokehSlicePlot:
         self.selected_component_outline = None
         self.selected_cell_overlay = None
         self.labels = self.surface_labels = self.surface_leaders = self.selection = None
+        self.external_points = None
         self.display_layout = None
         self.image_renderer = self.contour_renderer = self.validation_renderer = None
         self.diagnostic_renderer = self.provisional_renderer = None
@@ -69,6 +70,10 @@ class BokehSlicePlot:
         self._diagnostics_visible = True
         self._diagnostic_boundary_cache = None
         self._diagnostic_boundary_cache_key = None
+        self._external_point_data = {
+            "x": [], "y": [], "marker": [], "size": [], "color": [],
+            "alpha": [], "label": [],
+        }
 
     @property
     def panel(self):
@@ -133,6 +138,7 @@ class BokehSlicePlot:
         self.surface_labels = ColumnDataSource(label_data(result, kind="surface"))
         self.surface_leaders = ColumnDataSource({"x0": [], "y0": [], "x1": [], "y1": []})
         self.selection = ColumnDataSource({"x": [], "y": []})
+        self.external_points = ColumnDataSource(self._external_point_data)
         initial_width = int(self.session.plot_width)
         initial_height = self._fixed_display_height(
             initial_width, data_aspect(result.extent))
@@ -297,6 +303,13 @@ class BokehSlicePlot:
         self.label_renderer.visible = bool(self.labels.data["text"])
         self.surface_label_renderer.visible = bool(self.surface_labels.data["text"])
         self.figure.scatter(x="x", y="y", source=self.selection, marker="cross", size=12, line_color="white", line_width=2)
+        external_renderer = self.figure.scatter(
+            x="x", y="y", source=self.external_points, marker="marker",
+            size="size", fill_color="color", fill_alpha="alpha",
+            line_color="white", line_alpha="alpha", line_width=2)
+        self.figure.add_tools(HoverTool(
+            renderers=[external_renderer],
+            tooltips=[("Lost particle", "@label")]))
         self.figure.on_event(RangesUpdate, self._ranges_changed)
         self.figure.on_event(Tap, self._tap)
         self._event_callbacks = [
@@ -767,6 +780,19 @@ state.frame = requestAnimationFrame(() => {
     def clear_selection_markers(self):
         if self.selection is not None:
             self._deliver(lambda: setattr(self.selection, "data", {"x": [], "y": []}))
+
+    def set_external_points(self, data):
+        """Set a caller-owned point overlay without affecting plot fitting."""
+        columns = {
+            name: list(data.get(name, ()))
+            for name in ("x", "y", "marker", "size", "color", "alpha", "label")
+        }
+        lengths = {len(values) for values in columns.values()}
+        if len(lengths) > 1:
+            raise ValueError("external point overlay columns must have equal lengths")
+        self._external_point_data = columns
+        if self.external_points is not None:
+            self._deliver(lambda: setattr(self.external_points, "data", columns))
 
     def sync_selection_markers(self, fallback=None):
         if self._closed or self.selection is None:

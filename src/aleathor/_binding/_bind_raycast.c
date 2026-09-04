@@ -716,9 +716,86 @@ static PyObject* volume_path_to_dict(const alea_volume_path_t* p) {
         "world_to_local", world_to_local);
 }
 
-static PyObject* AleaTHORSystem_estimate_volumes(AleaTHORSystemObject* self, PyObject* args) {
-    int n_rays;
-    if (!PyArg_ParseTuple(args, "i", &n_rays)) return NULL;
+typedef struct {
+    PyObject* callable;
+    int failed;
+} volume_progress_context_t;
+
+static int volume_progress_to_python(size_t completed, size_t maximum,
+                                     double maximum_error, void* user_data) {
+    volume_progress_context_t* context = user_data;
+    PyGILState_STATE gil = PyGILState_Ensure();
+    if (PyErr_CheckSignals() != 0) {
+        context->failed = 1;
+        PyGILState_Release(gil);
+        return 1;
+    }
+    PyObject* result = PyObject_CallFunction(
+        context->callable, "KKd", (unsigned long long)completed,
+        (unsigned long long)maximum, maximum_error);
+    if (!result) {
+        context->failed = 1;
+        PyGILState_Release(gil);
+        return 1;
+    }
+    int cancel = PyObject_IsTrue(result);
+    Py_DECREF(result);
+    if (cancel < 0) {
+        context->failed = 1;
+        cancel = 1;
+    }
+    PyGILState_Release(gil);
+    return cancel;
+}
+
+static PyObject* AleaTHORSystem_estimate_volumes(
+        AleaTHORSystemObject* self, PyObject* args, PyObject* kwargs) {
+    int n_rays = 100000;
+    unsigned long long seed = 42;
+    const char* rng_name = "philox4x32-10";
+    Py_ssize_t workers = 0;
+    PyObject* target_obj = Py_None;
+    PyObject* max_rays_obj = Py_None;
+    Py_ssize_t batch_size = 10000;
+    PyObject* progress_obj = Py_None;
+    static char* kwlist[] = {
+        "n_rays", "seed", "workers", "target_rel_error", "max_rays",
+        "batch_size", "progress", "rng", NULL
+    };
+    if (!PyArg_ParseTupleAndKeywords(
+            args, kwargs, "|iKnOOnOs:estimate_volumes", kwlist,
+            &n_rays, &seed, &workers, &target_obj, &max_rays_obj,
+            &batch_size, &progress_obj, &rng_name)) {
+        return NULL;
+    }
+    if (n_rays <= 0 || workers < 0 || batch_size < 0) {
+        PyErr_SetString(PyExc_ValueError,
+                        "n_rays must be positive; workers and batch_size cannot be negative");
+        return NULL;
+    }
+    size_t maximum_rays = (size_t)n_rays;
+    if (max_rays_obj != Py_None) {
+        maximum_rays = PyLong_AsSize_t(max_rays_obj);
+        if (PyErr_Occurred()) return NULL;
+        if (maximum_rays == 0) {
+            PyErr_SetString(PyExc_ValueError, "max_rays must be positive");
+            return NULL;
+        }
+    }
+    double target_rel_error = 0.0;
+    if (target_obj != Py_None) {
+        target_rel_error = PyFloat_AsDouble(target_obj);
+        if (PyErr_Occurred()) return NULL;
+        if (!(target_rel_error > 0.0 && target_rel_error <= 1.0)) {
+            PyErr_SetString(PyExc_ValueError,
+                            "target_rel_error must be in (0, 1]");
+            return NULL;
+        }
+    }
+    if (progress_obj != Py_None && !PyCallable_Check(progress_obj)) {
+        PyErr_SetString(PyExc_TypeError, "progress must be callable or None");
+        return NULL;
+    }
     if (!self->sys) { PyErr_SetString(PyExc_RuntimeError, "System not initialized"); return NULL; }
     if (ensure_query_acceleration(self) < 0) return NULL;
 
@@ -736,13 +813,48 @@ static PyObject* AleaTHORSystem_estimate_volumes(AleaTHORSystemObject* self, PyO
         return PyErr_NoMemory();
     }
 
+    alea_volume_estimate_options_t options;
+    alea_volume_estimate_options_init(&options);
+    if (strcmp(rng_name, "philox4x32-10") == 0) {
+        options.rng_algorithm = ALEA_RNG_PHILOX4X32_10;
+    } else if (strcmp(rng_name, "legacy-lcg32") == 0) {
+        options.rng_algorithm = ALEA_RNG_LEGACY_LCG;
+    } else {
+        free(volumes); free(rel_errors); free(paths);
+        PyErr_Format(PyExc_ValueError,
+                     "unknown RNG '%s'; expected 'philox4x32-10' or 'legacy-lcg32'",
+                     rng_name);
+        return NULL;
+    }
+    options.max_rays = maximum_rays;
+    options.seed = (uint64_t)seed;
+    options.requested_workers = (size_t)workers;
+    options.batch_size = (size_t)batch_size;
+    options.target_rel_error = target_rel_error;
+    volume_progress_context_t progress_context = {
+        .callable = progress_obj,
+        .failed = 0
+    };
+    if (progress_obj != Py_None) {
+        options.progress = volume_progress_to_python;
+        options.progress_user_data = &progress_context;
+    }
+    alea_volume_estimate_stats_t stats;
     int result;
     sighandler_func old_sigint = install_sigint();
     Py_BEGIN_ALLOW_THREADS
-    result = alea_estimate_volumes(self->sys, n_rays, volumes, rel_errors);
+    result = alea_estimate_volumes_ex(
+        self->sys, &options, volumes, rel_errors, &stats);
     Py_END_ALLOW_THREADS
     if (restore_sigint(old_sigint)) {
         free(volumes); free(rel_errors); free(paths);
+        return NULL;
+    }
+
+    if (progress_context.failed) {
+        free(volumes); free(rel_errors); free(paths);
+        if (!PyErr_Occurred())
+            PyErr_SetString(PyExc_RuntimeError, "volume progress callback failed");
         return NULL;
     }
 
@@ -780,8 +892,21 @@ static PyObject* AleaTHORSystem_estimate_volumes(AleaTHORSystemObject* self, PyO
     free(rel_errors);
     free(paths);
 
-    return Py_BuildValue("{s:N, s:N, s:N}",
-                         "volumes", vol_list, "rel_errors", err_list, "paths", path_list);
+    return Py_BuildValue(
+        "{s:N,s:N,s:N,s:K,s:K,s:K,s:K,s:d,s:O,s:O,s:K,s:s,s:I}",
+        "volumes", vol_list,
+        "rel_errors", err_list,
+        "paths", path_list,
+        "rays_completed", (unsigned long long)stats.rays_completed,
+        "requested_workers", (unsigned long long)stats.requested_workers,
+        "actual_workers", (unsigned long long)stats.actual_workers,
+        "batch_size", (unsigned long long)stats.batch_size,
+        "maximum_relative_error", stats.maximum_relative_error,
+        "converged", stats.converged ? Py_True : Py_False,
+        "cancelled", stats.cancelled ? Py_True : Py_False,
+        "seed", (unsigned long long)stats.seed,
+        "rng_algorithm", alea_rng_algorithm_name(stats.rng_algorithm),
+        "rng_address_version", stats.rng_address_version);
 }
 
 static PyObject* AleaTHORSystem_volume_path_at_point(AleaTHORSystemObject* self, PyObject* args) {

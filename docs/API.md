@@ -903,8 +903,8 @@ nonconforming adaptive octree grids. Composition values are deterministic point
 sampling estimates, not exact material volumes. Flat structured arrays use X as
 the fastest-varying index.
 
-Sampling modes are `"center"`, `"corners"`, `"subcell"`, `"stratified"`, and
-`"adaptive"`. The adaptive estimator increases samples within each structured
+Sampling modes are `"center"`, `"corners"`, `"subcell"`, `"stratified"`,
+`"adaptive"`, and `"ray"`. The adaptive estimator increases samples within each structured
 voxel until `target_error` or a configured limit is reached.
 
 ### model.mesh.sample
@@ -923,6 +923,11 @@ mesh = model.mesh.sample(
     max_total_samples=0,                 # zero means unlimited
     sampling_seed=0x6A09E667F3BCC909,
     workers=1,                           # zero uses the runtime default
+    ray_grid=(4, 4),                     # regular sub-face grid for "ray"
+    ray_directions=("x", "y", "z"),
+    ray_sampling="grid",                 # "grid", "sobol", or "custom"
+    ray_samples=16,                      # origins/tile for Sobol
+    ray_points=None,                     # normalized pairs for custom mode
     fields = None,                       # None retains every result field
 )
 ```
@@ -933,10 +938,27 @@ within that material. Ties choose the lowest material/cell ID and are recorded i
 
 Available `fields` names are `material_ids`, `cell_ids`, `mixed_flags`,
 `dominant_fractions`, `sampled_fractions`, `sample_counts`, `tie_flags`,
-`estimated_errors`, and `refinement_flags`. Sampled fractions use a packed
+`estimated_errors`, `refinement_flags`, and `cell_fractions`. Sampled material
+fractions use a packed
 representation: voxel `i` owns the slice
 `fraction_offsets[i]:fraction_offsets[i + 1]` of `fraction_material_ids` and
 `fraction_values`.
+
+Concrete-cell fractions use the analogous `cell_fraction_offsets`,
+`cell_fraction_cell_ids`, `cell_fraction_material_ids`, and
+`cell_fraction_values` arrays. Cells sharing one material remain distinct.
+
+`sampling_mode="ray"` traces axis-aligned rays through complete mesh columns.
+`ray_sampling="grid"` places the `ray_grid=(u, v)` regular tensor grid at
+sub-face centers. `ray_sampling="sobol"` uses `ray_samples` points from a
+seeded two-dimensional Sobol sequence. `ray_sampling="custom"` uses
+`ray_points`, a nonempty sequence of normalized `(u, v)` pairs strictly inside
+the unit face; the same pattern is scaled into every transverse voxel-face
+tile. `ray_directions` selects any nonempty subset of `("x", "y", "z")`.
+Segment track lengths are split at mesh planes and normalized into voxel
+material and cell fractions. OpenMP builds process independent columns in
+parallel; results are deterministic across worker counts. Streaming visitors
+are not yet supported for ray sampling.
 
 Pass one or more node arrays for a nonuniform grid. The corresponding dimension
 is inferred from the array length.
@@ -982,9 +1004,12 @@ model.mesh.export_adaptive(
 Adaptive results contain aligned NumPy arrays for all internal and leaf cells:
 `ids`, `parent_ids`, `child_ids`, `levels`, `is_leaf`, `flags`, `bounds`,
 `material_ids`, `cell_ids`, `mixed_flags`, `tie_flags`, `refinement_flags`,
-`dominant_fractions`, `estimated_errors`, and `sample_counts`. IDs are one-based;
-zero parent/child IDs are sentinels. `export_adaptive` writes leaf cells as an
-unstructured Gmsh 2.2 or VTK legacy hexahedral grid.
+`dominant_fractions`, `estimated_errors`, and `sample_counts`. They also expose
+the same packed `fraction_*` and `cell_fraction_*` composition arrays as the
+structured result; their offsets align with adaptive cell-array indices and
+include internal nodes as well as leaves. IDs are one-based; zero parent/child
+IDs are sentinels. `export_adaptive` writes leaf cells as an unstructured Gmsh
+2.2 or VTK legacy hexahedral grid.
 
 ---
 
@@ -1317,7 +1342,8 @@ cell.inline_comment: Optional[str]  # Inline "$" comment (from MCNP)
 ### Methods
 
 ```python
-cell.contains(x: float, y: float, z: float) -> bool
+cell.contains(x: float, y: float, z: float) -> bool        # Any world-space occurrence
+cell.contains_local(x: float, y: float, z: float) -> bool  # Cell-local CSG definition
 cell.fill_with(universe, transform: int = 0) -> None
 cell.unfill() -> None
 cell.expr(style: str = "mcnp") -> str  # Get CSG expression string ("mcnp" or "openmc")
@@ -1347,6 +1373,20 @@ cell.simplify(
     max_parallel_scratch_bytes: int = 67108864,
 ) -> CellSimplificationResult
 ```
+
+`contains()` resolves the complete hierarchy from the root universe and returns
+true when any concrete occurrence of the cell contains the supplied world-space
+point. It retains competing overlap branches and also recognizes containing
+parent fill cells; it does not mean that the normal single-owner resolver chose
+this cell. If hierarchy evidence reaches the internal safety cap before a
+negative answer can be established, it raises `RuntimeError` rather than
+returning a false negative.
+
+`contains_local()` directly evaluates the cell's CSG expression using
+coordinates in the cell's own universe. It does not apply placement transforms,
+resolve fills or lattices, or consider competing cells. Use it for the geometry
+of a reusable cell definition and `contains()` for concrete world-space
+placements.
 
 `estimate_volume()` evaluates the cell definition in its own universe-local
 coordinates. It is deterministic and read-only. For bounded cells it uses the

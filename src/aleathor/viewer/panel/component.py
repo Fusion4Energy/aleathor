@@ -22,23 +22,24 @@ from .view import PanelBokehView
 class PanelSliceViewer(pn.viewable.Viewer):
     """Notebook-composable Panel shell for one slice-viewer session."""
 
-    def __init__(self, session, context=None, **params):
+    def __init__(self, session, context=None, *, compact=False, **params):
         super().__init__(**params)
         self.session = session
         self.context = context
-        self._bokeh_view = PanelBokehView(session, context=context)
+        self._bokeh_view = PanelBokehView(
+            session, context=context, compact=compact)
         self._layout = None
         self._closed = False
 
     @classmethod
-    def from_viewer(cls, viewer):
+    def from_viewer(cls, viewer, *, compact=False):
         """Create the fully initialized Panel component for ``viewer``."""
         from .context import FrontendContext
         from .session import SliceSession
 
         session = SliceSession(viewer)
         session.apply(plane=False, record_history=False)
-        return cls(session, context=FrontendContext())
+        return cls(session, context=FrontendContext(), compact=compact)
 
     def __panel__(self):
         if self._layout is None:
@@ -52,6 +53,11 @@ class PanelSliceViewer(pn.viewable.Viewer):
         """Display a result rendered through the programmatic viewer facade."""
         if not self._closed:
             self.session.set_external_result(result)
+
+    def set_external_points(self, data) -> None:
+        """Display caller-owned markers over the geometry slice."""
+        if not self._closed:
+            self._bokeh_view.set_external_points(data)
 
     def close(self) -> None:
         """Dispose all component-owned resources; safe to call repeatedly."""
