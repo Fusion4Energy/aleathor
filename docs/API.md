@@ -17,6 +17,18 @@ Every public class, method, and function in aleathor, grouped by what you're try
 
 ## Loading Models
 
+### Parallel runtime
+
+```python
+aleathor.parallel_max_threads() -> int
+aleathor.set_parallel_threads(threads: int) -> int
+```
+
+`ALEA_NUM_THREADS` selects the initial process worker limit. Call
+`set_parallel_threads()` before the first parallel operation to override it;
+zero restores hardware detection. Per-operation nonzero worker arguments take
+precedence for that operation, while zero uses the process limit.
+
 ### ath.load
 
 ```python
@@ -922,7 +934,7 @@ mesh = model.mesh.sample(
     max_samples_per_voxel=32768,
     max_total_samples=0,                 # zero means unlimited
     sampling_seed=0x6A09E667F3BCC909,
-    workers=1,                           # zero uses the runtime default
+    workers=0,                           # runtime default; one forces serial
     ray_grid=(4, 4),                     # regular sub-face grid for "ray"
     ray_directions=("x", "y", "z"),
     ray_sampling="grid",                 # "grid", "sobol", or "custom"

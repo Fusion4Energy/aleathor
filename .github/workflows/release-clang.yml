@@ -2,9 +2,12 @@
 #
 # SPDX-License-Identifier: EUPL-1.2
 
-# Self-contained Windows wheels built with the LLVM clang-cl toolchain.
+# Windows compatibility wheels built and tested with the LLVM clang-cl toolchain.
 #
-# Wheels for cp310..cp314 use libalea's bundled Win32 tinypar backend.
+# Wheels for cp310..cp314 use libalea's bundled Win32 tinypar backend. These are
+# retained as workflow artifacts for compiler coverage; the MSVC workflow is
+# the sole publisher of canonical GitHub Release wheels because compiler
+# identity is not represented in a wheel filename.
 #
 # CONDA_CLANG=1 is reused here purely as libalea's "use the clang-cl/llvm-lib
 # toolchain" switch. There is no conda in this workflow: clang-cl, lld-link,
@@ -17,14 +20,9 @@ on:
   release:
     types: [published]
   workflow_dispatch:
-    inputs:
-      tag_name:
-        description: GitHub Release tag to upload the built wheels to
-        required: true
-        type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-windows-clang:
@@ -69,21 +67,3 @@ jobs:
         with:
           name: release-windows-clang
           path: wheelhouse/*.whl
-
-  upload-github-release-assets:
-    needs: [build-windows-clang]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          path: release-assets
-          pattern: release-*
-          merge-multiple: true
-
-      - name: Upload assets to GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG_NAME: ${{ github.event.release.tag_name || inputs.tag_name }}
-        run: gh release upload "$TAG_NAME" release-assets/* --repo "${{ github.repository }}" --clobber

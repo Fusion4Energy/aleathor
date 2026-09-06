@@ -187,6 +187,35 @@ static PyObject* mod_version(PyObject* self, PyObject* Py_UNUSED(ignored)) {
     return PyUnicode_FromString(alea_version());
 }
 
+static PyObject* mod_parallel_max_threads(
+        PyObject* self, PyObject* Py_UNUSED(ignored)) {
+    (void)self;
+    return PyLong_FromLong(alea_parallel_max_threads());
+}
+
+static PyObject* mod_set_parallel_threads(PyObject* self, PyObject* args) {
+    int threads;
+    if (!PyArg_ParseTuple(args, "i", &threads)) return NULL;
+    if (threads < 0) {
+        PyErr_SetString(PyExc_ValueError, "threads must be non-negative");
+        return NULL;
+    }
+    if (alea_parallel_set_threads(threads) != 0) {
+        PyErr_SetString(
+            PyExc_RuntimeError,
+            "parallel worker count must be set before the first parallel operation");
+        return NULL;
+    }
+    const int configured = alea_parallel_max_threads();
+    PyObject* value = PyLong_FromLong(configured);
+    if (!value) return NULL;
+    if (PyObject_SetAttrString(self, "PARALLEL_MAX_THREADS", value) < 0) {
+        Py_DECREF(value);
+        return NULL;
+    }
+    return value;
+}
+
 static PyObject* mod_get_error(PyObject* self, PyObject* Py_UNUSED(ignored)) {
     (void)self;
     const char* err = alea_error();
@@ -397,6 +426,11 @@ static PyMethodDef mod_methods[] = {
      "Generate void regions using octree algorithm."},
     {"version", mod_version, METH_NOARGS,
      "version() -> str\n\nGet library version string."},
+    {"parallel_max_threads", mod_parallel_max_threads, METH_NOARGS,
+     "parallel_max_threads() -> int\n\nGet the process parallel worker limit."},
+    {"set_parallel_threads", mod_set_parallel_threads, METH_VARARGS,
+     "set_parallel_threads(threads) -> int\n\n"
+     "Set the process worker limit before the first parallel operation; zero uses hardware detection."},
     {"get_error", mod_get_error, METH_NOARGS,
      "get_error() -> str or None\n\nGet last error message."},
     {"clear_error", mod_clear_error, METH_NOARGS,

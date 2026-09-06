@@ -1,8 +1,13 @@
 recursive-include csrc/libalea/src *.c *.h
 recursive-include csrc/libalea/include *.h
 include csrc/libalea/Makefile
+include csrc/libalea/Makefile.msvc
+include csrc/libalea/build-msvc.ps1
 recursive-include csrc/libalea/LICENSES *
 include csrc/libalea/REUSE.toml
+include csrc/libalea/vendor/VERSIONS
+recursive-include csrc/libalea/vendor/tinypar *
+recursive-exclude csrc/libalea/bin *
 recursive-include src/aleathor/_binding *.c
 include LICENSES/*
 include REUSE.toml

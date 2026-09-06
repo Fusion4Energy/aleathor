@@ -170,9 +170,12 @@ try:
     LOG_INFO = _alea.LOG_INFO
     LOG_DEBUG = _alea.LOG_DEBUG
     LOG_TRACE = _alea.LOG_TRACE
+    PARALLEL_BACKEND = _alea.PARALLEL_BACKEND
     # Functions
     set_log_level = _alea.set_log_level
     get_log_level = _alea.get_log_level
+    parallel_max_threads = _alea.parallel_max_threads
+    set_parallel_threads = _alea.set_parallel_threads
 
     def enable_logging():
         """Enable logging at INFO level."""
@@ -185,11 +188,17 @@ try:
     HAS_NATIVE = True
 except ImportError:
     HAS_NATIVE = False
+    PARALLEL_BACKEND = "serial"
     LOG_NONE = LOG_ERROR = LOG_WARN = LOG_INFO = LOG_DEBUG = LOG_TRACE = 0
     def set_log_level(level): pass
     def get_log_level(): return 0
     def enable_logging(): pass
     def disable_logging(): pass
+    def parallel_max_threads(): return 1
+    def set_parallel_threads(threads):
+        if not isinstance(threads, int) or isinstance(threads, bool) or threads < 0:
+            raise ValueError("threads must be a non-negative integer")
+        return 1
 
 # Plotting helpers
 try:
@@ -295,6 +304,10 @@ __all__ = [
     'get_log_level',
     'enable_logging',
     'disable_logging',
+    # Parallel runtime
+    'PARALLEL_BACKEND',
+    'parallel_max_threads',
+    'set_parallel_threads',
     # Plotting (optional, analytical)
     'plot_slice_curves',
     'plot_slice_filled',

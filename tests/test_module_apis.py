@@ -9,6 +9,9 @@ work correctly.
 """
 
 from pathlib import Path
+import os
+import subprocess
+import sys
 
 import pytest
 
@@ -18,7 +21,24 @@ def test_native_parallel_capability_constants():
 
     assert _alea.PARALLEL_BACKEND == "tinypar"
     assert _alea.PARALLEL_MAX_THREADS >= 1
+    assert _alea.parallel_max_threads() == _alea.PARALLEL_MAX_THREADS
+    assert callable(_alea.set_parallel_threads)
     assert not hasattr(_alea, "PARALLEL_ENABLED")
+
+
+def test_parallel_worker_configuration_in_fresh_process():
+    environment = os.environ.copy()
+    environment["ALEA_NUM_THREADS"] = "2"
+    script = """
+import aleathor as ath
+import _alea
+assert ath.PARALLEL_BACKEND == "tinypar"
+assert ath.parallel_max_threads() == 2
+assert ath.set_parallel_threads(3) == 3
+assert ath.parallel_max_threads() == 3
+assert _alea.PARALLEL_MAX_THREADS == 3
+"""
+    subprocess.run([sys.executable, "-c", script], env=environment, check=True)
 
 
 # =========================================================================

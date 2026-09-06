@@ -31,6 +31,13 @@ LIB_NAME = "libalea_full.lib" if IS_WINDOWS else "libalea_full.a"
 class BuildExtWithLibrary(build_ext):
     """Custom build_ext that compiles the C library first."""
 
+    def get_source_files(self):
+        """Report real sources without treating the generated archive as one."""
+        return [
+            path for path in super().get_source_files()
+            if Path(path).name != LIB_NAME
+        ]
+
     def run(self):
         # Build the C library using its Makefile (GNU make) or Makefile.msvc.
         self._build_c_library()
