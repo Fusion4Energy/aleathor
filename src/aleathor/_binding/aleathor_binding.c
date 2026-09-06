@@ -49,16 +49,28 @@ static void sigint_handler(int sig) { (void)sig; alea_interrupt(); }
 
 typedef void (*sighandler_func)(int);
 
+/* These helpers are entered with the GIL held, so the scope count and saved
+ * handler are serialized even while earlier native calls are running without
+ * the GIL. SIGINT is intentionally a broadcast to every active cooperative
+ * operation; only the final scope restores the Python handler and clears it. */
+static size_t active_sigint_scopes;
+static sighandler_func previous_sigint_handler;
+
 static inline sighandler_func install_sigint(void) {
-    return signal(SIGINT, sigint_handler);
+    if (active_sigint_scopes++ == 0)
+        previous_sigint_handler = signal(SIGINT, sigint_handler);
+    return previous_sigint_handler;
 }
 
 /* Restore the previous handler, check whether the interrupt flag was set,
  * and if so raise KeyboardInterrupt.  Returns 1 if interrupted, 0 otherwise. */
 static inline int restore_sigint(sighandler_func old) {
-    signal(SIGINT, old);
+    (void)old;
     int was_interrupted = alea_interrupted();
-    alea_clear_interrupt();
+    if (active_sigint_scopes > 0 && --active_sigint_scopes == 0) {
+        signal(SIGINT, previous_sigint_handler);
+        alea_clear_interrupt();
+    }
     if (was_interrupted) {
         PyErr_SetNone(PyExc_KeyboardInterrupt);
     }
@@ -294,11 +306,31 @@ static int ensure_query_acceleration(AleaTHORSystemObject* self) {
         PyErr_SetString(PyExc_RuntimeError, "System not initialized");
         return -1;
     }
-    if (alea_prepare_query_acceleration(self->sys) != 0) {
+    int rc;
+    sighandler_func old_sigint = install_sigint();
+    Py_BEGIN_ALLOW_THREADS
+    rc = alea_prepare_query_acceleration(self->sys);
+    Py_END_ALLOW_THREADS
+    if (restore_sigint(old_sigint)) return -1;
+    if (rc != 0) {
         PyErr_SetString(PyExc_RuntimeError, alea_error());
         return -1;
     }
     return 0;
+}
+
+static alea_slice_curves_t* get_slice_curves_allow_threads(
+        alea_system_t* sys, const alea_slice_view_t* view) {
+    alea_slice_curves_t* curves = NULL;
+    sighandler_func old_sigint = install_sigint();
+    Py_BEGIN_ALLOW_THREADS
+    curves = alea_get_slice_curves(sys, view);
+    Py_END_ALLOW_THREADS
+    if (restore_sigint(old_sigint)) {
+        alea_slice_curves_free(curves);
+        return NULL;
+    }
+    return curves;
 }
 
 /* ============================================================================
@@ -346,8 +378,8 @@ static PyMethodDef AleaTHORSystem_methods[] = {
     {"find_overlaps", (PyCFunction)AleaTHORSystem_find_overlaps, METH_VARARGS,
      "find_overlaps(max_pairs=100) -> list of (cell_idx, cell_idx)\n\nFind overlapping cells."},
     {"request_interrupt", (PyCFunction)AleaTHORSystem_request_interrupt, METH_NOARGS,
-     "request_interrupt()\n\nRequest cancellation of the active cooperative native operation. "
-     "The interrupt flag is process-wide and is cleared when that operation returns."},
+     "request_interrupt()\n\nBroadcast cancellation to all active cooperative native operations. "
+     "The interrupt flag is cleared after the final active operation returns."},
 
     /* Cell operations */
     {"get_cell", (PyCFunction)AleaTHORSystem_get_cell, METH_VARARGS,

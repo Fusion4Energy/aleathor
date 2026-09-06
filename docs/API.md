@@ -27,7 +27,9 @@ aleathor.set_parallel_threads(threads: int) -> int
 `ALEA_NUM_THREADS` selects the initial process worker limit. Call
 `set_parallel_threads()` before the first parallel operation to override it;
 zero restores hardware detection. Per-operation nonzero worker arguments take
-precedence for that operation, while zero uses the process limit.
+precedence for active work and scratch accounting, while zero uses the process
+limit. They do not shrink the persistent native thread team; set the process
+limit before first use when total created threads must be bounded.
 
 ### ath.load
 

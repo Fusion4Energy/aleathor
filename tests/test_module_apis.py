@@ -41,6 +41,102 @@ assert _alea.PARALLEL_MAX_THREADS == 3
     subprocess.run([sys.executable, "-c", script], env=environment, check=True)
 
 
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="POSIX fork required")
+def test_parallel_runtime_recovers_in_fork_child():
+    script = r"""
+import os
+import signal
+
+import aleathor as ath
+
+ath.set_parallel_threads(4)
+model = ath.Model("fork recovery")
+sphere = ath.Sphere(0, 0, 0, radius=5.0)
+box = ath.RPP(-10, 10, -10, 10, -10, 10)
+model.add_cell(region=-sphere, material=1, density=1.0)
+model.add_cell(region=-box & +sphere, material=2, density=1.0)
+
+kwargs = dict(axis="z", value=0.0, bounds=(-10, 10, -10, 10),
+              resolution=(256, 256))
+assert len(model.slice.grid(**kwargs)["cell_ids"]) == 256 * 256
+
+child = os.fork()
+if child == 0:
+    signal.alarm(10)
+    try:
+        grid = model.slice.grid(**kwargs)
+        os._exit(0 if len(grid["cell_ids"]) == 256 * 256 else 2)
+    except BaseException:
+        os._exit(3)
+
+waited, status = os.waitpid(child, 0)
+assert waited == child
+assert os.WIFEXITED(status), status
+assert os.WEXITSTATUS(status) == 0, status
+assert len(model.slice.grid(**kwargs)["cell_ids"]) == 256 * 256
+"""
+    subprocess.run([sys.executable, "-c", script], check=True, timeout=30)
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="POSIX signals required")
+def test_overlapping_native_calls_restore_sigint_once():
+    script = r"""
+import os
+import signal
+import threading
+import time
+
+import aleathor as ath
+
+ath.set_parallel_threads(4)
+
+def make_model(name):
+    model = ath.Model(name)
+    sphere = ath.Sphere(0, 0, 0, radius=5.0)
+    box = ath.RPP(-10, 10, -10, 10, -10, 10)
+    model.add_cell(region=-sphere, material=1, density=1.0)
+    model.add_cell(region=-box & +sphere, material=2, density=1.0)
+    return model
+
+models = [make_model("signal scope 1"), make_model("signal scope 2")]
+ready = [threading.Event(), threading.Event()]
+outcomes = [None, None]
+previous = signal.getsignal(signal.SIGINT)
+
+def run(index):
+    ready[index].set()
+    try:
+        models[index].slice.grid(
+            axis="z", value=0.0, bounds=(-10, 10, -10, 10),
+            resolution=(2400, 2400))
+        outcomes[index] = "completed"
+    except KeyboardInterrupt:
+        outcomes[index] = "KeyboardInterrupt"
+    except BaseException as exc:
+        outcomes[index] = type(exc).__name__
+
+threads = [threading.Thread(target=run, args=(index,)) for index in range(2)]
+for thread in threads:
+    thread.start()
+for event in ready:
+    assert event.wait(5)
+time.sleep(0.1)
+os.kill(os.getpid(), signal.SIGINT)
+for thread in threads:
+    thread.join(20)
+
+assert not any(thread.is_alive() for thread in threads), outcomes
+assert outcomes == ["KeyboardInterrupt", "KeyboardInterrupt"], outcomes
+assert signal.getsignal(signal.SIGINT) == previous
+
+# The final scope must also clear the process-wide cooperative flag.
+grid = models[0].slice.grid(
+    axis="z", value=0.0, bounds=(-2, 2, -2, 2), resolution=(32, 32))
+assert len(grid["cell_ids"]) == 32 * 32
+"""
+    subprocess.run([sys.executable, "-c", script], check=True, timeout=40)
+
+
 # =========================================================================
 # slicing module
 # =========================================================================

@@ -430,7 +430,8 @@ static PyMethodDef mod_methods[] = {
      "parallel_max_threads() -> int\n\nGet the process parallel worker limit."},
     {"set_parallel_threads", mod_set_parallel_threads, METH_VARARGS,
      "set_parallel_threads(threads) -> int\n\n"
-     "Set the process worker limit before the first parallel operation; zero uses hardware detection."},
+     "Set the persistent process worker limit before the first parallel operation; "
+     "zero uses hardware detection."},
     {"get_error", mod_get_error, METH_NOARGS,
      "get_error() -> str or None\n\nGet last error message."},
     {"clear_error", mod_clear_error, METH_NOARGS,

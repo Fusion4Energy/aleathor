@@ -334,7 +334,9 @@ static PyObject* AleaTHORSystem_validate_geometry_slice(AleaTHORSystemObject* se
 
     /* The validator now consumes caller-provided slice curves so it can carry
      * curve_index/t/uv provenance back in each event. */
-    alea_slice_curves_t* curves = alea_get_slice_curves(self->sys, &view);
+    alea_slice_curves_t* curves =
+        get_slice_curves_allow_threads(self->sys, &view);
+    if (PyErr_Occurred()) return NULL;
 
     alea_geom_validator_result_t result;
     alea_geom_validator_result_init(&result);

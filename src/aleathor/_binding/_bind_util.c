@@ -47,8 +47,8 @@ static PyObject* AleaTHORSystem_request_interrupt(
         PyErr_SetString(PyExc_RuntimeError, "System not initialized");
         return NULL;
     }
-    /* The native flag is process-wide; callers must only use this while the
-     * operation they intend to stop is the active cooperative operation. */
+    /* The native flag is process-wide and intentionally broadcasts to every
+     * active cooperative operation. */
     alea_interrupt();
     Py_RETURN_NONE;
 }

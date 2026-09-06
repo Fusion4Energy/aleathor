@@ -63,7 +63,9 @@ used by the documentation.
 
 At runtime, `ALEA_NUM_THREADS` sets the process worker limit. It can also be
 configured before the first parallel operation with
-`aleathor.set_parallel_threads(n)`; zero restores hardware detection.
+`aleathor.set_parallel_threads(n)`; zero restores hardware detection. A
+per-operation `workers` argument limits active participants and scratch for that
+operation but does not resize the persistent native team.
 
 Example:
 
