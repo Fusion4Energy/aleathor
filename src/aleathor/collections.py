@@ -1186,6 +1186,8 @@ class TraceResult:
             for entry in seg.get('path', ()):
                 path_cell = None
                 path_index = entry.get('cell_index')
+                if path_index is None and entry['cell_id'] >= 0:
+                    path_index = self._model._sys.cell_find(entry['cell_id'])
                 if path_index is not None and path_index >= 0:
                     path_cell = Cell(self._model, path_index)
                 path.append(TracePathEntry(

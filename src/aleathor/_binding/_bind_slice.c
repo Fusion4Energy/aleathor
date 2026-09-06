@@ -353,7 +353,7 @@ bad_size:
  * build coverage-driven analytical error segments for plotting.
  *
  * Cost is dominated by alea_get_slice_curves; gate this behind an opt-in
- * flag from the caller. Silently no-ops on curve-computation failure.
+ * flag from the caller.
  */
 static PyObject* compute_error_lines(alea_system_t* sys,
                                      const alea_slice_view_t* view,
@@ -363,9 +363,12 @@ static PyObject* compute_error_lines(alea_system_t* sys,
                                      int* secondary_cell_ids,
                                      uint8_t* coverage,
                                      uint8_t* errors) {
-    alea_slice_curves_t* curves = alea_get_slice_curves(sys, view);
+    alea_slice_curves_t* curves = get_slice_curves_allow_threads(sys, view);
     if (!curves) return NULL;
 
+    alea_slice_error_result_t* res;
+    sighandler_func old_sigint = install_sigint();
+    Py_BEGIN_ALLOW_THREADS
     if (coverage) {
         alea_check_grid_overlaps_curves(sys, view, curves, nu, nv,
                                         universe_depth, cell_ids, errors);
@@ -388,7 +391,7 @@ static PyObject* compute_error_lines(alea_system_t* sys,
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
 #endif
-    alea_slice_error_result_t* res = coverage
+    res = coverage
         ? alea_check_slice_errors_grid_ex(view, curves, cell_ids, coverage,
                                           errors, nu, nv)
         : alea_check_slice_errors_grid(sys, view, curves, cell_ids,
@@ -396,6 +399,12 @@ static PyObject* compute_error_lines(alea_system_t* sys,
 #if defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
+    Py_END_ALLOW_THREADS
+    if (restore_sigint(old_sigint)) {
+        if (res) alea_slice_errors_free(res);
+        alea_slice_curves_free(curves);
+        return NULL;
+    }
 
     PyObject* py_list = PyList_New(0);
     if (!py_list) {
@@ -454,9 +463,11 @@ static PyObject* AleaTHORSystem_get_slice_curves_z(AleaTHORSystemObject* self, P
 
     alea_slice_view_t view;
     alea_slice_view_axis(&view, 2, z, x_min, x_max, y_min, y_max);
-    alea_slice_curves_t* curves = alea_get_slice_curves(self->sys, &view);
+    alea_slice_curves_t* curves =
+        get_slice_curves_allow_threads(self->sys, &view);
     if (!curves) {
-        PyErr_SetString(PyExc_RuntimeError, alea_error());
+        if (!PyErr_Occurred())
+            PyErr_SetString(PyExc_RuntimeError, alea_error());
         return NULL;
     }
 
@@ -564,9 +575,11 @@ static PyObject* AleaTHORSystem_get_slice_curves_y(AleaTHORSystemObject* self, P
 
     alea_slice_view_t view;
     alea_slice_view_axis(&view, 1, y, x_min, x_max, z_min, z_max);
-    alea_slice_curves_t* curves = alea_get_slice_curves(self->sys, &view);
+    alea_slice_curves_t* curves =
+        get_slice_curves_allow_threads(self->sys, &view);
     if (!curves) {
-        PyErr_SetString(PyExc_RuntimeError, alea_error());
+        if (!PyErr_Occurred())
+            PyErr_SetString(PyExc_RuntimeError, alea_error());
         return NULL;
     }
 
@@ -654,9 +667,11 @@ static PyObject* AleaTHORSystem_get_slice_curves_x(AleaTHORSystemObject* self, P
 
     alea_slice_view_t view;
     alea_slice_view_axis(&view, 0, x, y_min, y_max, z_min, z_max);
-    alea_slice_curves_t* curves = alea_get_slice_curves(self->sys, &view);
+    alea_slice_curves_t* curves =
+        get_slice_curves_allow_threads(self->sys, &view);
     if (!curves) {
-        PyErr_SetString(PyExc_RuntimeError, alea_error());
+        if (!PyErr_Occurred())
+            PyErr_SetString(PyExc_RuntimeError, alea_error());
         return NULL;
     }
 
@@ -767,9 +782,11 @@ static PyObject* AleaTHORSystem_get_slice_curves(AleaTHORSystemObject* self, PyO
                               u_min, u_max, v_min, v_max);
 
     /* Get curves */
-    alea_slice_curves_t* curves = alea_get_slice_curves(self->sys, &view);
+    alea_slice_curves_t* curves =
+        get_slice_curves_allow_threads(self->sys, &view);
     if (!curves) {
-        PyErr_SetString(PyExc_RuntimeError, alea_error());
+        if (!PyErr_Occurred())
+            PyErr_SetString(PyExc_RuntimeError, alea_error());
         return NULL;
     }
 
@@ -959,6 +976,11 @@ static PyObject* AleaTHORSystem_find_cells_grid(AleaTHORSystemObject* self, PyOb
                                   cell_ids, secondary_ids, coverage, errors)
             : PyList_New(0);
     }
+    if (!error_lines_list && PyErr_Occurred()) {
+        free(cell_ids); free(mat_ids); free(errors); free(coverage);
+        free(secondary_ids);
+        return NULL;
+    }
 
     /* Build result lists */
     PyObject* cell_list = as_buffers
@@ -1123,6 +1145,11 @@ static PyObject* AleaTHORSystem_find_cells_grid_z(AleaTHORSystemObject* self, Py
                                   cell_ids, secondary_ids, coverage, errors)
             : PyList_New(0);
     }
+    if (!error_lines_list && PyErr_Occurred()) {
+        free(cell_ids); free(mat_ids); free(errors); free(coverage);
+        free(secondary_ids);
+        return NULL;
+    }
 
     /* Create lists for results */
     PyObject* cell_list = as_buffers
@@ -1285,6 +1312,11 @@ static PyObject* AleaTHORSystem_find_cells_grid_y(AleaTHORSystemObject* self, Py
                                   cell_ids, secondary_ids, coverage, errors)
             : PyList_New(0);
     }
+    if (!error_lines_list && PyErr_Occurred()) {
+        free(cell_ids); free(mat_ids); free(errors); free(coverage);
+        free(secondary_ids);
+        return NULL;
+    }
 
     PyObject* cell_list = as_buffers ? grid_array_from_owned_data(cell_ids, nx * nz, NPY_INT) : PyList_New(nx * nz);
     PyObject* mat_list = as_buffers ? grid_array_from_owned_data(mat_ids, nx * nz, NPY_INT) : PyList_New(nx * nz);
@@ -1429,6 +1461,11 @@ static PyObject* AleaTHORSystem_find_cells_grid_x(AleaTHORSystemObject* self, Py
             ? compute_error_lines(self->sys, &view, ny, nz, universe_depth,
                                   cell_ids, secondary_ids, coverage, errors)
             : PyList_New(0);
+    }
+    if (!error_lines_list && PyErr_Occurred()) {
+        free(cell_ids); free(mat_ids); free(errors); free(coverage);
+        free(secondary_ids);
+        return NULL;
     }
 
     PyObject* cell_list = as_buffers ? grid_array_from_owned_data(cell_ids, ny * nz, NPY_INT) : PyList_New(ny * nz);
@@ -2085,6 +2122,7 @@ static PyObject* AleaTHORSystem_find_surface_label_positions(AleaTHORSystemObjec
         return NULL;
     }
     if (rc < 0) {
+        free(labels);
         PyErr_SetString(PyExc_RuntimeError,
                         curves_created ?
                             "Surface label position computation failed" :
@@ -2372,7 +2410,8 @@ static PyObject* AleaTHORSystem_sparse_surface_label_stats(
     alea_sparse_surface_label_stats_t stats =
         alea_sparse_surface_label_stats_get();
     return Py_BuildValue(
-        "{s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n}",
+        "{s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n,s:n}",
+        "workers_used", (Py_ssize_t)stats.workers_used,
         "tiles_examined", (Py_ssize_t)stats.tiles_examined,
         "changed_edges", (Py_ssize_t)stats.changed_edges,
         "candidate_edges", (Py_ssize_t)stats.candidate_edges,
@@ -2387,6 +2426,6 @@ static PyObject* AleaTHORSystem_sparse_surface_label_stats(
         "local_path_pairs_resolved", (Py_ssize_t)stats.local_path_pairs_resolved,
         "local_path_pairs_same_universe", (Py_ssize_t)stats.local_path_pairs_same_universe,
         "local_path_pairs_same_transform", (Py_ssize_t)stats.local_path_pairs_same_transform,
-        "breakpoint_hits", stats.breakpoint_hits,
-        "selected_segments", stats.selected_segments);
+        "breakpoint_hits", (Py_ssize_t)stats.breakpoint_hits,
+        "selected_segments", (Py_ssize_t)stats.selected_segments);
 }

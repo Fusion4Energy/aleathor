@@ -8,9 +8,73 @@ These test that the slicing DRY helper and plotting module-level functions
 work correctly.
 """
 
+import os
 from pathlib import Path
+import subprocess
+import sys
 
 import pytest
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX signals required")
+def test_overlapping_native_calls_restore_sigint_once():
+    script = r"""
+import os
+import signal
+import threading
+import time
+
+import aleathor as ath
+
+def make_model(name):
+    model = ath.Model(name)
+    sphere = ath.Sphere(0, 0, 0, radius=5.0)
+    box = ath.RPP(-10, 10, -10, 10, -10, 10)
+    model.add_cell(region=-sphere, material=1, density=1.0)
+    model.add_cell(region=-box & +sphere, material=2, density=1.0)
+    return model
+
+models = [make_model("signal scope 1"), make_model("signal scope 2")]
+ready = [threading.Event(), threading.Event()]
+outcomes = [None, None]
+previous = signal.getsignal(signal.SIGINT)
+
+def run(index):
+    ready[index].set()
+    try:
+        models[index].slice.grid(
+            axis="z", value=0.0, bounds=(-10, 10, -10, 10),
+            resolution=(2400, 2400))
+        outcomes[index] = "completed"
+    except KeyboardInterrupt:
+        outcomes[index] = "KeyboardInterrupt"
+    except BaseException as exc:
+        outcomes[index] = type(exc).__name__
+
+threads = [threading.Thread(target=run, args=(index,)) for index in range(2)]
+for thread in threads:
+    thread.start()
+for event in ready:
+    assert event.wait(5)
+time.sleep(0.1)
+os.kill(os.getpid(), signal.SIGINT)
+for thread in threads:
+    thread.join(20)
+
+assert not any(thread.is_alive() for thread in threads), outcomes
+assert outcomes == ["KeyboardInterrupt", "KeyboardInterrupt"], outcomes
+assert signal.getsignal(signal.SIGINT) == previous
+
+# The final scope must also clear the process-wide cooperative flag.
+grid = models[0].slice.grid(
+    axis="z", value=0.0, bounds=(-2, 2, -2, 2), resolution=(32, 32))
+assert len(grid["cell_ids"]) == 32 * 32
+"""
+    environment = os.environ.copy()
+    environment["OMP_NUM_THREADS"] = "4"
+    subprocess.run(
+        [sys.executable, "-c", script], env=environment,
+        check=True, timeout=40)
 
 
 # =========================================================================
@@ -221,10 +285,13 @@ class TestSlicingFindSurfaceLabelPositions:
         assert all(label["edge_count"] > 0 for label in labels)
         assert "_surface_label_cache" in grid
         stats = simple_model._sys.sparse_surface_label_stats()
+        assert stats["workers_used"] >= 1
         assert stats["candidate_edges"] <= 128
         assert stats["forward_trace_calls"] == stats["candidate_edges"]
         assert stats["reverse_trace_calls"] <= stats["forward_trace_calls"]
         assert stats["labels"] == len(labels)
+        assert "breakpoint_hits" in stats
+        assert "selected_segments" in stats
 
         # Results are copied on return: presentation code cannot corrupt the
         # expensive cached native attribution used by the next toggle.
