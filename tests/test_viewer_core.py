@@ -457,15 +457,28 @@ def test_render_generates_cell_labels(simple_model, bounds_xy):
     assert result.labels[0]["text"].startswith("C")
 
 
-def test_render_resolution_is_capped(simple_model, bounds_xy):
+def test_render_resolution_preserves_requested_dimensions(simple_model, bounds_xy):
     from aleathor.viewer import RenderRequest, SlicePlane, SliceRenderService
 
     result = SliceRenderService(simple_model).render(RenderRequest(
         plane=SlicePlane.from_axis("z", 0.0), bounds=bounds_xy,
-        pixel_size=(100, 100), max_pixels=2500))
+        pixel_size=(1100, 1000), show_contours=False))
 
-    assert result.stats.resolution == (50, 50)
-    assert result.image_rgba.shape == (50, 50, 4)
+    assert result.stats.resolution == (1100, 1000)
+    assert result.image_rgba.shape == (1000, 1100, 4)
+
+
+def test_saved_view_ignores_legacy_pixel_limit(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.config import ViewConfig
+
+    config = ViewConfig.from_viewer(SliceViewer(simple_model, pixel_size=(100, 80)))
+    document = config.to_dict()
+    document["view"]["max_pixels"] = 1
+    restored = ViewConfig.from_dict(document, defaults=config)
+
+    assert restored.to_render_request().pixel_size == (100, 80)
+    assert "max_pixels" not in restored.to_dict()["view"]
 
 
 def test_viewer_inspect_uses_existing_cell_path(simple_model):
@@ -624,7 +637,7 @@ def test_view_config_round_trip_captures_every_render_field(simple_model):
 
     viewer = SliceViewer(
         simple_model, axis="y", value=2.5, bounds=(-4, 8, -3, 5), pixel_size=(17, 11),
-        max_pixels=1234, color_by="density", line_by="fill", universe_depth=3,
+        color_by="density", line_by="fill", universe_depth=3,
         render_method="ray", ray_rows=9, ray_max_segments=7,
         ray_validation="fast_bidirectional", error_mode="fast", label_by="material",
         label_min_pixels=23, show_surface_labels=True,
@@ -648,7 +661,6 @@ def test_view_config_round_trip_captures_every_render_field(simple_model):
     assert request.ray_max_segments == restored.ray_max_segments
     assert request.ray_validation == restored.ray_validation
     assert request.error_mode == restored.error_mode
-    assert request.max_pixels == restored.max_pixels
     assert request.show_contours == restored.show_contours
     assert request.label_by == restored.label_by
     assert request.label_min_pixels == restored.label_min_pixels

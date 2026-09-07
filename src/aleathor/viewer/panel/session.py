@@ -360,7 +360,6 @@ class SliceSession(param.Parameterized):
             bounds=viewport.bounds_for(plane),
             viewport=viewport,
             pixel_size=(int(self.grid_width), int(self.grid_height)),
-            max_pixels=current.max_pixels,
             color_by=self.color_by,
             line_by=self.line_by,
             universe_depth=self.universe_depth,

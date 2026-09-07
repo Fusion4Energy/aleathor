@@ -28,9 +28,9 @@ def test_viewer3d_public_signature_lists_supported_options():
     import aleathor as ath
 
     expected = [
-        "model", "width", "height", "max_pixels", "eye", "target", "up",
+        "model", "width", "height", "eye", "target", "up",
         "fov", "background", "shadows", "edges", "aa_samples",
-        "universe_depth", "clip_planes",
+        "clip_planes",
     ]
 
     assert list(inspect.signature(ath.viewer3d).parameters) == expected
@@ -87,12 +87,10 @@ def test_viewer3d_renders_through_native_model_api():
         viewer.inspect_pixel(32, 5)
 
 
-def test_viewer3d_state_validates_render_budget_and_camera():
+def test_viewer3d_state_validates_camera():
     from aleathor.viewer3d import ClipPlane, Viewer3DState
 
     assert Viewer3DState(width=1280, height=960).render_kwargs()["width"] == 1280
-    with pytest.raises(ValueError, match="max_pixels"):
-        Viewer3DState(width=20, height=20, max_pixels=399).render_kwargs()
     with pytest.raises(ValueError, match="different"):
         Viewer3DState(eye=(0, 0, 0), target=(0, 0, 0)).render_kwargs()
     with pytest.raises(ValueError, match="up must be non-zero"):
@@ -112,6 +110,11 @@ def test_viewer3d_state_validates_render_budget_and_camera():
         positive.coefficients,)
     assert "clips" not in Viewer3DState(
         clip_planes=(ClipPlane(enabled=False),)).render_kwargs()
+
+
+def test_native_render_rejects_removed_universe_depth(simple_model):
+    with pytest.raises(TypeError, match="universe_depth"):
+        simple_model.render_3d(width=8, height=8, universe_depth=0)
 
 
 def test_viewer3d_defaults_match_direct_native_render(simple_model):

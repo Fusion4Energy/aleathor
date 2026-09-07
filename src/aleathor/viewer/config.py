@@ -53,13 +53,6 @@ def _triple(values: Any, name: str) -> Tuple[float, float, float]:
     return triple  # type: ignore[return-value]
 
 
-def _positive_max_pixels(value: Any) -> int:
-    max_pixels = int(value)
-    if max_pixels < 1:
-        raise ValueError("max_pixels must be positive")
-    return max_pixels
-
-
 @dataclass(frozen=True)
 class FilterConfig:
     """Committed presentation-only category filter."""
@@ -117,7 +110,6 @@ class ViewConfig:
     plane: SlicePlane
     bounds: Bounds2D
     pixel_size: Tuple[int, int]
-    max_pixels: int
     color_by: str
     line_by: str
     universe_depth: int
@@ -178,13 +170,10 @@ class ViewConfig:
         if self.surface_label_method not in _SURFACE_LABEL_METHODS:
             raise ValueError(
                 "surface_label_method must be 'curves', 'sparse', or 'boundary'")
-        max_pixels = int(self.max_pixels)
         ray_rows = int(self.ray_rows)
         ray_max_segments = int(self.ray_max_segments)
         label_min_pixels = int(self.label_min_pixels)
         label_font_size = int(self.label_font_size)
-        if max_pixels < 1:
-            raise ValueError("max_pixels must be positive")
         if ray_rows < 1:
             raise ValueError("ray_rows must be positive")
         if ray_max_segments < 0:
@@ -197,7 +186,6 @@ class ViewConfig:
         object.__setattr__(self, "color_by", color_by)
         object.__setattr__(self, "viewport", viewport)
         object.__setattr__(self, "pixel_size", pixel_size)
-        object.__setattr__(self, "max_pixels", max_pixels)
         object.__setattr__(self, "line_by", line_by)
         object.__setattr__(self, "universe_depth", int(self.universe_depth))
         object.__setattr__(self, "ray_rows", ray_rows)
@@ -217,7 +205,6 @@ class ViewConfig:
             bounds=state.normalized_bounds(viewer.plane),
             viewport=state.normalized_viewport(viewer.plane),
             pixel_size=state.normalized_pixel_size(),
-            max_pixels=state.normalized_max_pixels(),
             color_by=state.color_by,
             line_by=state.line_by,
             universe_depth=state.universe_depth,
@@ -243,7 +230,6 @@ class ViewConfig:
         state.value = self.plane.value
         state.set_viewport(self.viewport, self.plane)
         state.pixel_size = self.pixel_size
-        state.max_pixels = self.max_pixels
         state.color_by = self.color_by
         state.line_by = self.line_by
         state.universe_depth = self.universe_depth
@@ -259,8 +245,8 @@ class ViewConfig:
         state.surface_label_method = self.surface_label_method
         state.label_font_size = self.label_font_size
 
-    def to_render_request(self, *, request_id: int = 0, pixel_size: Optional[Tuple[int, int]] = None,
-                          max_pixels: Optional[int] = None) -> RenderRequest:
+    def to_render_request(self, *, request_id: int = 0,
+                          pixel_size: Optional[Tuple[int, int]] = None) -> RenderRequest:
         """Build an immutable request, optionally overriding export dimensions."""
         return RenderRequest(
             plane=self.plane,
@@ -274,7 +260,6 @@ class ViewConfig:
             ray_max_segments=self.ray_max_segments,
             ray_validation=self.ray_validation,
             error_mode=self.error_mode,
-            max_pixels=self.max_pixels if max_pixels is None else _positive_max_pixels(max_pixels),
             show_contours=self.show_contours,
             label_by=self.label_by,
             label_min_pixels=self.label_min_pixels,
@@ -302,7 +287,6 @@ class ViewConfig:
                     "extent": self.viewport.extent,
                 },
                 "pixel_size": self.pixel_size,
-                "max_pixels": self.max_pixels,
                 "color_by": self.color_by,
                 "line_by": self.line_by,
                 "universe_depth": self.universe_depth,
@@ -366,7 +350,6 @@ class ViewConfig:
             bounds=bounds,
             viewport=viewport,
             pixel_size=(int(pixel_size[0]), int(pixel_size[1])),
-            max_pixels=configuration.get("max_pixels", defaults.max_pixels),
             color_by=configuration.get("color_by", defaults.color_by),
             line_by=configuration.get("line_by", defaults.line_by),
             universe_depth=configuration.get("universe_depth", defaults.universe_depth),

@@ -671,7 +671,7 @@ static PyMethodDef AleaTHORSystem_methods[] = {
      METH_VARARGS | METH_KEYWORDS,
      "render_3d(width=800, height=600, eye=None, target=None, up=None, fov=45,\n"
      "          ortho_height=0, color_by='material', mode='solid', background=None,\n"
-     "          shadows=True, edges=False, aa_samples=1, universe_depth=-1,\n"
+     "          shadows=True, edges=False, aa_samples=1,\n"
      "          auxiliary=False, clips=None) -> {'rgb': ndarray, ...}\n\n"
      "Render the CSG model with libalea's native CPU ray renderer. Set auxiliary\n"
      "to also return depth, cell_ids, material_ids, and world-space normals.\n"

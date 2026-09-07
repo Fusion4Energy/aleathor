@@ -82,7 +82,6 @@ class Viewer3DState:
 
     width: int = 640
     height: int = 480
-    max_pixels: Optional[int] = None
     eye: Optional[Vector3] = None
     target: Optional[Vector3] = None
     up: Vector3 = (0.0, 0.0, 1.0)
@@ -93,7 +92,6 @@ class Viewer3DState:
     shadows: bool = False
     edges: bool = False
     aa_samples: int = 1
-    universe_depth: int = -1
     clip_planes: Tuple[ClipPlane, ...] = ()
 
     def render_kwargs(self):
@@ -101,14 +99,6 @@ class Viewer3DState:
         width, height = int(self.width), int(self.height)
         if width < 1 or height < 1:
             raise ValueError("width and height must be positive")
-        if self.max_pixels is not None:
-            max_pixels = int(self.max_pixels)
-            if max_pixels < 1:
-                raise ValueError("max_pixels must be positive when provided")
-            if width * height > max_pixels:
-                raise ValueError(
-                    f"render size {width}x{height} exceeds "
-                    f"max_pixels={max_pixels}")
         aa_samples = int(self.aa_samples)
         if aa_samples < 1 or aa_samples > 8:
             raise ValueError("aa_samples must be in [1, 8]")
@@ -128,7 +118,6 @@ class Viewer3DState:
             "shadows": bool(self.shadows),
             "edges": bool(self.edges),
             "aa_samples": aa_samples,
-            "universe_depth": int(self.universe_depth),
             # The first viewer uses this only to derive the visible-material
             # legend. It is intentionally not part of the public signature.
             "auxiliary": True,

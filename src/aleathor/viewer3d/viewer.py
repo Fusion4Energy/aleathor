@@ -23,7 +23,6 @@ class Viewer3D:
         model,
         width: int = 640,
         height: int = 480,
-        max_pixels: Optional[int] = None,
         eye: Optional[Vector3] = None,
         target: Optional[Vector3] = None,
         up: Vector3 = (0.0, 0.0, 1.0),
@@ -32,7 +31,6 @@ class Viewer3D:
         shadows: bool = False,
         edges: bool = False,
         aa_samples: int = 1,
-        universe_depth: int = -1,
         clip_planes: Tuple[ClipPlane, ...] = (),
     ):
         self.model = model
@@ -41,7 +39,6 @@ class Viewer3D:
         self.state = Viewer3DState(
             width=width,
             height=height,
-            max_pixels=max_pixels,
             eye=eye,
             target=target,
             up=up,
@@ -50,7 +47,6 @@ class Viewer3D:
             shadows=shadows,
             edges=edges,
             aa_samples=aa_samples,
-            universe_depth=universe_depth,
             clip_planes=_clip_planes(clip_planes),
         )
         self._component = None
@@ -229,7 +225,6 @@ def viewer3d(
     model,
     width: int = 640,
     height: int = 480,
-    max_pixels: Optional[int] = None,
     eye: Optional[Vector3] = None,
     target: Optional[Vector3] = None,
     up: Vector3 = (0.0, 0.0, 1.0),
@@ -238,7 +233,6 @@ def viewer3d(
     shadows: bool = False,
     edges: bool = False,
     aa_samples: int = 1,
-    universe_depth: int = -1,
     clip_planes: Tuple[ClipPlane, ...] = (),
 ) -> Viewer3D:
     """Create a lightweight Panel-ready 3D viewer for ``model``."""
@@ -246,7 +240,6 @@ def viewer3d(
         model=model,
         width=width,
         height=height,
-        max_pixels=max_pixels,
         eye=eye,
         target=target,
         up=up,
@@ -255,7 +248,6 @@ def viewer3d(
         shadows=shadows,
         edges=edges,
         aa_samples=aa_samples,
-        universe_depth=universe_depth,
         clip_planes=clip_planes,
     )
 
