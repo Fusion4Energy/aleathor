@@ -82,10 +82,7 @@ class SliceRenderService:
 
     def render(self, request: RenderRequest) -> RenderResult:
         started = perf_counter()
-        resolution = _render_resolution(
-            request.pixel_size,
-            request.device_pixel_ratio,
-        )
+        resolution = effective_sample_resolution(request)
         phase_started = perf_counter()
         grid, validation_intervals = self._sample_grid(request, resolution)
         sample_s = perf_counter() - phase_started
@@ -297,6 +294,15 @@ def _render_resolution(
     scale = max(float(device_pixel_ratio), 0.1)
     width = max(1, int(width * scale))
     height = max(1, int(height * scale))
+    return width, height
+
+
+def effective_sample_resolution(request: RenderRequest) -> Tuple[int, int]:
+    """Return the raster shape sampled for one immutable render request."""
+    width, height = _render_resolution(
+        request.pixel_size, request.device_pixel_ratio)
+    if request.render_method == "ray":
+        height = max(1, int(request.ray_rows))
     return width, height
 
 

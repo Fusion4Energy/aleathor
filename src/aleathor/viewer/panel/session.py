@@ -29,7 +29,8 @@ from ...diagnostics import slice_diagnostic_certification
 from ..config import FilterConfig, ViewConfig
 from ..plane import SlicePlane
 from ..viewport import Viewport2D
-from ..render import _grid_labels, _surface_label_boundary_by
+from ..render import (effective_sample_resolution, _grid_labels,
+                      _surface_label_boundary_by)
 from .config_io import load_view_config, read_json, save_view_config, write_json
 from .export import (export_png, export_selection_csv, filename_with_suffix,
                      png_resolution)
@@ -698,9 +699,11 @@ class SliceSession(param.Parameterized):
         if pixel_size is None or self._closed or self.is_rendering:
             return
         pixel_size = tuple(max(1, int(value)) for value in pixel_size)
-        if self._raw_result is not None and self._raw_result.stats.resolution == pixel_size:
-            return
         request = self.committed_config.to_render_request(pixel_size=pixel_size)
+        target_resolution = effective_sample_resolution(request)
+        if (self._raw_result is not None and
+                self._raw_result.stats.resolution == target_resolution):
+            return
         revision = self._current_geometry_revision()
         self._render_generation += 1
         generation = self._render_generation

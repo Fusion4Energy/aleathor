@@ -3391,6 +3391,37 @@ def test_display_resize_coalesces_while_worker_is_busy(simple_model):
     assert session.history == history
 
 
+def test_ray_display_resize_uses_effective_sampling_resolution(simple_model):
+    from queue import Empty, Queue
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(
+        simple_model, pixel_size=(8, 8), render_method="ray", ray_rows=3))
+    session.apply()
+    assert session.render_result.stats.resolution == (8, 3)
+
+    completed = Queue()
+    session._diagnostic_dispatcher = completed.put
+
+    # Browser height is not a ray sampling dimension; changing only it is a
+    # no-op while the remembered display size still follows the browser.
+    session.render_display((8, 20))
+    assert not session.is_rendering
+    with pytest.raises(Empty):
+        completed.get_nowait()
+
+    # A width change needs one render. Completion must recognize the 16x3
+    # effective result instead of recursively requesting another 16x20 render.
+    session.render_display((16, 20))
+    completed.get(timeout=10)()
+    assert session.render_result.stats.resolution == (16, 3)
+    assert not session.is_rendering
+    with pytest.raises(Empty):
+        completed.get_nowait()
+
+
 def test_export_axis_labels_match_the_slice_plane():
     from aleathor.viewer import SlicePlane
     from aleathor.viewer.panel.presentation import axis_labels
