@@ -45,27 +45,55 @@ class BrowserCapabilityProbe(pn.reactive.ReactiveHTML):
     report = param.String(default="")
     action_failure = param.String(default="")
 
-    _template = '<div style="display:none"></div>'
+    _template = '<div id="probe" style="display:none"></div>'
     _scripts = {
-        "render": """
-          const root = document.querySelector(data.root_selector)
-          if (!root) return
+        # ReactiveHTML.render runs while the view is still detached. Install
+        # after layout so the guard can reach sibling widgets and shadow hosts.
+        "after_layout": """
+          state.release_shortcut_guard?.()
+
+          // Walk through Panel's nested shadow hosts. document.querySelector
+          // cannot see a viewer root placed inside a shadow tree, which made
+          // the shortcut guard dependent on frontend layout and render order.
+          const composedParent = (node) => {
+            if (node?.parentElement) return node.parentElement
+            const tree = node?.getRootNode?.()
+            return tree?.host || null
+          }
+          const ancestry = []
+          let root = null
+          let node = probe
+          while (node && node !== document.body && node !== document.documentElement) {
+            // Keep notebook editor and command-mode shortcuts available.
+            // Only the embedded output's ancestor chain belongs to this guard.
+            if (node.matches?.('.jp-Cell')) break
+            ancestry.push(node)
+            if (node.matches?.(data.root_selector)) root = node
+            node = composedParent(node)
+          }
+          root ||= document.querySelector(data.root_selector)
+
           // Lumino's CommandRegistry explicitly ignores key events whose
           // target or ancestor carries this attribute. Unlike propagation
           // timing tricks, this works with JupyterLab's capture-phase shortcut
-          // processing and Panel's nested shadow roots.
-          root.setAttribute('data-lm-suppress-shortcuts', 'true')
-          state.shortcut_guard_root = root
+          // processing. Mark shadow hosts within the notebook output because
+          // the event target is retargeted at each shadow boundary.
+          if (root && !ancestry.includes(root)) ancestry.push(root)
+          state.shortcut_guard_nodes = [...new Set(ancestry)]
+          for (const guarded of state.shortcut_guard_nodes) {
+            const count = Number(
+              guarded.getAttribute('data-aleathor-shortcut-guards') || 0)
+            if (count === 0 && !guarded.hasAttribute('data-lm-suppress-shortcuts'))
+              guarded.setAttribute('data-aleathor-shortcut-owned', 'true')
+            guarded.setAttribute('data-aleathor-shortcut-guards', String(count + 1))
+            guarded.setAttribute('data-lm-suppress-shortcuts', 'true')
+          }
 
           // Panel widgets live in nested shadow roots. Their keyboard events
           // are composed and otherwise continue into Jupyter's command-mode
           // shortcuts (for example 1-6 changing the notebook cell type).
           // Listen during bubbling so the input receives the key first, then
           // contain it before it reaches the notebook host.
-          if (state.keyboard_guard_root && state.keyboard_guard) {
-            for (const name of ['keydown', 'keypress', 'keyup'])
-              state.keyboard_guard_root.removeEventListener(name, state.keyboard_guard)
-          }
           state.keyboard_guard = (event) => {
             const editable = event.composedPath().some((node) => {
               if (!node || typeof node.matches !== 'function') return false
@@ -76,28 +104,48 @@ class BrowserCapabilityProbe(pn.reactive.ReactiveHTML):
             })
             if (editable) event.stopPropagation()
           }
-          state.keyboard_guard_root = root
-          for (const name of ['keydown', 'keypress', 'keyup'])
-            root.addEventListener(name, state.keyboard_guard)
+          state.keyboard_guard_nodes = state.shortcut_guard_nodes
+          for (const guarded of state.keyboard_guard_nodes) {
+            for (const name of ['keydown', 'keypress', 'keyup'])
+              guarded.addEventListener(name, state.keyboard_guard)
+          }
+          state.release_shortcut_guard = () => {
+            if (state.keyboard_guard_nodes && state.keyboard_guard) {
+              for (const guarded of state.keyboard_guard_nodes) {
+                for (const name of ['keydown', 'keypress', 'keyup'])
+                  guarded.removeEventListener(name, state.keyboard_guard)
+              }
+            }
+            for (const guarded of state.shortcut_guard_nodes || []) {
+              const count = Math.max(0, Number(
+                guarded.getAttribute('data-aleathor-shortcut-guards') || 1) - 1)
+              if (count > 0) {
+                guarded.setAttribute('data-aleathor-shortcut-guards', String(count))
+              } else {
+                guarded.removeAttribute('data-aleathor-shortcut-guards')
+                if (guarded.getAttribute('data-aleathor-shortcut-owned') === 'true') {
+                  guarded.removeAttribute('data-lm-suppress-shortcuts')
+                  guarded.removeAttribute('data-aleathor-shortcut-owned')
+                }
+              }
+            }
+            state.keyboard_guard = null
+            state.keyboard_guard_nodes = null
+            state.shortcut_guard_nodes = null
+          }
 
-          const style = getComputedStyle(root)
+          const style = getComputedStyle(root || probe)
           data.report = JSON.stringify({
-            fullscreen: Boolean(document.fullscreenEnabled && root.requestFullscreen),
+            fullscreen: Boolean(
+              root && document.fullscreenEnabled && root.requestFullscreen),
             resize_observer: Boolean(window.ResizeObserver),
             vscode_theme_variables: Boolean(style.getPropertyValue('--vscode-editor-foreground').trim()),
             host_messaging: false,
           })
         """,
         "remove": """
-          if (state.keyboard_guard_root && state.keyboard_guard) {
-            for (const name of ['keydown', 'keypress', 'keyup'])
-              state.keyboard_guard_root.removeEventListener(name, state.keyboard_guard)
-          }
-          state.keyboard_guard = null
-          state.keyboard_guard_root = null
-          if (state.shortcut_guard_root)
-            state.shortcut_guard_root.removeAttribute('data-lm-suppress-shortcuts')
-          state.shortcut_guard_root = null
+          state.release_shortcut_guard?.()
+          state.release_shortcut_guard = null
         """,
     }
 

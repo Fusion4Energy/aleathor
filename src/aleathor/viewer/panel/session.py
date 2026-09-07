@@ -55,6 +55,12 @@ def _model_universe_depths(model) -> Tuple[int, ...]:
     return (-1,) + tuple(range(maximum + 1))
 
 
+def _worker_failure_text(error: Exception) -> str:
+    """Keep otherwise-empty failures, such as MemoryError, actionable."""
+    detail = str(error).strip()
+    return detail or type(error).__name__
+
+
 class SliceSession(param.Parameterized):
     """Editable draft, committed configuration, and runtime state for one slice viewer."""
 
@@ -417,7 +423,8 @@ class SliceSession(param.Parameterized):
 
     @property
     def bounds(self) -> Bounds:
-        return self.viewport.bounds_for(self.draft_plane())
+        plane = self.draft_plane()
+        return self.viewport.projected_to(plane).bounds_for(plane)
 
     @property
     def viewport(self) -> Viewport2D:
@@ -432,7 +439,7 @@ class SliceSession(param.Parameterized):
     def draft_plane(self) -> SlicePlane:
         if self.plane_mode == "Coordinate plane":
             index = {"x": 0, "y": 1, "z": 2}[self.axis]
-            return SlicePlane.from_axis(self.axis, self.viewport.center[index])
+            return SlicePlane.from_axis(self.axis, self.origin[index])
         if self.plane_mode == "Rotate about axis":
             return axis_rotation_plane(self.origin, self.rotation_axis, self.rotation_angle)
         if self.plane_mode == "Plane from 2 points":
@@ -608,8 +615,8 @@ class SliceSession(param.Parameterized):
                 payload = ("completed", self.viewer.render())
             except KeyboardInterrupt:
                 payload = ("cancelled", None)
-            except (RuntimeError, TypeError, ValueError) as exc:
-                payload = ("failed", str(exc))
+            except Exception as exc:
+                payload = ("failed", _worker_failure_text(exc))
             dispatcher(lambda: self._finish_apply(
                 generation, payload, previous, config,
                 render_geometry_revision, plane, record_history))
@@ -695,8 +702,8 @@ class SliceSession(param.Parameterized):
                 payload = ("completed", self.viewer.render())
             except KeyboardInterrupt:
                 payload = ("cancelled", None)
-            except (RuntimeError, TypeError, ValueError) as exc:
-                payload = ("failed", str(exc))
+            except Exception as exc:
+                payload = ("failed", _worker_failure_text(exc))
             dispatcher(lambda: self._finish_refresh(
                 generation, payload, render_geometry_revision))
 
@@ -819,8 +826,8 @@ class SliceSession(param.Parameterized):
                 payload = ("completed", (labels, perf_counter() - started))
             except KeyboardInterrupt:
                 payload = ("cancelled", None)
-            except (KeyError, RuntimeError, TypeError, ValueError) as exc:
-                payload = ("failed", str(exc))
+            except Exception as exc:
+                payload = ("failed", _worker_failure_text(exc))
             dispatcher(lambda: self._finish_surface_labels(
                 generation, payload, raw, config, previous_config,
                 geometry_revision))
@@ -985,8 +992,8 @@ class SliceSession(param.Parameterized):
                         generation != self._diagnostic_generation))
             except KeyboardInterrupt:
                 payload = ("cancelled", None)
-            except (KeyError, RuntimeError, TypeError, ValueError) as exc:
-                payload = ("failed", str(exc))
+            except Exception as exc:
+                payload = ("failed", _worker_failure_text(exc))
             dispatcher(lambda: self._finish_bounded_diagnostics(generation, payload))
 
         Thread(target=worker, name="aleathor-bounded-diagnostics", daemon=True).start()
@@ -1051,8 +1058,8 @@ class SliceSession(param.Parameterized):
                     batch_complete=batch_complete))
             except KeyboardInterrupt:
                 payload = ("cancelled", None)
-            except (KeyError, RuntimeError, TypeError, ValueError) as exc:
-                payload = ("failed", str(exc))
+            except Exception as exc:
+                payload = ("failed", _worker_failure_text(exc))
             dispatcher(lambda: self._finish_arrangement_verification(
                 generation, payload))
 
@@ -2062,8 +2069,8 @@ class SliceSession(param.Parameterized):
                     *work, exact_local=self.diagnostic_deep_mode == "Exact local coverage"))
             except KeyboardInterrupt:
                 payload = ("cancelled", None)
-            except (KeyError, RuntimeError, TypeError, ValueError) as exc:
-                payload = ("failed", str(exc))
+            except Exception as exc:
+                payload = ("failed", _worker_failure_text(exc))
             dispatcher(lambda: self._finish_deep_scan(generation, payload))
 
         Thread(target=worker, name="aleathor-deep-diagnostics", daemon=True).start()
@@ -2182,6 +2189,7 @@ class SliceSession(param.Parameterized):
         if plane.axis is not None:
             self.load_draft(self._current_config())
             center[{"x": 0, "y": 1, "z": 2}[plane.axis]] += direction * self.slice_step
+            setattr(self, "origin_" + plane.axis, plane.value + direction * self.slice_step)
         else:
             normal = plane.basis()[2]
             self.origin_x = plane.origin[0] + direction * self.slice_step * normal[0]

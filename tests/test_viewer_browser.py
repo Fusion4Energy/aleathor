@@ -1,0 +1,230 @@
+# SPDX-FileCopyrightText: 2026 F4E
+# SPDX-License-Identifier: EUPL-1.2
+
+"""Opt-in real-browser regressions: ALEATHOR_BROWSER_TESTS=1 pytest this file.
+
+Requires Playwright and Chrome (or ALEATHOR_CHROME pointing to Chromium).
+"""
+
+import os
+import shutil
+
+import pytest
+
+
+@pytest.mark.skipif(os.environ.get("ALEATHOR_BROWSER_TESTS") != "1",
+                    reason="opt-in browser integration test")
+@pytest.mark.parametrize("mode", ["Fill available width", "Fixed width"])
+def test_picked_center_refits_interactively_frozen_ranges(simple_model, tmp_path, mode):
+    playwright = pytest.importorskip("playwright.sync_api")
+    from bokeh.resources import INLINE
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.plot import BokehSlicePlot
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    session.apply(record_history=False)
+    plot = BokehSlicePlot(session)
+    pane = plot.show()
+    plot.set_display_width(mode, 600)
+    plot.figure.name = "recenter-plot"
+    plot.source.name = "recenter-image"
+    plot.display_layout.name = "recenter-layout"
+    filename = tmp_path / "recenter.html"
+    pane.save(filename, resources=INLINE)
+    session.pick_view_center()
+    session.capture_view_center(24.0, 7.0)
+    session.apply()
+    plot.apply_result(session.render_result)
+    payload = {"layout": dict(plot.display_layout.data),
+               "image": {key: list(plot.source.data[key]) for key in ("x", "y", "dw", "dh")}}
+    chrome = os.environ.get("ALEATHOR_CHROME") or shutil.which("google-chrome")
+    try:
+        with playwright.sync_playwright() as p:
+            browser = p.chromium.launch(executable_path=chrome, headless=True,
+                                        args=["--no-sandbox"])
+            page = browser.new_page()
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(filename.as_uri())
+            page.wait_for_function("""() => window.Bokeh?.documents[0]
+                ?.get_model_by_name('recenter-plot')?.inner_width > 0""")
+            result = page.evaluate("""async (payload) => {
+                const doc = Bokeh.documents[0];
+                const plot = doc.get_model_by_name('recenter-plot');
+                const settle = async () => {
+                    for (let i = 0; i < 8; i++)
+                        await new Promise(resolve => requestAnimationFrame(resolve));
+                };
+                await settle();
+                plot.x_range.have_updated_interactively = true;
+                plot.y_range.have_updated_interactively = true;
+                plot.x_range.setv({start: -9, end: 11});
+                plot.y_range.setv({start: -10, end: 10});
+                await settle();
+                // Deliver the same image placement and layout revision that
+                // the successful Python render sends through the notebook.
+                const image = doc.get_model_by_name('recenter-image');
+                image.data = {...image.data, ...payload.image};
+                doc.get_model_by_name('recenter-layout').data = payload.layout;
+                await settle();
+                return [plot.x_range.start, plot.x_range.end,
+                        plot.y_range.start, plot.y_range.end,
+                        plot.inner_width, plot.inner_height];
+            }""", payload)
+            assert (result[0] + result[1]) / 2 == pytest.approx(24.0)
+            assert (result[2] + result[3]) / 2 == pytest.approx(7.0)
+            # Axis labels can change the available frame by a few pixels;
+            # responsive reconciliation preserves center and equal-unit scale.
+            assert result[1] - result[0] == pytest.approx(20.0, rel=0.05)
+            assert result[3] - result[2] == pytest.approx(20.0, rel=0.05)
+            assert (result[1] - result[0]) / result[4] == pytest.approx(
+                (result[3] - result[2]) / result[5])
+            assert not errors
+            browser.close()
+    finally:
+        plot.close()
+
+
+@pytest.mark.skipif(os.environ.get("ALEATHOR_BROWSER_TESTS") != "1",
+                    reason="opt-in browser integration test")
+def test_arbitrary_axes_format_offsets_after_pan_and_zoom(simple_model, tmp_path):
+    playwright = pytest.importorskip("playwright.sync_api")
+    from bokeh.resources import INLINE
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.plot import BokehSlicePlot
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    session.plane_mode = "Rotate about axis"
+    session.rotation_angle = 35.0
+    session.apply()
+    plot = BokehSlicePlot(session)
+    pane = plot.show()
+    plot.figure.xaxis[0].formatter.name = "offset-formatter"
+    plot.figure.xaxis[0].name = "offset-axis"
+    plot.figure.name = "offset-plot"
+    filename = tmp_path / "offsets.html"
+    pane.save(filename, resources=INLINE)
+    chrome = os.environ.get("ALEATHOR_CHROME") or shutil.which("google-chrome")
+    try:
+        with playwright.sync_playwright() as p:
+            browser = p.chromium.launch(executable_path=chrome, headless=True,
+                                        args=["--no-sandbox"])
+            page = browser.new_page()
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(filename.as_uri())
+            page.wait_for_function("""() => window.Bokeh?.documents[0]
+                ?.get_model_by_name('offset-formatter') != null""")
+            page.wait_for_function("""() => Bokeh.documents[0]
+                .get_model_by_name('offset-axis').ticker.ticks.length > 0""")
+            for center, span in ((169.7632564, 1000), (423.456789, 1000),
+                                 (0.123456789, 0.6)):
+                result = page.evaluate("""async ([center, span]) => {
+                    const axis = Bokeh.documents[0].get_model_by_name('offset-axis');
+                    const formatter = axis.formatter;
+                    const range = formatter.args.plot_range;
+                    // Match both spans so the shared physical spacing can zoom in.
+                    const plot = Bokeh.documents[0].get_model_by_name('offset-plot');
+                    // Like a pan/zoom tool, suppress automatic data-bound refits.
+                    range.have_updated_interactively = true;
+                    plot.y_range.have_updated_interactively = true;
+                    range.setv({start: center - span/2, end: center + span/2});
+                    plot.y_range.setv({start: center - span/2, end: center + span/2});
+                    // Let Bokeh's equal-aspect range reconciliation and the
+                    // subsequent tick update settle over their animation frames.
+                    for (let frame = 0; frame < 8; frame++)
+                        await new Promise(resolve => requestAnimationFrame(resolve));
+                    return {ticks: axis.ticker.ticks, labels: formatter.doFormat(axis.ticker.ticks, {}),
+                            interval: formatter.args.ticker.interval,
+                            center: (range.start + range.end)/2};
+                }""", [center, span])
+                assert "0" in result["labels"]
+                for tick, label in zip(result["ticks"], result["labels"]):
+                    assert tick - result["center"] == pytest.approx(float(label), abs=1e-10)
+                    assert len(label) < 8
+                if span == 1000:
+                    assert all("." not in label for label in result["labels"])
+                else:
+                    assert result["interval"] < 1
+            assert not errors
+            browser.close()
+    finally:
+        plot.close()
+
+
+@pytest.mark.skipif(os.environ.get("ALEATHOR_BROWSER_TESTS") != "1",
+                    reason="opt-in browser integration test")
+def test_panel_inputs_contain_shortcuts_after_dom_attachment(tmp_path):
+    playwright = pytest.importorskip("playwright.sync_api")
+    import panel as pn
+    from bokeh.resources import INLINE
+    from aleathor.viewer.panel.context import BrowserCapabilityProbe
+
+    pn.extension()
+    def viewer(name):
+        return pn.Column(
+            pn.widgets.IntInput(label=name, value=0),
+            BrowserCapabilityProbe(root_selector=f".{name}"),
+            css_classes=[name])
+
+    # Test the actual ReactiveHTML lifecycle, including detached construction
+    # and nested Panel shadow roots, rather than executing the script manually.
+    cell = pn.Column(viewer("first-viewer"), viewer("second-viewer"),
+                     css_classes=["widget-output"])
+    filename = tmp_path / "keyboard.html"
+    cell.save(filename, resources=INLINE)
+    chrome = os.environ.get("ALEATHOR_CHROME") or shutil.which("google-chrome")
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=chrome, headless=True,
+                                    args=["--no-sandbox"])
+        page = browser.new_page()
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto(filename.as_uri())
+        page.locator("input").first.wait_for()
+        page.wait_for_function("""() => {
+          const find = root => [...root.querySelectorAll('*')].flatMap(el =>
+            [el, ...(el.shadowRoot ? find(el.shadowRoot) : [])]);
+          const viewers = find(document).filter(el =>
+            el.matches('.first-viewer, .second-viewer'));
+          return viewers.length === 2 && viewers.every(el =>
+            el.hasAttribute('data-lm-suppress-shortcuts'));
+        }""")
+        page.evaluate("""() => {
+          // Jupyter's cell is an ordinary light-DOM parent of the widget
+          // output, not a Panel component with another shadow root.
+          const output = document.querySelector('.widget-output');
+          const cell = document.createElement('div');
+          cell.className = 'jp-Cell';
+          output.before(cell);
+          cell.append(output);
+          window.shortcutCalls = 0;
+          // Model a host that handles shortcuts during capture, before input
+          // bubbling listeners. The target is retargeted across shadow roots.
+          document.addEventListener('keydown', event => {
+            if (/^[1-6]$/.test(event.key) &&
+                !event.target.closest('[data-lm-suppress-shortcuts]')) {
+              window.shortcutCalls++;
+              event.preventDefault();
+            }
+          }, true);
+          const outside = document.createElement('input');
+          outside.id = 'outside-viewer';
+          document.body.append(outside);
+        }""")
+        for selector in (".first-viewer input", ".second-viewer input"):
+            field = page.locator(selector)
+            field.fill("")
+            field.press_sequentially("123456")
+            assert field.input_value() == "123456"
+            field.press("Enter")
+            field.press("ArrowUp")
+            assert field.input_value() == "123457"
+        assert page.evaluate("window.shortcutCalls") == 0
+        assert not page.locator(".jp-Cell").get_attribute("data-lm-suppress-shortcuts")
+        page.locator("#outside-viewer").press("2")
+        assert page.evaluate("window.shortcutCalls") == 1
+        assert not errors
+        browser.close()
