@@ -132,6 +132,12 @@ does not move the plane or pivot.
 The Display controls fill the available horizontal space by default; choose
 **Fixed width** there to set the on-screen plot width in pixels. Its height
 continues to follow the slice aspect ratio.
+Fullscreen uses the available width and scrolls vertically, keeping the plot's
+aspect ratio and placing selection, legend, and diagnostics below the viewer.
+It preserves the committed center/extent and resamples at the settled canvas
+resolution (including display pixel density), without editing view history or
+the configured sampling fields. The previous image stays visible while rendering.
+Exiting fullscreen restores the selected normal display width mode.
 
 Open the lightweight Panel 3D viewer in a notebook:
 

@@ -35,17 +35,8 @@
   width: 100%; height: 100%; overflow-x: hidden; overflow-y: auto;
   background: var(--aleathor-shell-background);
 }
-.aleathor-panel-root:fullscreen .aleathor-panel-main,
-.aleathor-panel-root:-webkit-full-screen .aleathor-panel-main {
-  /* Keep the controls in normal document flow.  A constrained main row makes
-     the rail its own scroll container; letting it take its content height
-     moves the overflow to the fullscreen root instead. */
-  flex: 0 0 auto; min-height: max-content;
-}
-.aleathor-panel-root:fullscreen .aleathor-panel-stage,
-.aleathor-panel-root:-webkit-full-screen .aleathor-panel-stage {
-  min-height: 0; overflow: hidden;
-}
+/* Fullscreen children retain content height. Their model styles handle the
+   flow across Panel shadow roots; only the outer fullscreen page scrolls. */
 /* Command menu: wraps on constrained notebook outputs without changing view state. */
 .aleathor-panel-topbar {
   padding: 0 0 10px; border-bottom: 1px solid var(--aleathor-border);

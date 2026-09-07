@@ -183,7 +183,7 @@ def test_panel_styles_follow_jupyterlab_and_vscode_themes():
     assert "--jp-border-color1" in css
     assert "@media (prefers-color-scheme: dark)" not in css
     assert "overflow-y: auto" in css
-    assert "min-height: max-content" in css
+    assert "overflow-y: auto" in css
 
 
 def test_lost_particle_report_presentation_groups_and_filters():
@@ -2676,10 +2676,11 @@ def test_fullscreen_callback_switches_only_its_viewer_sizing_chain(simple_model)
     assert "display_layout" in callback.args
     assert "for (const model of doc" not in callback.code
     assert "window.dispatchEvent" not in callback.code
-    assert "stretch_both" in callback.code
+    assert "stretch_both" not in callback.code
     assert "main.align_items = alignment" in callback.code
-    assert "rail.styles = fullscreenActive ? {'overflow': 'visible'} : {}" in callback.code
-    assert "const normalSizing = fixed ? 'fixed' : 'scale_width'" in callback.code
+    assert "rail.styles = fullscreenActive ? {'overflow': 'visible', 'max-height': 'none'} : {}" in callback.code
+    assert "!fullscreenActive && fixed ? 'fixed' : 'scale_width'" in callback.code
+    assert "main.styles = fullscreenActive ? {'flex': '0 0 auto', 'max-height': 'none'} : {}" in callback.code
     assert "display_layout.data.width[0]" in callback.code
     assert "display_layout.data.height[0]" in callback.code
     assert "figure.frame_width = normalWidth" in callback.code
@@ -2688,8 +2689,8 @@ def test_fullscreen_callback_switches_only_its_viewer_sizing_chain(simple_model)
         "display_layout",
     } <= set(controls_callback.args)
     assert "rail.visible = source.value" in controls_callback.code
-    assert "rail.styles = {'overflow': 'visible'}" in controls_callback.code
-    assert "main.align_items = 'stretch'" in controls_callback.code
+    assert "stretch_both" not in controls_callback.code
+    assert "main.align_items = 'stretch'" not in controls_callback.code
     assert "invalidate_layout" in controls_callback.code
     assert {"figure", "initial_bounds"} <= set(reset_callback.args)
     assert "have_updated_interactively = false" in reset_callback.code
@@ -3336,6 +3337,58 @@ def test_visible_view_center_controls_follow_plane_and_navigation(simple_model):
         assert session.origin == plane.origin
     finally:
         view.close()
+
+
+def test_display_resolution_render_does_not_change_view_or_history(simple_model, monkeypatch):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    session.apply()
+    config = session.committed_config
+    history = list(session.history)
+    session.center_x = 123.0  # Do not apply pending user edits on resize.
+    session.render_display((24, 24))
+    assert session.render_result.stats.resolution == (24, 24)
+    assert session.render_result.extent == config.bounds
+    assert session.committed_config == config
+    assert session.history == history
+    assert session.center_x == 123.0
+    assert session.grid_width == session.grid_height == 8
+    previous = session.render_result
+
+    def fail(*args, **kwargs):
+        raise MemoryError("display allocation")
+
+    monkeypatch.setattr(session.viewer.render_service, "render", fail)
+    session.render_display((24, 24))  # Identical size is a no-op.
+    assert session.render_result is previous
+    session.render_display((32, 32))
+    assert session.render_result is previous
+    assert not session.is_rendering
+    assert "display allocation" in session.status_text
+
+
+def test_display_resize_coalesces_while_worker_is_busy(simple_model):
+    from queue import Queue
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    session.apply()
+    previous = session.render_result
+    history = list(session.history)
+    completed = Queue()
+    session._diagnostic_dispatcher = completed.put
+    session.render_display((16, 16))
+    session.render_display((20, 20))
+    session.render_display((24, 24))
+    assert session.render_result is previous
+    completed.get(timeout=10)()
+    completed.get(timeout=10)()
+    assert session.render_result.stats.resolution == (24, 24)
+    assert not session.is_rendering
+    assert session.history == history
 
 
 def test_export_axis_labels_match_the_slice_plane():

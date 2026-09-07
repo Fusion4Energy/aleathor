@@ -67,6 +67,7 @@ class BokehSlicePlot:
         self._critical_diagnostic_selection_callback = None
         self._provisional_selection_callback = None
         self._closed = False
+        self.display_request = None
         self._diagnostics_visible = True
         self._diagnostic_boundary_cache = None
         self._diagnostic_boundary_cache_key = None
@@ -109,6 +110,8 @@ return Number(offset.toPrecision(12)).toString();
         from bokeh.plotting import figure
 
         result = self.session.render_result
+        self.display_request = ColumnDataSource(data={"width": [], "height": []})
+        self.display_request.on_change("data", self._display_size_changed)
         self.source = ColumnDataSource(image_data(result))
         self.contours = ColumnDataSource(contour_data(result))
         self.validation = ColumnDataSource(validation_data(result))
@@ -391,11 +394,12 @@ return Number(offset.toPrecision(12)).toString();
         ``DataRange1d`` normally refits itself when Bokeh lays out the plot,
         while a pan or zoom deliberately freezes that auto-range state.  This
         callback runs after either path and makes equal units unconditional.
-        It has no application/session channel: it changes Bokeh ranges
-        directly and therefore cannot create history or start a render.
+        Fullscreen preserves committed bounds and requests a debounced
+        display-resolution render. Normal resize stays presentation-only.
         """
         callback = CustomJS(args={
-            "plot": self.figure, "display_layout": self.display_layout}, code="""
+            "plot": self.figure, "display_layout": self.display_layout,
+            "display_request": self.display_request}, code="""
 const state = plot._aleathor_resize_state ??= {
   width: null, height: null, frame: null, layoutRevision: null,
 }
@@ -414,6 +418,38 @@ state.frame = requestAnimationFrame(() => {
 
   const x = plot.x_range
   const y = plot.y_range
+  if (state.timer != null)
+    clearTimeout(state.timer)
+  if (plot._aleathor_fullscreen) {
+    // A committed render in fixed-width mode may carry normal frame sizes.
+    // Fullscreen continues to size from available width instead.
+    plot.frame_width = null
+    plot.frame_height = null
+    const data = display_layout.data
+    const bounds = [data.x0[0], data.x1[0], data.y0[0], data.y1[0]]
+    const aspect = (bounds[1] - bounds[0]) / (bounds[3] - bounds[2])
+    x.have_updated_interactively = y.have_updated_interactively = true
+    x.setv({start: bounds[0], end: bounds[1]})
+    y.setv({start: bounds[2], end: bounds[3]})
+    // Correct the outer aspect for axes/toolbars so the inner frame has
+    // equal world units without expanding the requested geometry bounds.
+    const outerAspect = plot.outer_width / (width / aspect + plot.outer_height - height)
+    if (Number.isFinite(outerAspect) && outerAspect > 0 &&
+        Math.abs(plot.aspect_ratio - outerAspect) > 1e-4)
+      plot.aspect_ratio = outerAspect
+    state.timer = setTimeout(() => {
+      if (!plot._aleathor_fullscreen)
+        return
+      const ratio = window.devicePixelRatio || 1
+      const w = Math.max(1, Math.round(plot.inner_width * ratio))
+      const h = Math.max(1, Math.round(plot.inner_height * ratio))
+      if (display_request.data.width[0] !== w || display_request.data.height[0] !== h)
+        display_request.data = {width: [w], height: [h]}
+    }, 250)
+    return
+  }
+  if (display_request.data.width.length)
+    display_request.data = {width: [], height: []}
   const layoutRevision = display_layout.data.revision[0]
   if (state.layoutRevision !== layoutRevision) {
     state.layoutRevision = layoutRevision
@@ -470,6 +506,7 @@ state.frame = requestAnimationFrame(() => {
         self.figure.js_on_change("inner_width", callback)
         self.figure.js_on_change("inner_height", callback)
         self.display_layout.js_on_change("data", callback)
+        self.source.js_on_change("data", callback)
 
     def _install_shared_tick_coordinator(self, CustomJS) -> None:
         """Adapt one shared major/minor tick scale from the physical zoom."""
@@ -567,6 +604,12 @@ state.frame = requestAnimationFrame(() => {
         for model, property_name in callback_properties:
             model.js_on_change(property_name, callback)
         self._tick_callback_properties = callback_properties
+
+    def _display_size_changed(self, _attr, _old, data):
+        if self._closed:
+            return
+        size = ((data["width"][0], data["height"][0]) if data.get("width") else None)
+        self.session.render_display(size)
 
     def apply_result(self, result):
         if self._closed or result is None or self.source is None:
@@ -890,6 +933,11 @@ state.frame = requestAnimationFrame(() => {
         if self._closed:
             return
         self._closed = True
+        if self.display_request is not None:
+            try:
+                self.display_request.remove_on_change("data", self._display_size_changed)
+            except ValueError:
+                pass  # Panel standalone export may already have removed it.
         if self.figure is not None:
             callbacks_by_event = getattr(self.figure, "event_callbacks", {})
             for event_name, callback in self._event_callbacks:
@@ -905,6 +953,9 @@ state.frame = requestAnimationFrame(() => {
                 callbacks = getattr(
                     self.display_layout, "js_property_callbacks", {}).get(
                         "change:data", ())
+                if self._resize_callback in callbacks:
+                    callbacks.remove(self._resize_callback)
+                callbacks = self.source.js_property_callbacks.get("change:data", ())
                 if self._resize_callback in callbacks:
                     callbacks.remove(self._resize_callback)
             if self._tick_callback is not None:
