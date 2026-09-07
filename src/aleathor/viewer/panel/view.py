@@ -203,10 +203,7 @@ class PanelBokehView:
         toggle = pn.widgets.Toggle(label="Controls", value=not self.compact)
         self.rail.visible = toggle.value
         self._watch(toggle, lambda event: setattr(self.rail, "visible", event.new), "value")
-        # The Python watcher keeps Panel state authoritative. The local update
-        # also preserves the fullscreen cross-axis stretch while the rail is
-        # removed; flex-start would otherwise let the stage collapse to its
-        # intrinsic minimum height once the tall controls stop sizing the row.
+        # Toggle locally too, without changing the plot's aspect-based sizing.
         toggle.jscallback(args={
             "rail": self.rail, "figure": self.plot.figure,
             "plot_pane": self.plot_pane, "stage": self.stage,
@@ -215,25 +212,6 @@ class PanelBokehView:
         }, value="""
 const root = document.querySelector('.%s')
 rail.visible = source.value
-if (document.fullscreenElement === root) {
-  // The rail is separated from the fullscreen root by Panel shadow roots, so
-  // an ancestor CSS selector cannot transfer scrolling to the root. Also,
-  // keeping overflow-x hidden would force overflow-y visible to compute as
-  // auto. Set both axes through the rail model itself.
-  rail.styles = {'overflow': 'visible'}
-  for (const model of [figure, plot_pane, stage, main, root_model]) {
-    if (model.sizing_mode !== 'stretch_both')
-      model.sizing_mode = 'stretch_both'
-  }
-  figure.width = null
-  plot_pane.width = null
-  figure.height = null
-  plot_pane.height = null
-  figure.frame_width = null
-  figure.frame_height = null
-  if (main.align_items !== 'stretch')
-    main.align_items = 'stretch'
-}
 requestAnimationFrame(() => requestAnimationFrame(() => {
   globalThis.Bokeh?.index?.[figure.id]?.invalidate_layout?.()
 }))
@@ -311,22 +289,26 @@ const setLabel = () => {
   fullscreen.label = document.fullscreenElement === root ? 'Exit fullscreen' : 'Fullscreen'
 }
 const setSizing = (fullscreenActive) => {
+  figure._aleathor_fullscreen = fullscreenActive
+  figure.match_aspect = !fullscreenActive
+  if (!fullscreenActive) {
+    const bounds = display_layout.data
+    figure.aspect_ratio = (bounds.x1[0] - bounds.x0[0]) / (bounds.y1[0] - bounds.y0[0])
+  }
   // Use the rail model because the fullscreen root and rail are separated by
   // Panel shadow roots. `overflow: visible` on both axes is intentional: CSS
   // converts visible to auto when the other axis remains hidden.
-  rail.styles = fullscreenActive ? {'overflow': 'visible'} : {}
+  rail.styles = fullscreenActive ? {'overflow': 'visible', 'max-height': 'none'} : {}
   const fixed = display_layout.data.mode[0] === 'fixed'
-  const normalSizing = fixed ? 'fixed' : 'scale_width'
-  const models = fullscreenActive
-    ? [[figure, plot_pane, stage, main, root_model], 'stretch_both']
-    : [[figure, plot_pane], normalSizing]
+  const normalSizing = !fullscreenActive && fixed ? 'fixed' : 'scale_width'
+  const models = [[figure, plot_pane], normalSizing]
   for (const model of models[0]) {
     if (model != null && model.sizing_mode !== models[1])
       model.sizing_mode = models[1]
   }
-  if (!fullscreenActive) {
-    const normalWidth = fixed ? display_layout.data.width[0] : null
-    const normalHeight = fixed ? display_layout.data.height[0] : null
+  {
+    const normalWidth = !fullscreenActive && fixed ? display_layout.data.width[0] : null
+    const normalHeight = !fullscreenActive && fixed ? display_layout.data.height[0] : null
     figure.width = null
     plot_pane.width = null
     figure.height = null
@@ -337,17 +319,19 @@ const setSizing = (fullscreenActive) => {
       if (model != null && model.sizing_mode !== 'stretch_width')
         model.sizing_mode = 'stretch_width'
     }
-  } else {
-    figure.width = null
-    plot_pane.width = null
-    figure.height = null
-    plot_pane.height = null
-    figure.frame_width = null
-    figure.frame_height = null
   }
-  const alignment = fullscreenActive ? 'stretch' : 'flex-start'
+  // Set these on the models: descendant CSS cannot cross Panel shadow roots.
+  main.styles = fullscreenActive ? {'flex': '0 0 auto', 'max-height': 'none'} : {}
+  stage.styles = fullscreenActive ? {'overflow': 'visible', 'max-height': 'none'} : {}
+  for (const model of [figure, plot_pane])
+    model.styles = fullscreenActive ? {'max-height': 'none'} : {}
+  const alignment = 'flex-start'
   if (main.align_items !== alignment)
     main.align_items = alignment
+  // A transition can leave the measured width unchanged. Still run the
+  // bounds/resolution coordinator after updating the fullscreen state.
+  display_layout.data = {...display_layout.data,
+    revision: [display_layout.data.revision[0] + 1]}
 }
 const refreshLayout = () => {
   requestAnimationFrame(() => requestAnimationFrame(() => {

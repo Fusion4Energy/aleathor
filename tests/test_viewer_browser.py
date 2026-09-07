@@ -15,6 +15,92 @@ import pytest
 @pytest.mark.skipif(os.environ.get("ALEATHOR_BROWSER_TESTS") != "1",
                     reason="opt-in browser integration test")
 @pytest.mark.parametrize("mode", ["Fill available width", "Fixed width"])
+def test_fullscreen_scrolls_without_squeezing_or_overlapping(simple_model, tmp_path, mode):
+    playwright = pytest.importorskip("playwright.sync_api")
+    from bokeh.resources import INLINE
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.component import PanelSliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    session.apply(record_history=False)
+    component = PanelSliceViewer(session)
+    layout = component.__panel__()
+    view = component._bokeh_view
+    view.plot.set_display_width(mode, 600)
+    view.plot.figure.name = "fullscreen-plot"
+    view.plot.display_request.name = "fullscreen-resolution"
+    filename = tmp_path / "fullscreen.html"
+    layout.save(filename, resources=INLINE)
+    chrome = os.environ.get("ALEATHOR_CHROME") or shutil.which("google-chrome")
+    try:
+        with playwright.sync_playwright() as p:
+            browser = p.chromium.launch(executable_path=chrome, headless=True,
+                                        args=["--no-sandbox"])
+            page = browser.new_page(viewport={"width": 1400, "height": 800}, device_scale_factor=2)
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(filename.as_uri())
+            await_layout = """async () => {
+                for (let i = 0; i < 12; i++)
+                    await new Promise(resolve => requestAnimationFrame(resolve));
+            }"""
+            page.get_by_role("button", name="Fullscreen", exact=True).click()
+            page.wait_for_function("() => document.fullscreenElement != null")
+            page.evaluate(await_layout)
+            page.wait_for_function("""() => Bokeh.documents[0]
+                .get_model_by_name('fullscreen-resolution').data.width.length > 0""")
+            metrics = page.evaluate("""() => {
+                const root = document.fullscreenElement;
+                const plot = Bokeh.documents[0].get_model_by_name('fullscreen-plot');
+                return {scroll: root.scrollHeight, height: root.clientHeight,
+                        width: plot.inner_width, plotHeight: plot.inner_height,
+                        sizing: plot.sizing_mode,
+                        bounds: [plot.x_range.start, plot.x_range.end,
+                                 plot.y_range.start, plot.y_range.end],
+                        resolution: Bokeh.documents[0].get_model_by_name('fullscreen-resolution').data};
+            }""")
+            assert metrics["scroll"] > metrics["height"]
+            assert metrics["sizing"] == "scale_width"
+            assert metrics["bounds"] == pytest.approx(session.committed_config.bounds)
+            assert metrics["resolution"]["width"] == [round(metrics["width"] * 2)]
+            assert metrics["resolution"]["height"] == [round(metrics["plotHeight"] * 2)]
+            assert metrics["width"] / metrics["plotHeight"] == pytest.approx(1, rel=0.08)
+            main = page.locator(".aleathor-panel-main").bounding_box()
+            selection = page.locator(".aleathor-panel-selection").bounding_box()
+            assert selection["y"] >= main["y"] + main["height"] - 2
+            issues = page.locator(".aleathor-issues-workspace").bounding_box()
+            assert issues["y"] >= selection["y"] + selection["height"] - 2
+            assert page.evaluate("""() => {
+                const root = document.fullscreenElement;
+                root.scrollTop = root.scrollHeight;
+                const scrolled = root.scrollTop > 0;
+                root.scrollTop = 0;
+                return scrolled;
+            }""")
+            page.get_by_role("button", name="Controls", exact=True).click()
+            page.evaluate(await_layout)
+            assert page.evaluate("""() => Bokeh.documents[0]
+                .get_model_by_name('fullscreen-plot').sizing_mode""") == "scale_width"
+            assert page.evaluate("""() => {
+                const plot = Bokeh.documents[0].get_model_by_name('fullscreen-plot');
+                return plot.inner_width / plot.inner_height;
+            }""") == pytest.approx(1, rel=0.08)
+            page.get_by_role("button", name="Exit fullscreen", exact=True).click()
+            page.wait_for_function("() => document.fullscreenElement == null")
+            page.evaluate(await_layout)
+            assert page.evaluate("""() => Bokeh.documents[0]
+                .get_model_by_name('fullscreen-plot').sizing_mode""") == (
+                    "fixed" if mode == "Fixed width" else "scale_width")
+            assert not errors
+            browser.close()
+    finally:
+        view.close()
+
+
+@pytest.mark.skipif(os.environ.get("ALEATHOR_BROWSER_TESTS") != "1",
+                    reason="opt-in browser integration test")
+@pytest.mark.parametrize("mode", ["Fill available width", "Fixed width"])
 def test_picked_center_refits_interactively_frozen_ranges(simple_model, tmp_path, mode):
     playwright = pytest.importorskip("playwright.sync_api")
     from bokeh.resources import INLINE

@@ -581,6 +581,9 @@ class SliceSession(param.Parameterized):
         finally:
             self.is_rendering = False
 
+        if self._raw_result is not previous_raw_result:
+            self.render_display(getattr(self, "_display_pixel_size", None))
+
     def _start_apply(self, *, plane: bool, record_history: bool) -> None:
         """Render a draft off-thread so Panel can deliver a Stop click."""
         if self.is_rendering or self._closed:
@@ -660,12 +663,14 @@ class SliceSession(param.Parameterized):
         if record_history:
             self._record_history()
         self._clear_diagnostics()
+        self.render_display(getattr(self, "_display_pixel_size", None))
 
     def refresh(self) -> None:
         """Re-render the committed view without applying draft control edits."""
         if self._diagnostic_dispatcher is not None:
             self._start_refresh()
             return
+        previous_raw = self._raw_result
         self.is_rendering = True
         try:
             render_geometry_revision = self._current_geometry_revision()
@@ -683,6 +688,44 @@ class SliceSession(param.Parameterized):
             self.status_text = "Render failed: {}".format(exc)
         finally:
             self.is_rendering = False
+
+        if self._raw_result is not previous_raw:
+            self.render_display(getattr(self, "_display_pixel_size", None))
+
+    def render_display(self, pixel_size) -> None:
+        """Resample committed geometry for the browser, without editing its view."""
+        self._display_pixel_size = pixel_size
+        if pixel_size is None or self._closed or self.is_rendering:
+            return
+        pixel_size = tuple(max(1, int(value)) for value in pixel_size)
+        if self._raw_result is not None and self._raw_result.stats.resolution == pixel_size:
+            return
+        request = self.committed_config.to_render_request(pixel_size=pixel_size)
+        revision = self._current_geometry_revision()
+        self._render_generation += 1
+        generation = self._render_generation
+        self._render_cancel_requested = False
+        self._render_running = True
+        self.is_rendering = True
+        self.status_text = "Rendering display resolution…"
+
+        def worker():
+            try:
+                payload = ("completed", self.viewer.render_service.render(request))
+            except KeyboardInterrupt:
+                payload = ("cancelled", None)
+            except Exception as exc:
+                payload = ("failed", _worker_failure_text(exc))
+            finish = lambda: self._finish_refresh(generation, payload, revision)
+            if self._diagnostic_dispatcher is None:
+                finish()
+            else:
+                self._diagnostic_dispatcher(finish)
+
+        if self._diagnostic_dispatcher is None:
+            worker()
+        else:
+            Thread(target=worker, name="aleathor-display-render", daemon=True).start()
 
     def _start_refresh(self) -> None:
         """Refresh off-thread while preserving the current completed result."""
@@ -722,8 +765,10 @@ class SliceSession(param.Parameterized):
                 render_geometry_revision != self._current_geometry_revision()):
             state, value = "failed", "geometry changed while the slice was rendering"
         if cancelled:
+            self._display_pixel_size = None
             self.status_text = "Render cancelled."
         elif state == "failed":
+            self._display_pixel_size = None
             self.status_text = "Render failed: {}".format(value)
         else:
             self._raw_result = value
@@ -731,6 +776,7 @@ class SliceSession(param.Parameterized):
             self._apply_filter()
             self.status_text = status_text(self._raw_result)
             self._clear_diagnostics()
+            self.render_display(getattr(self, "_display_pixel_size", None))
 
     def _refresh_surface_labels(self, *events) -> None:
         """Surface labelling is a presentation choice, not a draft edit.
