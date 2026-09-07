@@ -88,7 +88,7 @@ def _run(resolution: int, mesh_resolution: int, repeats: int) -> dict[str, objec
     service = SliceRenderService(model)
     request = RenderRequest(
         plane=SlicePlane.from_axis("z", 0.0), bounds=bounds,
-        pixel_size=(resolution, resolution), max_pixels=resolution * resolution,
+        pixel_size=(resolution, resolution),
         color_by="material", contour_mode="auto",
     )
 

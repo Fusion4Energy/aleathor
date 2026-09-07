@@ -25,7 +25,6 @@ class ViewerState:
     bounds: Union[Bounds2D, str] = "auto"
     viewport: Optional[Viewport2D] = None
     pixel_size: Tuple[int, int] = (700, 520)
-    max_pixels: int = 1_000_000
     color_by: str = "material"
     line_by: str = "cell"
     universe_depth: int = -1
@@ -88,6 +87,3 @@ class ViewerState:
         width = max(1, int(width))
         height = max(1, int(height))
         return width, height
-
-    def normalized_max_pixels(self) -> int:
-        return max(1, int(self.max_pixels))

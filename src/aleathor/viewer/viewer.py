@@ -30,7 +30,6 @@ class SliceViewer:
         center: Optional[Tuple[float, float, float]] = None,
         extent: Optional[Tuple[float, float]] = None,
         pixel_size: Tuple[int, int] = (1000, 1000),
-        max_pixels: int = 1_000_000,
         color_by: str = "material",
         line_by: Optional[str] = "cell",
         universe_depth: int = -1,
@@ -72,7 +71,6 @@ class SliceViewer:
             bounds=tuple(concrete_bounds),
             viewport=viewport,
             pixel_size=pixel_size,
-            max_pixels=max_pixels,
             color_by=color_by,
             line_by=line_by,
             universe_depth=universe_depth,
@@ -189,10 +187,6 @@ class SliceViewer:
 
     def set_pixel_size(self, pixel_size: Tuple[int, int]):
         self.state.pixel_size = pixel_size
-        return self.refresh()
-
-    def set_max_pixels(self, max_pixels: int):
-        self.state.max_pixels = int(max_pixels)
         return self.refresh()
 
     def pan(self, du: float, dv: float):

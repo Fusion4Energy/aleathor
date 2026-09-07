@@ -59,7 +59,7 @@ def export_png(render_service, config: ViewConfig, *, filename: str,
     from matplotlib import pyplot as plt
     from matplotlib.collections import LineCollection
 
-    request = config.to_render_request(pixel_size=resolution, max_pixels=resolution[0] * resolution[1])
+    request = config.to_render_request(pixel_size=resolution)
     result = render_service.render(request)
     result = apply_filter(result, config.filter, render_service.cache.get(result.grid_ref))
     image = _export_background(_validation_overlay_image(result.image_rgba, result), "White")

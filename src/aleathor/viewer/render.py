@@ -32,7 +32,6 @@ class RenderRequest:
     ray_max_segments: int = 0
     ray_validation: str = "none"
     error_mode: str = "none"
-    max_pixels: int = 1_000_000
     show_contours: bool = True
     contour_mode: str = "auto"
     label_by: str = "none"
@@ -83,10 +82,9 @@ class SliceRenderService:
 
     def render(self, request: RenderRequest) -> RenderResult:
         started = perf_counter()
-        resolution = _capped_resolution(
+        resolution = _render_resolution(
             request.pixel_size,
             request.device_pixel_ratio,
-            request.max_pixels,
         )
         phase_started = perf_counter()
         grid, validation_intervals = self._sample_grid(request, resolution)
@@ -290,21 +288,16 @@ def grid_array(grid: Dict[str, Any], key: str) -> np.ndarray:
     return value
 
 
-def _capped_resolution(
+def _render_resolution(
     pixel_size: Tuple[int, int],
     device_pixel_ratio: float = 1.0,
-    max_pixels: int = 1_000_000,
 ) -> Tuple[int, int]:
+    """Apply display scaling without reducing the requested pixel count."""
     width, height = pixel_size
     scale = max(float(device_pixel_ratio), 0.1)
     width = max(1, int(width * scale))
     height = max(1, int(height * scale))
-    max_pixels = max(1, int(max_pixels))
-    pixels = width * height
-    if pixels <= max_pixels:
-        return width, height
-    factor = (max_pixels / pixels) ** 0.5
-    return max(1, int(width * factor)), max(1, int(height * factor))
+    return width, height
 
 
 def _grid_boundary_masks(

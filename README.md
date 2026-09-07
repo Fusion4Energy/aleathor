@@ -137,6 +137,13 @@ view = ath.viewer3d(model, width=640, height=480)
 view.show()
 ```
 
+Viewer rendering uses the requested resolution without a `max_pixels` cap.
+For 2D grid rendering, use `pixel_size`; ray slices use its width and
+`ray_rows` for their height. For 3D, use `width` and `height`.
+Older saved 2D views still load, but their `max_pixels` field is ignored.
+The 3D renderer follows the geometry hierarchy to visible cells and has no
+`universe_depth` option. Diagnostic scan budgets are configured separately.
+
 The 3D viewer can retain a world-space half-space with a clipping plane:
 
 ```python

@@ -198,7 +198,7 @@ static int render_mode(const char* value, render_mode_t* out) {
 static PyObject* AleaTHORSystem_render_3d(AleaTHORSystemObject* self,
                                            PyObject* args, PyObject* kwds) {
     int width = 800, height = 600, shadows = 0, edges = 0, aa_samples = 1;
-    int universe_depth = -1, auxiliary = 0;
+    int auxiliary = 0;
     double fov = RENDER_DEFAULT_FOV, ortho_height = 0.0;
     double xray_density_scale = 0.1;
     const char* color_by = "material";
@@ -208,13 +208,13 @@ static PyObject* AleaTHORSystem_render_3d(AleaTHORSystemObject* self,
     static char* kwlist[] = {
         "width", "height", "eye", "target", "up", "fov", "ortho_height",
         "color_by", "mode", "background", "shadows", "edges", "aa_samples",
-        "universe_depth", "auxiliary", "xray_density_scale", "custom_colors",
+        "auxiliary", "xray_density_scale", "custom_colors",
         "clips", NULL
     };
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|iiOOOddssOppiipdOO", kwlist,
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|iiOOOddssOppipdOO", kwlist,
                                      &width, &height, &eye, &target, &up, &fov,
                                      &ortho_height, &color_by, &mode, &background,
-                                     &shadows, &edges, &aa_samples, &universe_depth,
+                                     &shadows, &edges, &aa_samples,
                                      &auxiliary, &xray_density_scale, &custom_colors,
                                      &clips))
         return NULL;
@@ -243,7 +243,6 @@ static PyObject* AleaTHORSystem_render_3d(AleaTHORSystemObject* self,
     config.shadows = shadows;
     config.edges = edges;
     config.aa_samples = aa_samples;
-    config.universe_depth = universe_depth;
     config.aux_output = auxiliary;
     config.xray_density_scale = (float)xray_density_scale;
     if (render_parse_clips(clips, &config) != 0)
