@@ -99,17 +99,27 @@ class SliceControls:
 
         # Construct each mode only once. Recreating parameter widgets on every
         # mode change created accumulating bindings and visible notebook lag.
+        slice_positions = {
+            axis: _number_widget(vm, "origin_" + axis, "Slice position (world {})".format(axis.upper()))
+            for axis in ("x", "y", "z")
+        }
+        slice_position = pn.Column(slice_positions[vm.axis])
+
+        def update_slice_position(_event=None):
+            slice_position.objects = [slice_positions[vm.axis]]
+
+        self._watch(vm, update_slice_position, "axis")
         axis_fields = pn.Column(
             _select_widget(vm, "axis", "Slice axis", self._watch),
-            pn.pane.Markdown("The slice position comes from the matching View center coordinate."),
+            slice_position,
         )
         vertical_fields = pn.Column(
-            _vector_widgets(vm, "origin"),
+            _vector_widgets(vm, "origin", "Rotation pivot (world XYZ)"),
             _select_widget(vm, "rotation_axis", "Rotation axis", self._watch),
             _number_widget(vm, "rotation_angle", "Angle (°)"),
         )
         manual_fields = pn.Column(
-            _vector_widgets(vm, "origin"), _vector_widgets(vm, "normal", "N"),
+            _vector_widgets(vm, "origin", "Plane origin (world XYZ)"), _vector_widgets(vm, "normal", "N"),
             _vector_widgets(vm, "up", "V"),
         )
         flip_normal = pn.widgets.Button(label="Flip normal", width=140)
@@ -119,7 +129,7 @@ class SliceControls:
             pn.pane.Markdown(
                 "Enter the MCNP-style in-plane basis vectors directly. The viewer "
                 "derives the normal as **U × V**."),
-            _vector_widgets(vm, "origin"),
+            _vector_widgets(vm, "origin", "Plane origin (world XYZ)"),
             _vector_widgets(vm, "mcnp_u", "U (horizontal)"),
             _vector_widgets(vm, "mcnp_v", "V (vertical)"),
         )
@@ -613,6 +623,7 @@ if (navigator.clipboard && window.isSecureContext) {
                     _number_widget(vm, "diagnostic_domain_u_max", "Required U max"),
                     _number_widget(vm, "diagnostic_domain_v_min", "Required V min"),
                     _number_widget(vm, "diagnostic_domain_v_max", "Required V max"),
+                    pn.pane.Markdown("Domain bounds use stable plane-local coordinates, not the center-relative axis offsets."),
                 ]
             else:
                 domain_fields.objects = []
@@ -745,13 +756,62 @@ if (navigator.clipboard && window.isSecureContext) {
 
         def update_pick_center(_event=None):
             pick_center.label = (
-                "Click the plot…" if vm.picking_view_center else "Pick from plot")
+                "Click the plot…" if vm.picking_view_center else "Center view here")
             pick_center.color = "primary" if vm.picking_view_center else "default"
 
         self._watch(vm, update_pick_center, "picking_view_center")
         update_pick_center()
+        center_u = pn.widgets.FloatInput(label="X", width=110)
+        center_v = pn.widgets.FloatInput(label="Y", width=110)
+        center_help = pn.pane.Markdown()
+        syncing_center = False
+
+        def update_center(_event=None):
+            nonlocal syncing_center
+            if syncing_center:
+                return
+            syncing_center = True
+            try:
+                plane = vm.draft_plane()
+                u, v, _distance = plane.from_world(vm.viewport.center)
+                names = {"x": ("Y", "Z"), "y": ("X", "Z"), "z": ("X", "Y")}
+                center_u.label, center_v.label = names.get(plane.axis, ("U", "V"))
+                center_u.value, center_v.value = u, v
+                center_u.disabled = center_v.disabled = False
+                center_help.object = ("World coordinates." if plane.axis is not None else
+                                      "U/V measured from the plane origin, not the plot center.")
+            except (TypeError, ValueError):
+                center_u.disabled = center_v.disabled = True
+                center_help.object = "Define a valid plane to edit the view center."
+            finally:
+                syncing_center = False
+
+        def edit_center(_event):
+            nonlocal syncing_center
+            if syncing_center:
+                return
+            try:
+                point = vm.draft_plane().to_world(center_u.value, center_v.value)
+            except (TypeError, ValueError):
+                return
+            syncing_center = True
+            try:
+                vm.center_x, vm.center_y, vm.center_z = point
+            finally:
+                syncing_center = False
+
+        self._watch(center_u, edit_center, "value")
+        self._watch(center_v, edit_center, "value")
+        self._watch(vm, update_center, [
+            "center_x", "center_y", "center_z", "plane_mode", "axis",
+            "origin_x", "origin_y", "origin_z", "rotation_axis", "rotation_angle",
+            "normal_x", "normal_y", "normal_z", "up_x", "up_y", "up_z",
+            "mcnp_u_x", "mcnp_u_y", "mcnp_u_z", "mcnp_v_x", "mcnp_v_y", "mcnp_v_z",
+            "point1_x", "point1_y", "point1_z", "point2_x", "point2_y", "point2_z",
+            "point3_x", "point3_y", "point3_z"])
+        update_center()
         viewport = pn.Column(
-            _vector_widgets(vm, "center", "View center"),
+            pn.Column(pn.pane.Markdown("View center"), pn.Row(center_u, center_v), center_help),
             pick_center,
             pn.Row(_number_widget(vm, "extent_u", "U width", 110),
                    _number_widget(vm, "extent_v", "V height", 110)))

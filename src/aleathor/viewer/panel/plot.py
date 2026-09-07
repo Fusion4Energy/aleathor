@@ -79,10 +79,31 @@ class BokehSlicePlot:
     def panel(self):
         return self._pane
 
+    def _sync_coordinate_axes(self):
+        """Format offsets without changing stable glyph/picking coordinates."""
+        from bokeh.models import BasicTickFormatter, CustomJSTickFormatter, FixedTicker
+
+        plane = self.session.viewer.plane
+        self.figure.xaxis.axis_label, self.figure.yaxis.axis_label = axis_labels(plane)
+        for axes, plot_range in ((self.figure.xaxis, self.figure.x_range),
+                                 (self.figure.yaxis, self.figure.y_range)):
+            if plane.axis is not None:
+                axes.ticker = self.ticker
+                axes.formatter = BasicTickFormatter(use_scientific=False)
+            else:
+                axes.ticker = FixedTicker()
+                axes.formatter = CustomJSTickFormatter(
+                    args={"plot_range": plot_range, "ticker": self.ticker},
+                    code="""
+const center = (plot_range.start + plot_range.end) / 2;
+const offset = Math.round((tick - center) / ticker.interval) * ticker.interval;
+return Number(offset.toPrecision(12)).toString();
+""")
+
     def show(self):
         import panel as pn
         from bokeh.events import RangesUpdate, Tap
-        from bokeh.models import (BasicTickFormatter, BoxZoomTool, ColumnDataSource,
+        from bokeh.models import (BoxZoomTool, ColumnDataSource,
                                   CustomJS, DataRange1d, HoverTool, SingleIntervalTicker,
                                   WheelZoomTool)
         from bokeh.plotting import figure
@@ -161,15 +182,13 @@ class BokehSlicePlot:
         box_zoom = self.figure.select_one(BoxZoomTool)
         if box_zoom is not None:
             box_zoom.match_aspect = True
-        self.figure.xaxis.formatter = BasicTickFormatter(use_scientific=False)
-        self.figure.yaxis.formatter = BasicTickFormatter(use_scientific=False)
         # A single ticker model makes the X/Y numeric interval structural: the
         # browser coordinator below can adapt one interval, but cannot give
         # the two axes different major or minor spacings.
         self.ticker = SingleIntervalTicker(interval=1.0, num_minor_ticks=5)
         self.figure.xaxis.ticker = self.ticker
         self.figure.yaxis.ticker = self.ticker
-        self.figure.xaxis.axis_label, self.figure.yaxis.axis_label = axis_labels(self.session.viewer.plane)
+        self._sync_coordinate_axes()
         self.figure.grid.grid_line_alpha, self.figure.grid.grid_line_dash = 0.25, "dotted"
         self.image_renderer = self.figure.image_rgba(image="image", x="x", y="y", dw="dw", dh="dh", source=self.source)
         self.image_renderer.level = "image"
@@ -403,8 +422,10 @@ state.frame = requestAnimationFrame(() => {
       display_layout.data.y0[0], display_layout.data.y1[0],
     ]
     if (values.every(Number.isFinite) && values[0] < values[1] && values[2] < values[3]) {
-      x.have_updated_interactively = false
-      y.have_updated_interactively = false
+      // These are authoritative committed bounds. Leaving auto-fit enabled
+      // lets DataRange1d restore its original start/end on the next layout.
+      x.have_updated_interactively = true
+      y.have_updated_interactively = true
       x.setv({start: values[0], end: values[1]})
       y.setv({start: values[2], end: values[3]})
     }
@@ -452,7 +473,9 @@ state.frame = requestAnimationFrame(() => {
 
     def _install_shared_tick_coordinator(self, CustomJS) -> None:
         """Adapt one shared major/minor tick scale from the physical zoom."""
-        callback = CustomJS(args={"plot": self.figure, "ticker": self.ticker}, code="""
+        callback = CustomJS(args={"plot": self.figure, "ticker": self.ticker,
+                                  "x_axis": self.figure.xaxis[0],
+                                  "y_axis": self.figure.yaxis[0]}, code="""
 const state = plot._aleathor_tick_state ??= {frame: null}
 if (state.frame != null)
   cancelAnimationFrame(state.frame)
@@ -482,32 +505,52 @@ state.frame = requestAnimationFrame(() => {
   const currentPixels = currentInterval / unitsPerPixel
   // Hysteresis prevents a tiny zoom or browser rounding change from making
   // the labels oscillate between adjacent nice intervals.
-  if (Number.isFinite(currentInterval) && currentInterval > 0 &&
-      currentPixels >= 60 && currentPixels <= 130)
-    return
+  if (!(Number.isFinite(currentInterval) && currentInterval > 0 &&
+      currentPixels >= 60 && currentPixels <= 130)) {
 
-  const rawInterval = unitsPerPixel * 90
-  const exponent = Math.floor(Math.log10(rawInterval))
-  const normalized = rawInterval / 10 ** exponent
-  let mantissa
-  if (normalized <= 1.5)
-    mantissa = 1
-  else if (normalized <= 3.5)
-    mantissa = 2
-  else if (normalized <= 7.5)
-    mantissa = 5
-  else
-    mantissa = 10
-  const interval = mantissa * 10 ** exponent
-  if (!(Number.isFinite(interval) && interval > 0))
-    return
-  // 1/2/5 major values retain pleasant minor intervals of 0.2/0.5/1 times
-  // the same decimal power. Both values belong to the one shared ticker.
-  const subdivisions = mantissa === 2 ? 4 : 5
-  if (ticker.interval !== interval)
-    ticker.interval = interval
-  if (ticker.num_minor_ticks !== subdivisions)
-    ticker.num_minor_ticks = subdivisions
+    const rawInterval = unitsPerPixel * 90
+    const exponent = Math.floor(Math.log10(rawInterval))
+    const normalized = rawInterval / 10 ** exponent
+    let mantissa
+    if (normalized <= 1.5)
+      mantissa = 1
+    else if (normalized <= 3.5)
+      mantissa = 2
+    else if (normalized <= 7.5)
+      mantissa = 5
+    else
+      mantissa = 10
+    const interval = mantissa * 10 ** exponent
+    if (!(Number.isFinite(interval) && interval > 0))
+      return
+    // 1/2/5 major values retain pleasant minor intervals of 0.2/0.5/1 times
+    // the same decimal power. Both axes use the same spacing.
+    const subdivisions = mantissa === 2 ? 4 : 5
+    if (ticker.interval !== interval)
+      ticker.interval = interval
+    if (ticker.num_minor_ticks !== subdivisions)
+      ticker.num_minor_ticks = subdivisions
+  }
+  // Keep the shared spacing, but anchor each offset axis at its own center.
+  // Fixed ticks move the grid lines too; rounding labels alone is incorrect.
+  for (const [axis, range] of [[x_axis, x], [y_axis, y]]) {
+    if (axis.ticker === ticker)
+      continue
+    const center = (range.start + range.end) / 2
+    const halfSpan = Math.abs(range.end - range.start) / 2
+    const interval = ticker.interval
+    const subdivisions = ticker.num_minor_ticks
+    const count = Math.floor(halfSpan / interval + 1e-10)
+    const minorCount = Math.floor(halfSpan / (interval / subdivisions) + 1e-10)
+    const major = [], minor = []
+    for (let i = -count; i <= count; i++)
+      major.push(center + i * interval)
+    for (let i = -minorCount; i <= minorCount; i++) {
+      if (i % subdivisions !== 0)
+        minor.push(center + i * interval / subdivisions)
+    }
+    axis.ticker.setv({ticks: major, minor_ticks: minor})
+  }
 })
 """)
         self._tick_callback = callback
@@ -518,6 +561,8 @@ state.frame = requestAnimationFrame(() => {
             (self.figure.x_range, "end"),
             (self.figure.y_range, "start"),
             (self.figure.y_range, "end"),
+            (self.figure.xaxis[0], "ticker"),
+            (self.figure.yaxis[0], "ticker"),
         ]
         for model, property_name in callback_properties:
             model.js_on_change(property_name, callback)
@@ -553,21 +598,23 @@ state.frame = requestAnimationFrame(() => {
         self.contour_renderer.visible = result.contour_mode == "vector"
         aspect_ratio = data_aspect(result.extent)
         self.figure.aspect_ratio = aspect_ratio
-        if (self.display_layout is not None and self._pane is not None and
-                self.display_layout.data["mode"][0] == "fixed"):
+        if self.display_layout is not None and self._pane is not None:
+            layout = self.display_layout.data
             width = int(self.display_layout.data["width"][0])
             height = self._fixed_display_height(width, aspect_ratio)
-            revision = int(self.display_layout.data["revision"][0]) + 1
-            self.display_layout.data = {
-                "mode": ["fixed"], "width": [width], "height": [height],
-                "revision": [revision],
-                "x0": [result.extent[0]], "x1": [result.extent[1]],
-                "y0": [result.extent[2]], "y1": [result.extent[3]]}
-            self.figure.frame_height = height
-        # DataRange1d recomputes from the stable image renderer. Do not assign
-        # explicit ranges here: that would turn a browser resize into a
-        # configuration mutation and defeat match_aspect.
-        self.figure.xaxis.axis_label, self.figure.yaxis.axis_label = axis_labels(self.session.viewer.plane)
+            previous_extent = tuple(layout[key][0] for key in ("x0", "x1", "y0", "y1"))
+            if layout["mode"][0] == "fixed" or previous_extent != tuple(result.extent):
+                self.display_layout.data = {
+                    "mode": layout["mode"], "width": [width], "height": [height],
+                    "revision": [int(layout["revision"][0]) + 1],
+                    "x0": [result.extent[0]], "x1": [result.extent[1]],
+                    "y0": [result.extent[2]], "y1": [result.extent[3]]}
+            if layout["mode"][0] == "fixed":
+                self.figure.frame_height = height
+        # A changed rendered viewport explicitly refits even interactive
+        # DataRange1d ranges. The browser layout callback owns that reset;
+        # ordinary responsive resizing remains presentation-only.
+        self._sync_coordinate_axes()
         self.apply_selected_evidence()
 
     def apply_diagnostics(self, report, grid, deep_report=None, deep_grid=None,

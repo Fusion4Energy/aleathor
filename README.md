@@ -120,9 +120,15 @@ view = ath.viewer(
 view.show()
 ```
 
-Coordinate-plane axes display real X/Y/Z values. Arbitrary planes retain
-their plane-local U/V coordinates, referenced to the plane origin. The legacy
-`bounds=(u_min, u_max, v_min, v_max)` input remains accepted.
+Coordinate-plane axes display real X/Y/Z values. Arbitrary-plane axes display
+U/V offsets from the current view center, including in PNG exports. Picking
+still reports world XYZ, and the legacy `bounds=(u_min, u_max, v_min, v_max)`
+input remains in stable plane-local coordinates referenced to the plane origin.
+The plane controls separate world slice position or origin/rotation pivot from
+view framing. Pan or use **Center view here** to frame the slice. The visible
+**View center** fields use the two in-plane world coordinates for coordinate
+slices, or U/V measured from the plane origin for other planes. Changing framing
+does not move the plane or pivot.
 The Display controls fill the available horizontal space by default; choose
 **Fixed width** there to set the on-screen plot width in pixels. Its height
 continues to follow the slice aspect ratio.

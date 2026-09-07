@@ -64,16 +64,21 @@ def export_png(render_service, config: ViewConfig, *, filename: str,
     result = apply_filter(result, config.filter, render_service.cache.get(result.grid_ref))
     image = _export_background(_validation_overlay_image(result.image_rgba, result), "White")
     background, foreground = "white", "black"
+    center_u, center_v = (config.viewport.center_uv(config.plane)
+                          if config.plane.axis is None else (0.0, 0.0))
+    bounds = (config.bounds[0] - center_u, config.bounds[1] - center_u,
+              config.bounds[2] - center_v, config.bounds[3] - center_v)
     figure, axes = plt.subplots(figsize=(resolution[0] / 100.0, resolution[1] / 100.0), dpi=100)
     try:
         figure.patch.set_facecolor(background)
         axes.set_facecolor(background)
-        axes.imshow(image, origin="lower", extent=config.bounds, interpolation="nearest", aspect="equal")
+        axes.imshow(image, origin="lower", extent=bounds, interpolation="nearest", aspect="equal")
         if result.contour_mode == "vector" and result.contour_segments:
             axes.add_collection(LineCollection(
-                result.contour_segments, colors=foreground, linewidths=0.6, zorder=2))
-        axes.set_xlim(config.bounds[:2])
-        axes.set_ylim(config.bounds[2:])
+                np.asarray(result.contour_segments) - (center_u, center_v),
+                colors=foreground, linewidths=0.6, zorder=2))
+        axes.set_xlim(bounds[:2])
+        axes.set_ylim(bounds[2:])
         axes.set_xlabel(axis_labels(config.plane)[0], color=foreground)
         axes.set_ylabel(axis_labels(config.plane)[1], color=foreground)
         axes.tick_params(axis="both", colors=foreground)

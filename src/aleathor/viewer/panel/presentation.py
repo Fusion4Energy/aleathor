@@ -1658,7 +1658,7 @@ def critical_finding_text(finding, *, confirmation=None) -> str:
     uv = finding.get("uv")
     world = finding.get("world_point")
     if uv is not None:
-        rows.append("**Slice U/V:** `({:.9g}, {:.9g})`".format(
+        rows.append("**Plane-local U/V:** `({:.9g}, {:.9g})`".format(
             float(uv[0]), float(uv[1])))
     if world is not None:
         rows.append("**World point:** `({:.9g}, {:.9g}, {:.9g})`".format(
@@ -1848,7 +1848,7 @@ def label_data(result, kind=None):
 
 def axis_labels(plane: SlicePlane) -> Tuple[str, str]:
     labels = {"z": ("X", "Y"), "y": ("X", "Z"), "x": ("Y", "Z")}
-    return labels.get(plane.axis, ("U", "V"))
+    return labels.get(plane.axis, ("U offset", "V offset"))
 
 
 def status_text(result) -> str:

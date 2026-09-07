@@ -4,6 +4,8 @@
 
 """Tests for the shared viewer core and Panel/Bokeh interactive viewer."""
 
+import pytest
+
 
 def _lost_particle_viewer_report():
     return {
@@ -166,7 +168,7 @@ def test_panel_geometry_helpers_and_viewer_api():
         SliceViewer(None, backend="panel")
 
 
-def test_panel_styles_follow_vscode_and_system_color_themes():
+def test_panel_styles_follow_jupyterlab_and_vscode_themes():
     from importlib import resources
 
     css = resources.files(
@@ -175,7 +177,11 @@ def test_panel_styles_follow_vscode_and_system_color_themes():
     assert "--vscode-notebook-editorBackground" in css
     assert "--vscode-editor-foreground" in css
     assert "--vscode-panel-border" in css
-    assert "@media (prefers-color-scheme: dark)" in css
+    assert "--jp-layout-color0" in css
+    assert "--jp-layout-color1" in css
+    assert "--jp-ui-font-color1" in css
+    assert "--jp-border-color1" in css
+    assert "@media (prefers-color-scheme: dark)" not in css
     assert "overflow-y: auto" in css
     assert "min-height: max-content" in css
 
@@ -2404,6 +2410,37 @@ def test_bokeh_plot_uses_responsive_equal_aspect_image_ranges(simple_model):
             assert data_range.js_property_callbacks["change:{}".format(property_name)] == []
 
 
+@pytest.mark.parametrize("mode", ["Fill available width", "Fixed width"])
+def test_new_render_extent_requests_browser_refit(simple_model, mode):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.plot import BokehSlicePlot
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    session.apply(record_history=False)
+    plot = BokehSlicePlot(session)
+    plot.show()
+    try:
+        plot.set_display_width(mode, 600)
+        revision = plot.display_layout.data["revision"][0]
+        session.pick_view_center()
+        session.capture_view_center(24.0, 7.0)
+        session.apply()
+        plot.apply_result(session.render_result)
+        layout = plot.display_layout.data
+        assert layout["revision"][0] > revision
+        assert tuple(layout[key][0] for key in ("x0", "x1", "y0", "y1")) == \
+            session.render_result.extent
+        assert layout["mode"] == ["fixed" if mode == "Fixed width" else "fill"]
+        if mode == "Fill available width":
+            assert plot.figure.frame_height is None
+            revision = layout["revision"][0]
+            plot.apply_result(session.render_result)
+            assert plot.display_layout.data["revision"][0] == revision
+    finally:
+        plot.close()
+
+
 def test_bokeh_plot_supports_a_user_selected_fixed_width(simple_model):
     from aleathor.viewer import SliceViewer
     from aleathor.viewer.panel.plot import BokehSlicePlot
@@ -2534,6 +2571,36 @@ def test_stop_interrupts_an_async_render_before_it_can_publish(
     assert session.committed_config == previous_config
     assert session.render_result is previous_result
     assert session.status_text == "Render cancelled."
+
+
+def test_async_render_memory_error_clears_busy_state_and_restores_view(
+        simple_model, monkeypatch):
+    from queue import Queue
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    viewer = SliceViewer(simple_model, pixel_size=(8, 8))
+    session = SliceSession(viewer)
+    session.apply(record_history=False)
+    previous_config = session.committed_config
+    previous_result = session.render_result
+    callbacks = Queue()
+    session.set_diagnostic_dispatcher(callbacks.put)
+
+    def allocation_failure():
+        raise MemoryError
+
+    monkeypatch.setattr(viewer, "render", allocation_failure)
+    session.color_by = "cell"
+    session.apply()
+    callbacks.get(timeout=2.0)()
+
+    assert session.is_rendering is False
+    assert session._render_running is False
+    assert session.committed_config == previous_config
+    assert session.render_result is previous_result
+    assert session.status_text == "Render failed: MemoryError"
 
 
 def test_stop_interrupts_surface_label_production(
@@ -2880,9 +2947,11 @@ def test_panel_selectors_update_dynamic_controls_on_first_change(simple_model):
 
     assert plane[2].object == "#### Viewport"
     viewport = plane[3]
+    assert viewport[0][0].object == "View center"
+    assert [item.name for item in viewport[0][1]] == ["U", "V"]
     viewport[0][1][0].value = 4.0
     assert session.center_x == 4.0
-    assert viewport[1].name == "Pick from plot"
+    assert viewport[1].name == "Center view here"
     assert [item.name for item in viewport[2]] == ["U width", "V height"]
     assert [item.width for item in viewport[2]] == [110, 110]
 
@@ -3096,18 +3165,28 @@ def test_frontend_context_retains_unattached_updates_and_reports_safe_diagnostic
 def test_browser_probe_contains_editable_keyboard_events_from_jupyter():
     from aleathor.viewer.panel.context import BrowserCapabilityProbe
 
-    render = BrowserCapabilityProbe._scripts["render"]
+    render = BrowserCapabilityProbe._scripts["after_layout"]
     remove = BrowserCapabilityProbe._scripts["remove"]
 
+    assert 'id="probe"' in BrowserCapabilityProbe._template
+    assert "getRootNode" in render
+    assert "tree?.host" in render
+    assert "if (!root) return" not in render
+    assert "getComputedStyle(root || probe)" in render
+    assert "ancestry.push(node)" in render
+    assert render.index("node.matches?.('.jp-Cell')") < render.index("ancestry.push(node)")
+    assert "state.shortcut_guard_nodes" in render
     assert "event.composedPath()" in render
     assert "input, textarea, select" in render
     assert "event.stopPropagation()" in render
     assert "event.preventDefault()" not in render
     assert "data-lm-suppress-shortcuts" in render
     assert "setAttribute('data-lm-suppress-shortcuts', 'true')" in render
-    assert "root.addEventListener(name, state.keyboard_guard)" in render
-    assert "removeEventListener(name, state.keyboard_guard)" in remove
-    assert "removeAttribute('data-lm-suppress-shortcuts')" in remove
+    assert "guarded.addEventListener(name, state.keyboard_guard)" in render
+    assert "guarded.removeEventListener(name, state.keyboard_guard)" in render
+    assert "data-aleathor-shortcut-guards" in render
+    assert "guarded.removeAttribute('data-lm-suppress-shortcuts')" in render
+    assert "state.release_shortcut_guard?.()" in remove
 
 
 def test_frontend_context_selects_live_notebook_widget_transport():
@@ -3218,13 +3297,151 @@ def test_selection_region_has_stable_height_and_internal_scrolling(simple_model)
         layout.objects.index(selection) + 1
 
 
+def test_visible_view_center_controls_follow_plane_and_navigation(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.component import PanelSliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    session.apply(record_history=False)
+    component = PanelSliceViewer(session)
+    component.__panel__()
+    view = component._bokeh_view
+    try:
+        viewport = view.rail[0][0][0][3]
+        first, second = viewport[0][1]
+        for axis, labels in (("x", ["Y", "Z"]), ("y", ["X", "Z"]),
+                             ("z", ["X", "Y"])):
+            session.axis = axis
+            setattr(session, "origin_" + axis, 7.0)
+            assert [first.name, second.name] == labels
+            first.value, second.value = 4.0, 5.0
+            assert session.viewport.center == session.draft_plane().to_world(4.0, 5.0)
+            assert session.draft_plane().value == 7.0
+
+        session.plane_mode = "Rotate about axis"
+        session.rotation_angle = 35.0
+        session.origin_x, session.origin_y, session.origin_z = (10.0, 20.0, 30.0)
+        plane = session.draft_plane()
+        assert [first.name, second.name] == ["U", "V"]
+        first.value, second.value = 12.0, -8.0
+        assert session.viewport.center == pytest.approx(plane.to_world(12.0, -8.0))
+        assert session.origin == (10.0, 20.0, 30.0)
+        session.apply()
+        session.set_viewport_draft((20.0, 40.0, 30.0, 50.0))
+        assert (first.value, second.value) == pytest.approx((30.0, 40.0))
+        session.pick_view_center()
+        session.capture_view_center(2.0, 3.0)
+        assert (first.value, second.value) == pytest.approx((2.0, 3.0))
+        assert session.origin == plane.origin
+    finally:
+        view.close()
+
+
 def test_export_axis_labels_match_the_slice_plane():
     from aleathor.viewer import SlicePlane
     from aleathor.viewer.panel.presentation import axis_labels
 
     assert axis_labels(SlicePlane.from_axis("z", 0.0)) == ("X", "Y")
     assert axis_labels(SlicePlane.from_arbitrary(
-        (0.0, 0.0, 0.0), (0.0, 0.0, 1.0))) == ("U", "V")
+        (0.0, 0.0, 0.0), (0.0, 0.0, 1.0))) == ("U offset", "V offset")
+
+
+@pytest.mark.parametrize("axis,index", [("x", 0), ("y", 1), ("z", 2)])
+def test_slice_position_is_independent_of_framing(simple_model, axis, index):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, axis=axis, pixel_size=(8, 8)))
+    setattr(session, "origin_" + axis, 3.0)
+    session.center_x, session.center_y, session.center_z = (7.0, 8.0, 9.0)
+    config = session.draft_config()
+    assert config.plane.value == 3.0
+    assert config.viewport.center[index] == 3.0
+    assert session.bounds == config.bounds
+    session.apply()
+    session.step_slice(1)
+    assert session.viewer.plane.value == 4.0
+    assert session.viewport.center[index] == 4.0
+    session.go_history(-1)
+    assert session.draft_plane().value == 3.0
+
+
+def test_rotated_plane_framing_preserves_pivot_and_world_picking(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    session.plane_mode = "Rotate about axis"
+    session.origin_x, session.origin_y, session.origin_z = (1.0, 2.0, 3.0)
+    session.rotation_angle = 35.0
+    session.apply()
+    plane = session.viewer.plane
+    session.set_viewport_draft((10.0, 30.0, 20.0, 40.0))
+    session.apply(plane=False)
+    assert session.viewer.plane == plane
+    assert session.origin == (1.0, 2.0, 3.0)
+    assert session.viewport.center == pytest.approx(plane.to_world(20.0, 30.0))
+    session.pick_view_center()
+    session.capture_view_center(12.0, 24.0)
+    assert session.viewport.center == pytest.approx(plane.to_world(12.0, 24.0))
+    assert session.origin == plane.origin
+
+
+def test_bokeh_offset_axes_follow_ranges_and_restore_world_labels(simple_model):
+    from bokeh.models import BasicTickFormatter, CustomJSTickFormatter
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.plot import BokehSlicePlot
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    session.plane_mode = "Rotate about axis"
+    session.apply()
+    plot = BokehSlicePlot(session)
+    plot.show()
+    try:
+        for axes, plot_range, label in (
+                (plot.figure.xaxis, plot.figure.x_range, "U offset"),
+                (plot.figure.yaxis, plot.figure.y_range, "V offset")):
+            assert axes[0].axis_label == label
+            assert isinstance(axes[0].formatter, CustomJSTickFormatter)
+            assert axes[0].formatter.args["plot_range"] is plot_range
+        session.plane_mode = "Coordinate plane"
+        session.apply()
+        plot.apply_result(session.render_result)
+        assert plot.figure.xaxis[0].axis_label == "X"
+        assert isinstance(plot.figure.xaxis[0].formatter, BasicTickFormatter)
+    finally:
+        plot.close()
+
+
+def test_png_export_offsets_are_relative_to_view_center(simple_model, tmp_path, monkeypatch):
+    from matplotlib.figure import Figure
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.export import export_png
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    session.plane_mode = "Rotate about axis"
+    session.apply()
+    session.set_viewport_draft((10.0, 30.0, 20.0, 40.0))
+    config = session.draft_config()
+    checked = []
+
+    def check_figure(figure, *args, **kwargs):
+        axes = figure.axes[0]
+        assert axes.get_xlabel() == "U offset"
+        assert axes.get_ylabel() == "V offset"
+        assert axes.get_xlim() == (-10.0, 10.0)
+        assert axes.get_ylim() == (-10.0, 10.0)
+        assert tuple(axes.images[0].get_extent()) == (-10.0, 10.0, -10.0, 10.0)
+        assert 0.0 in axes.get_xticks()
+        checked.append(True)
+
+    monkeypatch.setattr(Figure, "savefig", check_figure)
+    export_png(session.viewer.render_service, config, filename=str(tmp_path / "slice.png"),
+               resolution=(8, 8), write_metadata=False)
+    assert checked
 
 
 def test_panel_basis_text_uses_origin_and_unit_vector_endpoints():

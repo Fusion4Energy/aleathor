@@ -210,8 +210,14 @@ The canonical viewport is a world-space three-dimensional `center` plus a
 two-dimensional full U/V `extent`. `SlicePlane.origin` remains the stable
 coordinate-system origin for arbitrary planes; it is not the viewport center.
 Coordinate-plane plots derive real world-coordinate ranges (X/Y for PZ, X/Z
-for PY, and Y/Z for PX), while arbitrary planes retain their stable local U/V
-coordinates. Four-value bounds are derived at the render and diagnostic
+for PY, and Y/Z for PX). Arbitrary-plane axes display U/V offsets from the
+current viewport center, while glyphs, picking, saved bounds, and diagnostics
+retain stable plane-local U/V coordinates. Exported image axes use the same
+center-relative convention. Plane origin/rotation pivot controls are world
+XYZ; coordinate slices have a separate world slice-position control. View
+center is only framing; its two visible controls use in-plane world coordinates
+for coordinate slices and origin-relative U/V for other planes. It is projected
+onto the selected plane on Apply. Four-value bounds are derived at the render and diagnostic
 boundary because the native slice, tiling, and evidence APIs operate on an
 exact rectangular domain.
 

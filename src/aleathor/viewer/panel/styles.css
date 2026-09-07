@@ -3,10 +3,11 @@
  *
  * view.py assigns the aleathor-panel-* classes to the major regions; keep
  * layout rules here rather than distributing browser styling across Python.
- * Prefer host-editor variables when the viewer is rendered in a VS Code
- * webview. Literal values are fallbacks for notebook and server frontends that
- * do not expose those variables. The generated root class scopes per-viewer
- * browser actions, while these shared classes define the visual language.
+ * Prefer host theme variables when the viewer is rendered in JupyterLab or a
+ * VS Code webview. Literal values are fallbacks for notebook and server
+ * frontends that do not expose those variables. The generated root class
+ * scopes per-viewer browser actions, while these shared classes define the
+ * visual language.
  *
  * When adding a region, give it an aleathor-panel-* class in view.py, then add
  * its structural rule near the related region below. Do not use page-global
@@ -14,13 +15,18 @@
  */
 .aleathor-panel-root {
   --aleathor-shell-background:
-    var(--vscode-notebook-editorBackground, var(--vscode-editor-background, #f7f8fa));
+    var(--vscode-notebook-editorBackground,
+      var(--vscode-editor-background, var(--jp-layout-color0, #ffffff)));
   --aleathor-surface-background:
-    var(--vscode-editorWidget-background, var(--vscode-editor-background, #ffffff));
-  --aleathor-foreground: var(--vscode-editor-foreground, #1f2933);
-  --aleathor-muted-foreground: var(--vscode-descriptionForeground, #334155);
+    var(--vscode-editorWidget-background,
+      var(--vscode-editor-background, var(--jp-layout-color1, #f5f5f5)));
+  --aleathor-foreground:
+    var(--vscode-editor-foreground, var(--jp-ui-font-color1, #1f2933));
+  --aleathor-muted-foreground:
+    var(--vscode-descriptionForeground, var(--jp-ui-font-color2, #52606d));
   --aleathor-border:
-    var(--vscode-notebook-cellBorderColor, var(--vscode-panel-border, #d9dde3));
+    var(--vscode-notebook-cellBorderColor,
+      var(--vscode-panel-border, var(--jp-border-color1, #d9dde3)));
   max-width: 100%; padding: 10px; box-sizing: border-box;
   background: var(--aleathor-shell-background);
   color: var(--aleathor-foreground);
@@ -158,20 +164,6 @@
   margin-top: 4px; min-height: 24px; color: var(--aleathor-muted-foreground);
 }
 .aleathor-panel-details { margin-top: 8px; }
-/* Dark fallbacks for Jupyter frontends without VS Code's theme variables. */
-@media (prefers-color-scheme: dark) {
-  .aleathor-panel-root {
-    --aleathor-shell-background:
-      var(--vscode-notebook-editorBackground, var(--vscode-editor-background, #181818));
-    --aleathor-surface-background:
-      var(--vscode-editorWidget-background, var(--vscode-editor-background, #242424));
-    --aleathor-foreground: var(--vscode-editor-foreground, #d4d4d4);
-    --aleathor-muted-foreground: var(--vscode-descriptionForeground, #a6a6a6);
-    --aleathor-border:
-      var(--vscode-notebook-cellBorderColor, var(--vscode-panel-border, #454545));
-  }
-}
-
 @media screen and (max-width: 900px) {
   .aleathor-panel-main { flex-direction: column !important; flex-wrap: wrap !important; }
   .aleathor-panel-rail { width: 100% !important; max-height: none; }
