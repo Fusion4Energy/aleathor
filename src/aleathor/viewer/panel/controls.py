@@ -263,6 +263,8 @@ class SliceControls:
             disabled=action["disabled"])
         deep = pn.widgets.Button(label="Deep scan selected component", disabled=True)
         recheck = pn.widgets.Button(label="Recheck selected boundary", disabled=True)
+        verify_area = pn.widgets.Button(label="Verify this area", disabled=True)
+        undo_remove = pn.widgets.Button(label="Undo remove", disabled=True)
         focus_first = pn.widgets.Button(
             label="Focus highest-priority finding", disabled=True)
         cancel = pn.widgets.Button(label="Cancel", width=72, disabled=True)
@@ -277,6 +279,8 @@ class SliceControls:
             label="Save arrangement checkpoint", disabled=True)
         load_checkpoint = pn.widgets.Button(
             label="Load arrangement checkpoint")
+        save_workspace = pn.widgets.Button(label="Save investigation")
+        load_workspace = pn.widgets.Button(label="Load investigation")
         expanded = pn.widgets.Toggle(label="▸ Geometry issues", value=False, width=150)
         show_on_plot = pn.widgets.Toggle(
             label="Show on plot", value=True, width=105, color="default")
@@ -308,6 +312,12 @@ class SliceControls:
             vm.diagnostic_summary_text, sizing_mode="stretch_width",
             css_classes=["aleathor-diagnostic-summary"])
         detail = pn.pane.Markdown(vm.diagnostic_detail_text, sizing_mode="stretch_width")
+        followup_text = pn.pane.Markdown(
+            vm.diagnostic_followup_text, sizing_mode="stretch_width")
+        review_status = pn.widgets.Select(
+            label="Manual review", options=list(
+                vm.param.diagnostic_review_status.objects),
+            value=vm.diagnostic_review_status, width=210, disabled=True)
         evidence_text = pn.widgets.TextAreaInput(
             label="Retained diagnostic receipt",
             value=vm.diagnostic_selected_evidence_text,
@@ -382,8 +392,11 @@ if (navigator.clipboard && window.isSecureContext) {
         run.on_click(start_check)
         deep.on_click(lambda _event: vm.start_deep_scan_selected_component())
         recheck.on_click(lambda _event: vm.rerun_selected_critical_finding())
+        verify_area.on_click(
+            lambda _event: vm.start_local_diagnostic_verification())
         cancel.on_click(lambda _event: vm.cancel_bounded_diagnostics())
         clear.on_click(lambda _event: vm.clear_bounded_diagnostics())
+        undo_remove.on_click(lambda _event: vm.undo_remove_diagnostic_check())
 
         check_selector_state = {"updating": False}
 
@@ -411,10 +424,40 @@ if (navigator.clipboard && window.isSecureContext) {
             lambda _event: vm.export_arrangement_checkpoint())
         load_checkpoint.on_click(
             lambda _event: vm.load_arrangement_checkpoint())
+        save_workspace.on_click(
+            lambda _event: vm.export_diagnostic_workspace())
+        load_workspace.on_click(
+            lambda _event: vm.load_diagnostic_workspace())
         self._watch(vm, lambda event: setattr(summary, "object", event.new),
                     "diagnostic_summary_text")
         self._watch(vm, lambda event: setattr(detail, "object", event.new),
                     "diagnostic_detail_text")
+        self._watch(vm, lambda event: setattr(followup_text, "object", event.new),
+                    "diagnostic_followup_text")
+
+        review_state = {"updating": False}
+
+        def set_review(event):
+            if not review_state["updating"]:
+                vm.set_selected_diagnostic_review(event.new)
+
+        def update_review(_event=None):
+            review_state["updating"] = True
+            try:
+                review_status.value = vm.diagnostic_review_status
+                review_status.disabled = bool(
+                    vm.diagnostic_running or vm.diagnostic_stale or
+                    (vm.diagnostic_selected_component_index < 0 and
+                     vm.diagnostic_selected_critical_index < 0))
+            finally:
+                review_state["updating"] = False
+
+        self._watch(review_status, set_review, "value")
+        self._watch(vm, update_review,
+                    ["diagnostic_review_status", "diagnostic_running",
+                     "diagnostic_stale", "diagnostic_selected_component_index",
+                     "diagnostic_selected_critical_index"])
+        update_review()
 
         def update_header(_event=None):
             header_status.object = diagnostic_header_text(
@@ -502,10 +545,15 @@ if (navigator.clipboard && window.isSecureContext) {
                 vm.diagnostic_running or vm.diagnostic_stale or
                 report.get("verification_scope") != "full_view")
             load_checkpoint.disabled = bool(vm.diagnostic_running)
+            save_workspace.disabled = bool(
+                vm.diagnostic_running or not vm.diagnostic_checks)
+            load_workspace.disabled = bool(
+                vm.diagnostic_running or vm.is_rendering)
 
         self._watch(vm, update_checkpoint_actions,
                     ["diagnostic_running", "diagnostic_stale",
-                     "diagnostic_report", "transition_diagnostic_report"])
+                     "diagnostic_report", "transition_diagnostic_report",
+                     "diagnostic_check_revision", "is_rendering"])
         update_checkpoint_actions()
         self._watch(vm, lambda event: setattr(cancel, "disabled", not event.new),
                     "diagnostic_running")
@@ -521,6 +569,22 @@ if (navigator.clipboard && window.isSecureContext) {
             vm.diagnostic_selected_critical_index < 0),
                     ["diagnostic_running", "diagnostic_stale",
                      "diagnostic_selected_critical_index"])
+        self._watch(vm, lambda event: setattr(
+            verify_area, "disabled",
+            vm.diagnostic_running or vm.diagnostic_stale or
+            vm.diagnostic_focus_bounds is None or
+            (vm.diagnostic_selected_component_index < 0 and
+             vm.diagnostic_selected_critical_index < 0)),
+                    ["diagnostic_running", "diagnostic_stale",
+                     "diagnostic_focus_bounds",
+                     "diagnostic_selected_component_index",
+                     "diagnostic_selected_critical_index"])
+
+        def update_undo(_event=None):
+            undo_remove.disabled = not vm.can_undo_remove_diagnostic_check()
+
+        self._watch(vm, update_undo, "diagnostic_check_revision")
+        update_undo()
 
         def update_result_selection(_event=None):
             selected = (("coverage", vm.diagnostic_selected_component_index)
@@ -713,6 +777,13 @@ if (navigator.clipboard && window.isSecureContext) {
             _string_widget(vm, "diagnostic_export_filename",
                            "Receipt JSON", self._watch),
             export_receipt,
+            pn.pane.Markdown("#### Investigation workspace"),
+            pn.pane.Markdown(
+                "Saves compact retained checks, links, review annotations, and "
+                "follow-up history. Large diagnostic raster arrays are omitted."),
+            _string_widget(vm, "diagnostic_workspace_filename",
+                           "Investigation JSON", self._watch),
+            pn.Row(load_workspace, save_workspace),
         )
         finding_controls = pn.Column(
             check_selector,
@@ -726,7 +797,9 @@ if (navigator.clipboard && window.isSecureContext) {
         selected_detail = pn.Column(
             pn.pane.Markdown("#### Verdict"), summary,
             pn.pane.Markdown("#### Selected issue"), detail,
-            pn.Row(deep, recheck), selected_actions,
+            review_status,
+            pn.Row(verify_area, deep, recheck),
+            followup_text, selected_actions,
             css_classes=["aleathor-issues-detail"],
             sizing_mode="stretch_width", min_width=320)
         analyst_workspace = pn.FlexBox(
@@ -739,7 +812,7 @@ if (navigator.clipboard && window.isSecureContext) {
                 "check uses the scope and safety policy captured when it began."),
             quality, profile_help,
             _select_widget(vm, "diagnostic_required_domain", "Gap domain", self._watch),
-            domain_fields, clear)
+            domain_fields, pn.Row(clear, undo_remove))
         supporting_controls = pn.Accordion(
             ("Check settings", check_settings_content),
             ("Checkpoint and reproducibility", checkpoint_content),

@@ -350,6 +350,25 @@ refined = model.slice.refine_tile_coverage(grid)
 report = model.slice.diagnostic_components(refined)
 ```
 
+For an interactive investigation, open `model.viewer()` and expand **Geometry
+issues**. Each completed check is retained for the notebook session. Changing
+slice hides an incompatible check without deleting it; returning to that plane
+restores the latest compatible evidence. Selecting a finding renders its local
+bounds rather than merely enlarging the overview raster.
+
+Use **Verify this area** to create a linked child check. This does not change the
+coverage or completion of its parent check. **Reviewed** and **Needs
+investigation** are manual annotations and likewise never alter the computed
+diagnostic verdict. Witness rechecks are retained as follow-up history instead
+of replacing the original evidence.
+
+**Save investigation** writes a compact JSON workspace containing checks,
+links, annotations, findings, and continuation state, but not large diagnostic
+raster arrays. A workspace reloaded against the same strongly identified source
+model can continue; if source compatibility cannot be proven, it opens as
+read-only historical evidence. This workspace is distinct from a diagnostic
+receipt and from an arrangement checkpoint.
+
 ## 12. Mesh Sampling And Export
 
 Sample a structured mesh without writing a file:
