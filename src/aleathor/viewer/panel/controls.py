@@ -276,6 +276,12 @@ class SliceControls:
         sample_next = pn.widgets.Button(label="Next sample", width=100,
                                         disabled=True)
         sample_status = pn.pane.Markdown(visible=False, min_width=180)
+        show_context = pn.widgets.Button(label="Context", width=80,
+                                         disabled=True)
+        inspect_closer = pn.widgets.Button(label="Inspect closer", width=105,
+                                           disabled=True)
+        show_overview = pn.widgets.Button(label="Check overview", width=115,
+                                          disabled=True)
         clear = pn.widgets.Button(label="Clear geometry results")
         check_selector = pn.widgets.Select(
             label="Retained checks", options=vm.diagnostic_check_choices(),
@@ -403,6 +409,9 @@ if (navigator.clipboard && window.isSecureContext) {
         recheck.on_click(lambda _event: vm.rerun_selected_critical_finding())
         verify_area.on_click(
             lambda _event: vm.start_local_diagnostic_verification())
+        show_context.on_click(lambda _event: vm.show_diagnostic_context())
+        inspect_closer.on_click(lambda _event: vm.show_diagnostic_detail())
+        show_overview.on_click(lambda _event: vm.show_diagnostic_overview())
         cancel.on_click(lambda _event: vm.cancel_bounded_diagnostics())
         clear.on_click(lambda _event: vm.clear_bounded_diagnostics())
         undo_remove.on_click(lambda _event: vm.undo_remove_diagnostic_check())
@@ -595,6 +604,24 @@ if (navigator.clipboard && window.isSecureContext) {
                      "diagnostic_focus_bounds",
                      "diagnostic_selected_component_index",
                      "diagnostic_selected_critical_index"])
+
+        def update_framing_actions(_event=None):
+            selected = bool(
+                vm.diagnostic_selected_component_index >= 0 or
+                vm.diagnostic_selected_critical_index >= 0)
+            show_context.disabled = bool(
+                vm.diagnostic_stale or not selected or
+                vm.diagnostic_selected_bounds is None)
+            inspect_closer.disabled = show_context.disabled
+            show_overview.disabled = bool(
+                vm.diagnostic_stale or not vm.diagnostic_active_check_id)
+
+        self._watch(vm, update_framing_actions,
+                    ["diagnostic_stale", "diagnostic_selected_bounds",
+                     "diagnostic_selected_component_index",
+                     "diagnostic_selected_critical_index",
+                     "diagnostic_active_check_id"])
+        update_framing_actions()
 
         def update_undo(_event=None):
             undo_remove.disabled = not vm.can_undo_remove_diagnostic_check()
@@ -833,6 +860,8 @@ if (navigator.clipboard && window.isSecureContext) {
         selected_detail = pn.Column(
             pn.pane.Markdown("#### Verdict"), summary,
             pn.pane.Markdown("#### Selected issue"), detail,
+            pn.FlexBox(show_context, inspect_closer, show_overview,
+                       flex_wrap="wrap", gap="6px"),
             pn.FlexBox(sample_status, sample_previous, sample_next,
                        flex_wrap="wrap", gap="6px", align_items="center"),
             review_status,

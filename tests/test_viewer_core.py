@@ -3057,7 +3057,7 @@ def test_fullscreen_callback_switches_only_its_viewer_sizing_chain(simple_model)
     assert "Math.max(dataWidth / width" in reset_callback.code
 
 
-def test_issue_navigator_is_stacked_after_plot_and_status(simple_model):
+def test_geometry_issue_controls_are_not_duplicated_beside_plot(simple_model):
     from aleathor.viewer import SliceViewer
     from aleathor.viewer.panel.component import PanelSliceViewer
     from aleathor.viewer.panel.session import SliceSession
@@ -3068,12 +3068,9 @@ def test_issue_navigator_is_stacked_after_plot_and_status(simple_model):
     component.__panel__()
     view = component._bokeh_view
 
-    assert len(view.stage.objects) == 1
-    plot_workspace = view.stage.objects[0]
-    assert plot_workspace.objects[0] is view.plot_pane
-    assert plot_workspace.objects[1].objects == [view.status]
-    assert plot_workspace.objects[2] is view.issue_navigator
-    assert view.issue_navigator.max_width == 720
+    assert view.issue_navigator is None
+    assert view.stage.objects[0] is view.plot_pane
+    assert view.stage.objects[1].objects == [view.status]
 
 
 def test_plot_result_update_is_presentation_only_for_session_state(simple_model):
@@ -3366,6 +3363,8 @@ def test_panel_exposes_one_opinionated_geometry_diagnostic_workflow(simple_model
     assert diagnostics[1].visible is False
     analyst_columns, support = diagnostics[1].objects
     selected_issue = analyst_columns[1]
+    assert [item.name for item in selected_issue[4]] == [
+        "Context", "Inspect closer", "Check overview"]
     evidence_tabs = selected_issue[-1][1]
     assert evidence_tabs._names == ["Evidence", "Involved cards"]
     assert support._names == [

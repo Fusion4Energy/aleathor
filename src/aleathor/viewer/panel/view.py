@@ -190,68 +190,8 @@ class PanelBokehView:
         self.rail = pn.Column(
             controls, css_classes=["aleathor-panel-rail"], width=290, min_width=0)
         status_row = pn.Row(self.status, sizing_mode="stretch_width", min_height=28)
-        issue_text = pn.pane.Markdown(
-            self.vm.diagnostic_navigator_text, sizing_mode="stretch_width",
-            min_width=180)
-        issue_detail = pn.pane.Markdown(
-            self.vm.diagnostic_detail_text, sizing_mode="stretch_width",
-            min_width=260)
-        issue_previous = pn.widgets.Button(label="Previous issue", width=105)
-        issue_next = pn.widgets.Button(label="Next issue", width=88)
-        issue_context = pn.widgets.Button(label="Context", width=80)
-        issue_detail_view = pn.widgets.Button(label="Inspect closer", width=105)
-        issue_overview = pn.widgets.Button(label="Check overview", width=115)
-        issue_verify = pn.widgets.Button(label="Verify this area", width=115)
-        issue_previous.on_click(
-            lambda _event: self.vm.select_relative_diagnostic_result(-1))
-        issue_next.on_click(
-            lambda _event: self.vm.select_relative_diagnostic_result(1))
-        issue_context.on_click(lambda _event: self.vm.show_diagnostic_context())
-        issue_detail_view.on_click(
-            lambda _event: self.vm.show_diagnostic_detail())
-        issue_overview.on_click(lambda _event: self.vm.show_diagnostic_overview())
-        issue_verify.on_click(
-            lambda _event: self.vm.start_local_diagnostic_verification())
-
-        def update_issue_navigator(_event=None):
-            visible = bool(self.vm.diagnostic_navigator_text)
-            self.issue_navigator.visible = visible
-            issue_text.object = self.vm.diagnostic_navigator_text
-            issue_detail.object = self.vm.diagnostic_detail_text
-            disabled = bool(self.vm.diagnostic_stale)
-            for button in (issue_previous, issue_next, issue_context,
-                           issue_detail_view, issue_overview):
-                button.disabled = disabled
-            issue_verify.disabled = bool(
-                disabled or self.vm.diagnostic_running or
-                self.vm.diagnostic_focus_bounds is None)
-
-        issue_view_actions = pn.FlexBox(
-            issue_context, issue_detail_view, issue_overview,
-            flex_wrap="wrap", gap="6px")
-        issue_navigation_actions = pn.FlexBox(
-            issue_previous, issue_next, issue_verify,
-            flex_wrap="wrap", gap="6px")
-        self.issue_navigator = pn.Column(
-            issue_text, issue_detail, issue_view_actions,
-            issue_navigation_actions,
-            css_classes=["aleathor-issue-navigator"],
-            sizing_mode="stretch_width", max_width=720)
-        self._watch(self.vm, update_issue_navigator,
-                    ["diagnostic_navigator_text", "diagnostic_detail_text",
-                     "diagnostic_stale", "diagnostic_running", "is_rendering",
-                     "diagnostic_focus_bounds"])
-        update_issue_navigator()
-        # Keep fixed-size Bokeh panes out of a sibling flex row. A fixed plot
-        # cannot shrink with its flex slot, so wrapping could place the issue
-        # card over space still occupied by the canvas. This strict ordering
-        # makes the inspector plot-adjacent without competing for plot width.
-        plot_workspace = pn.Column(
-            self.plot_pane, status_row, self.issue_navigator,
-            css_classes=["aleathor-plot-investigation"],
-            sizing_mode="stretch_width", min_width=0)
         self.stage = pn.Column(
-            plot_workspace,
+            self.plot_pane, status_row,
             css_classes=["aleathor-panel-stage"], sizing_mode="stretch_width", min_width=0)
         # Construct the fullscreen sizing chain before registering callbacks
         # so every browser transition can update the same scoped models.
