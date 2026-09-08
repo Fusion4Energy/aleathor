@@ -66,6 +66,38 @@ def test_fullscreen_scrolls_without_squeezing_or_overlapping(simple_model, tmp_p
             assert metrics["resolution"]["width"] == [round(metrics["width"] * 2)]
             assert metrics["resolution"]["height"] == [round(metrics["plotHeight"] * 2)]
             assert metrics["width"] / metrics["plotHeight"] == pytest.approx(1, rel=0.08)
+            # Standalone HTML has no Python callbacks. Deliver the sizing
+            # updates that set_display_width sends through a live notebook,
+            # including a width edit after entering fullscreen.
+            page.evaluate("""async () => {
+                const plot = Bokeh.documents[0].get_model_by_name('fullscreen-plot');
+                const callback = plot.js_property_callbacks['change:inner_width']
+                    .find(c => c.code.includes('_aleathor_resize_state'));
+                const layout = callback.args.display_layout;
+                const pane = plot._aleathor_plot_pane;
+                const mode = layout.data.mode[0];
+                for (const width of [900, 760]) {
+                    layout.data = {...layout.data, mode: ['fixed'],
+                        width: [width], height: [width],
+                        revision: [layout.data.revision[0] + 1]};
+                    plot.sizing_mode = pane.sizing_mode = 'fixed';
+                    plot.width = plot.height = pane.width = pane.height = null;
+                    plot.frame_width = plot.frame_height = width;
+                    await new Promise(r => setTimeout(r, 500));
+                    if (plot.inner_width < 500 || plot.inner_height < 500)
+                        throw new Error('Fixed-width edit collapsed fullscreen');
+                }
+                // A completed Python render also republishes frame height.
+                plot.aspect_ratio = 1;
+                plot.frame_height = 760;
+                await new Promise(r => setTimeout(r, 500));
+                if (plot.inner_width < 500 || plot.inner_height < 500)
+                    throw new Error('Render completion collapsed fullscreen');
+                if (plot.sizing_mode !== 'scale_width' || pane.sizing_mode !== 'scale_width')
+                    throw new Error('Fullscreen sizing contract was not restored');
+                layout.data = {...layout.data, mode: [mode],
+                    revision: [layout.data.revision[0] + 1]};
+            }""")
             main = page.locator(".aleathor-panel-main").bounding_box()
             selection = page.locator(".aleathor-panel-selection").bounding_box()
             assert selection["y"] >= main["y"] + main["height"] - 2
