@@ -959,24 +959,29 @@ class TestModelPlot:
         assert ax is not None
         plt.close('all')
 
-    def test_error_mode_parameter(self, simple_model, bounds_xy):
-        """Should support error_mode parameter."""
-        import matplotlib.pyplot as plt
-
-        ax = simple_model.plot(axis="z", value=0, bounds=bounds_xy, error_mode="fast")
-        assert ax is not None
-        plt.close('all')
-
-    def test_detect_errors_legacy_parameter(self, simple_model, bounds_xy):
-        """Should accept legacy detect_errors parameter."""
-        import matplotlib.pyplot as plt
-
-        ax = simple_model.plot(axis="z", value=0, bounds=bounds_xy, detect_errors=True)
-        assert ax is not None
-        plt.close('all')
+    @pytest.mark.parametrize("option,value", [
+        ("error_mode", "fast"),
+        ("detect_errors", True),
+        ("error_layers", "lines"),
+        ("error_source", "validator"),
+        ("show_errors", True),
+        ("show_error_pixels", True),
+        ("show_error_lines", True),
+        ("overlap_color", "red"),
+        ("undefined_color", "orange"),
+        ("show_undefined_fill", True),
+        ("undefined_fill_color", "magenta"),
+        ("error_contour_style", "dashed"),
+    ])
+    def test_diagnostic_options_are_rejected(self, simple_model, bounds_xy,
+                                             option, value):
+        """Geometry plotting must not implicitly run diagnostic pipelines."""
+        with pytest.raises(TypeError, match="model.analysis"):
+            simple_model.plot(
+                axis="z", value=0, bounds=bounds_xy, **{option: value})
 
     def test_error_mode_filtered_exact_coverage_contract(self):
-        """Opt-in full error mode uses the exact-coverage diagnostic contract.
+        """The explicit exact-coverage API exposes its diagnostic contract.
 
         The boundary ambiguity filter may suppress provisional multi-coverage
         pixels, but the result must expose the coverage/component fields and

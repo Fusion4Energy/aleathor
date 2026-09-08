@@ -432,10 +432,9 @@ ath.plot_validation_overlay(ax, result, axis="z", value=0.0, legend=True)
 ```
 
 `plot_validation_overlay` projects each error point onto the slice plane and
-draws per-type markers. The `model.plot` argument `error_layers`
-(`"auto"`/`"pixels"`/`"lines"`/`"both"`) controls whether pixel-grid error
-contours, analytical error lines, or both are drawn, avoiding the double-line
-effect in `error_mode="full"`.
+draws per-type markers. Geometry rendering and diagnostics are separate:
+`model.plot` always uses the ordinary rendering grid, while analysis methods
+must be called explicitly.
 
 ### Validator-sourced error lines
 
@@ -448,17 +447,15 @@ result = model.analysis.validate_slice(axis="z", value=0.0,
                                        bounds=(-10, 10, -10, 10))
 lines = ath.validation_error_lines(result, axis="z", value=0.0)
 
-# Or let model.plot run the validator and draw them directly:
-model.plot(axis="z", value=0.0, bounds=(-10, 10, -10, 10),
-           error_mode="full", error_layers="lines", error_source="validator")
+# Draw the geometry and diagnostic result as two explicit steps:
+ax = model.plot(axis="z", value=0.0, bounds=(-10, 10, -10, 10))
+ath.plot_validation_error_lines(ax, result, axis="z", value=0.0)
 ```
 
-`error_source="grid"` (default) uses the C slice checker's analytical error
-lines; `error_source="validator"` runs `validate_slice` on the plane and
-reconstructs the error lines from its structured events: events are grouped by
-boundary curve (`curve_index`), ordered along the curve by its parameter `t`,
-and split into segments on parameter gaps. All undefined space is reported,
-including
+`validation_error_lines` reconstructs lines from structured validator events:
+events are grouped by boundary curve (`curve_index`), ordered along the curve
+by its parameter `t`, and split into segments on parameter gaps. All undefined
+space is reported, including
 the outer boundary of a graveyard-less model. To suppress exterior exits for
 such a model, call `validate_slice(..., allow_exterior_void=True)` yourself and
 draw with `plot_validation_error_lines(ax, result, axis=..., value=...)`, the
@@ -667,10 +664,6 @@ model.plot(
     contour_color: str = 'black',
     contour_width: float = 0.5,
     contour_style: str = 'solid',     # solid, dashed, dashdot, dotted, or tuple
-    overlap_color: str = 'red',
-    undefined_color: str = 'orange',
-    error_contour_style: str = 'dashed',
-    error_mode: str = "none",
     universe_depth: int = -1,
     title: str = None,                 # None uses automatic slice title
     save: str = None,                  # Save to file at the grid resolution
@@ -686,7 +679,11 @@ model.plot(
 ) -> Axes
 ```
 
-Plot geometry slice. If no plane is specified, defaults to `axis="z", value=0`. Returns the matplotlib `Axes`.
+Plot a geometry slice. If no plane is specified, defaults to
+`axis="z", value=0`. Returns the matplotlib `Axes`. This API does not run
+geometry diagnostics; use `model.analysis.coverage_grid`,
+`model.analysis.exact_coverage_grid`, or `model.analysis.validate_slice`
+explicitly and draw the result with the corresponding plotting helper.
 Use `title="..."` to override the automatic slice title, or `title=""` to suppress it.
 For raster exports, `save` preserves the requested `resolution` in the plotted
 slice rather than limiting it to the on-screen Matplotlib DPI.

@@ -1141,33 +1141,6 @@ def test_component_overlay_draws_one_marker_per_component(overlap_model):
     plt.close(fig)
 
 
-def test_error_layers_auto_full_uses_lines_not_pixels(gap_model):
-    # In full mode with error_layers="auto", pixel error contours are
-    # suppressed in favour of analytical error lines, so the two are not
-    # double-drawn. "both" should draw at least as many line collections.
-    fig_a, ax_a = plt.subplots()
-    gap_model.plot(axis="z", value=0.0, bounds=(-7, 7, -7, 7),
-                   error_mode="full", error_layers="auto", ax=ax_a)
-    n_auto = len(ax_a.collections)
-    plt.close(fig_a)
-
-    fig_b, ax_b = plt.subplots()
-    gap_model.plot(axis="z", value=0.0, bounds=(-7, 7, -7, 7),
-                   error_mode="full", error_layers="both", ax=ax_b)
-    n_both = len(ax_b.collections)
-    plt.close(fig_b)
-
-    assert n_both >= n_auto
-
-
-def test_invalid_error_layers_rejected(clean_model):
-    fig, ax = plt.subplots()
-    with pytest.raises(ValueError):
-        clean_model.plot(axis="z", value=0.0, bounds=(-7, 7, -7, 7),
-                         error_layers="nonsense", ax=ax)
-    plt.close(fig)
-
-
 # ---------------------------------------------------------------------------
 # Phase 5: error_lines reconstructed from validator events
 # ---------------------------------------------------------------------------
@@ -1259,12 +1232,15 @@ def test_validation_error_lines_accepts_raw_dict(overlap_model):
     assert len(lines) >= 1
 
 
-def test_plot_error_source_validator_draws_lines(overlap_model):
+def test_explicit_validator_overlay_draws_lines(overlap_model):
     from matplotlib.collections import LineCollection
     fig, ax = plt.subplots()
     overlap_model.plot(axis="z", value=0.0, bounds=(-10, 10, -10, 10),
-                       error_mode="full", error_layers="lines",
-                       error_source="validator", ax=ax)
+                       ax=ax)
+    result = overlap_model.analysis.validate_slice(
+        axis="z", value=0.0, bounds=(-10, 10, -10, 10))
+    ath.plot_validation_error_lines(
+        ax, result, axis="z", value=0.0)
     assert any(isinstance(c, LineCollection) for c in ax.collections)
     plt.close(fig)
 
@@ -1282,14 +1258,6 @@ def test_plot_transition_critical_findings_draws_boundary_markers():
     assert len(ax.collections) == 1
     assert len(ax.patches) == 1
     assert ax.collections[0].get_offsets().tolist() == [[1.25, -0.5]]
-    plt.close(fig)
-
-
-def test_plot_invalid_error_source_rejected(clean_model):
-    fig, ax = plt.subplots()
-    with pytest.raises(ValueError):
-        clean_model.plot(axis="z", value=0.0, bounds=(-7, 7, -7, 7),
-                         error_source="nonsense", ax=ax)
     plt.close(fig)
 
 

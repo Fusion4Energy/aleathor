@@ -382,11 +382,10 @@ static PyObject* compute_error_lines(alea_system_t* sys,
     }
 
     /* These grid-coverage slice-error checkers are deprecated in libalea in
-     * favour of alea_validate_geometry_slice. We retain them here because they
-     * emit analytical curve segments (smooth arcs/ellipses) for the
-     * error_mode="full" / error_source="grid" overlay; the validator-based
-     * replacement is available via error_source="validator". Suppress the
-     * deprecation notice for this intentional legacy use. */
+     * favour of alea_validate_geometry_slice. They remain behind the explicit
+     * exact_coverage_grid analysis API while callers migrate to the structured
+     * validator pipeline. Suppress the deprecation notice for this intentional
+     * legacy use. */
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"

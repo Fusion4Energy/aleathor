@@ -5554,7 +5554,6 @@ class Model:
              legend_ncol: Optional[int] = None,
              resolution: Union[int, Tuple[int, int]] = 1000,
              show_contours: bool = True,
-             error_mode: str = "none",
              universe_depth: int = -1,
              title: Optional[str] = None,
              save: Optional[str] = None,
@@ -5608,8 +5607,6 @@ class Model:
                 (e.g. ``resolution=200`` is equivalent to ``(200, 200)``); a
                 tuple is passed through as ``(h, v)``.
             show_contours: Draw cell/material boundary contours.
-            error_mode: Geometry diagnostic mode: ``"none"``, ``"fast"``, or
-                ``"full"``.
             universe_depth: Universe hierarchy depth. ``-1`` means innermost,
                 ``0`` means root only, positive values select that depth. If a
                 point has no cell exactly at the requested positive depth, the
@@ -5641,8 +5638,10 @@ class Model:
                 labels.
             label_margin: Minimum pixel margin from the grid edge for surface
                 labels.
-            **kwargs: Additional low-level plotting options such as
-                ``cmap``, ``contour_color``, and ``contour_width``.
+            **kwargs: Additional low-level rendering options such as
+                ``cmap``, ``contour_color``, and ``contour_width``. Geometry
+                diagnostics are computed separately through
+                ``model.analysis`` and drawn with dedicated overlay helpers.
 
         Returns:
             The matplotlib ``Axes`` containing the plot.
@@ -5671,7 +5670,6 @@ class Model:
             legend_ncol=legend_ncol,
             resolution=resolution,
             show_contours=show_contours,
-            error_mode=error_mode,
             universe_depth=universe_depth,
             title=title,
             save=save,

@@ -2541,14 +2541,6 @@ def plot(model: 'Model',
          contour_color: str = 'black',
          contour_width: float = 0.5,
          contour_style: str = 'solid',
-         overlap_color: str = 'red',
-         undefined_color: str = 'orange',
-         show_undefined_fill: bool = False,
-         undefined_fill_color: str = 'magenta',
-         error_contour_style: str = 'dashed',
-         error_mode: str = "none",
-         error_layers: str = "auto",
-         error_source: str = "grid",
          universe_depth: int = -1,
          title: Optional[str] = None,
          save: Optional[str] = None,
@@ -2607,37 +2599,6 @@ def plot(model: 'Model',
         contour_style: Line style for normal contours (``'solid'``,
             ``'dashed'``, ``'dashdot'``, ``'dotted'``, or any matplotlib
             linestyle).
-        overlap_color: Color for overlap-error contours (default ``'red'``).
-        undefined_color: Color for undefined-region contours (default
-            ``'orange'``).
-        show_undefined_fill: Outline undefined-fill regions (error code 3: a
-            fill/lattice container whose filling universe has no content
-            there; the pixel shows the container cell). Requires an
-            ``error_mode`` other than ``"none"``. Default off — models often
-            legitimately declare fills larger than their windows.
-        undefined_fill_color: Color for undefined-fill contours (default
-            ``'magenta'``).
-        error_contour_style: Line style for error contours: ``'dashed'`` or
-            ``'solid'``.
-        error_mode: Geometry diagnostic mode: ``"none"`` disables diagnostics,
-            ``"fast"`` uses fast coverage/error arrays, and ``"full"`` uses
-            exact coverage plus boundary filtering, component classification,
-            and analytical error lines.
-        error_layers: Which error layer(s) to draw, to avoid the double-line
-            effect of rendering both pixel and analytical errors. ``"auto"``
-            (default) draws pixel-error contours in ``"fast"`` mode and the
-            analytical/validator error lines in ``"full"`` mode. ``"pixels"``
-            forces the pixel-grid error contours, ``"lines"`` forces the
-            analytical error lines, and ``"both"`` draws both (debugging).
-        error_source: Source for the error *lines* layer: ``"grid"`` (default)
-            uses the C slice checker's analytical error lines; ``"validator"``
-            runs the transport-style geometry validator on the slice plane and
-            reconstructs the error lines from its structured events. Only
-            affects the lines layer (``error_layers`` selects which layers
-            draw); the pixel layer is unaffected. All undefined space (interior
-            gaps and exterior exits alike) is reported; to suppress exterior
-            exits for a graveyard-less model, call ``validate_slice`` directly
-            with ``allow_exterior_void=True`` and ``plot_validation_error_lines``.
         universe_depth: Universe hierarchy depth. ``-1`` selects the
             innermost/deepest cell at each pixel; ``0`` selects the root cell;
             positive values select that depth, falling back to the deepest
@@ -2656,7 +2617,10 @@ def plot(model: 'Model',
         overlay_label: Colorbar label for overlay
         contour_by: Which ID to use for contour boundaries: 'cell' (the
             default) or 'material'.
-        **kwargs: Additional low-level plotting options (e.g. cmap).
+        **kwargs: Additional low-level rendering options (e.g. ``cmap``).
+            Geometry diagnostics are intentionally not accepted here; compute
+            them through ``model.analysis`` and draw them with the dedicated
+            overlay helpers.
 
     Returns:
         Matplotlib axes
@@ -2665,38 +2629,22 @@ def plot(model: 'Model',
         raise ImportError("matplotlib is required for plotting. Install with: pip install matplotlib")
 
     model._ensure_sys()
-    if 'detect_errors' in kwargs:
-        detect_errors = kwargs.pop('detect_errors')
-        if detect_errors and error_mode == "none":
-            error_mode = "fast"
+
+    diagnostic_options = {
+        'detect_errors', 'error_mode', 'error_layers', 'error_source',
+        'show_errors', 'show_error_pixels', 'show_error_lines',
+        'overlap_color', 'undefined_color', 'show_undefined_fill',
+        'undefined_fill_color', 'error_contour_style',
+    }
+    supplied_diagnostic_options = diagnostic_options.intersection(kwargs)
+    if supplied_diagnostic_options:
+        names = ", ".join(sorted(supplied_diagnostic_options))
+        raise TypeError(
+            f"plot() no longer accepts geometry diagnostic option(s): {names}. "
+            "Use model.analysis and the diagnostic overlay helpers explicitly."
+        )
 
     color_by = _normalize_color_by(color_by)
-    if error_mode not in ("none", "fast", "full"):
-        raise ValueError("error_mode must be 'none', 'fast', or 'full'")
-    if error_layers not in ("auto", "pixels", "lines", "both"):
-        raise ValueError("error_layers must be 'auto', 'pixels', 'lines', or 'both'")
-    if error_source not in ("grid", "validator"):
-        raise ValueError("error_source must be 'grid' or 'validator'")
-
-    # Decide which error layer(s) to render. "auto" prefers pixel contours in
-    # fast mode and analytical error lines in full mode, so the two layers are
-    # not drawn on top of each other by default.
-    if error_layers == "auto":
-        show_error_pixels = error_mode == "fast"
-        show_error_lines = error_mode != "fast"
-    elif error_layers == "pixels":
-        show_error_pixels, show_error_lines = True, False
-    elif error_layers == "lines":
-        show_error_pixels, show_error_lines = False, True
-    else:  # "both"
-        show_error_pixels, show_error_lines = True, True
-
-    # When the lines come from the validator, suppress the grid checker's
-    # analytical lines (drawn inside plot_slice_filled) and draw the
-    # validator-reconstructed lines afterwards instead.
-    draw_grid_lines = show_error_lines and error_source == "grid"
-    draw_validator_lines = (show_error_lines and error_source == "validator"
-                            and error_mode != "none")
 
     # Default to z=0 if no plane specified
     has_axis = axis is not None or value is not None
@@ -2737,41 +2685,31 @@ def plot(model: 'Model',
                 f"resolution must be an int or (h, v) tuple, got {resolution!r}"
             )
 
-    # Rendering grids stay diagnostic-free.  Plot-level diagnostic requests
-    # are routed explicitly through the analysis API instead of changing the
-    # meaning and cost of model.slice.grid().
-    if error_mode == "none":
-        grid_query = model.slice.grid
-    elif error_mode == "fast":
-        grid_query = model.analysis.coverage_grid
-    else:
-        grid_query = model.analysis.exact_coverage_grid
-
     # Get grid data for the slice.
     if axis == 'z':
-        grid = grid_query(axis="z", value=value, bounds=bounds,
-                          resolution=resolution,
-                          universe_depth=universe_depth)
+        grid = model.slice.grid(axis="z", value=value, bounds=bounds,
+                                resolution=resolution,
+                                universe_depth=universe_depth)
         xlabel, ylabel = 'X', 'Y'
         auto_title = f'Z = {value}'
     elif axis == 'y':
-        grid = grid_query(axis="y", value=value, bounds=bounds,
-                          resolution=resolution,
-                          universe_depth=universe_depth)
+        grid = model.slice.grid(axis="y", value=value, bounds=bounds,
+                                resolution=resolution,
+                                universe_depth=universe_depth)
         xlabel, ylabel = 'X', 'Z'
         auto_title = f'Y = {value}'
     elif axis == 'x':
-        grid = grid_query(axis="x", value=value, bounds=bounds,
-                          resolution=resolution,
-                          universe_depth=universe_depth)
+        grid = model.slice.grid(axis="x", value=value, bounds=bounds,
+                                resolution=resolution,
+                                universe_depth=universe_depth)
         xlabel, ylabel = 'Y', 'Z'
         auto_title = f'X = {value}'
     elif origin is not None and normal is not None:
         if up is None:
             up = (0, 0, 1)
-        grid = grid_query(origin=origin, normal=normal, up=up,
-                          bounds=bounds, resolution=resolution,
-                          universe_depth=universe_depth)
+        grid = model.slice.grid(origin=origin, normal=normal, up=up,
+                                bounds=bounds, resolution=resolution,
+                                universe_depth=universe_depth)
         xlabel, ylabel = 'U', 'V'
         auto_title = f'Plane at {origin}'
     else:
@@ -2797,14 +2735,7 @@ def plot(model: 'Model',
         contour_color=contour_color,
         contour_width=contour_width,
         contour_style=contour_style,
-        overlap_color=overlap_color,
-        undefined_color=undefined_color,
-        show_undefined_fill=show_undefined_fill,
-        undefined_fill_color=undefined_fill_color,
-        error_contour_style=error_contour_style,
-        show_errors=error_mode != "none",
-        show_error_pixels=show_error_pixels,
-        show_error_lines=draw_grid_lines,
+        show_errors=False,
         title=auto_title if title is None else title,
         xlabel=xlabel,
         ylabel=ylabel,
@@ -2820,26 +2751,6 @@ def plot(model: 'Model',
         color_mapper=model_color_mapper(model),
         **kwargs
     )
-
-    # Validator-sourced error lines: run the geometry validator on this slice
-    # plane and reconstruct error lines from its structured events.
-    if draw_validator_lines:
-        if axis is not None:
-            val_result = model.analysis.validate_slice(
-                axis=axis, value=value, bounds=bounds)
-            plot_validation_error_lines(
-                ax, val_result, axis=axis, value=value,
-                overlap_color=overlap_color, undefined_color=undefined_color,
-                contour_width=contour_width,
-                error_contour_style=error_contour_style)
-        else:
-            val_result = model.analysis.validate_slice(
-                origin=origin, normal=normal, up=up, bounds=bounds)
-            plot_validation_error_lines(
-                ax, val_result, origin=origin, normal=normal, up=up,
-                overlap_color=overlap_color, undefined_color=undefined_color,
-                contour_width=contour_width,
-                error_contour_style=error_contour_style)
 
     if show_cell_labels or show_material_labels or show_surface_labels:
         if 'nx' in grid and 'ny' in grid:
