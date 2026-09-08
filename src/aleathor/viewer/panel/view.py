@@ -51,6 +51,7 @@ class PanelBokehView:
         self.status = None
         self.selection_text = None
         self.selection_bar = None
+        self.issue_navigator = None
         self.issues_workspace = None
         self.issues_panel = None
         self.legend_bar = None
@@ -152,8 +153,8 @@ class PanelBokehView:
         self._watch(self.vm, lambda _event: self.plot.sync_diagnostic_selection(),
                     ["diagnostic_selected_component_index",
                      "diagnostic_selected_critical_index"])
-        self._watch(self.vm, lambda _event: self.plot.focus_bounds(
-            self.vm.diagnostic_focus_bounds), "diagnostic_focus_revision")
+        self._watch(self.vm, self._diagnostic_focus_changed,
+                    "diagnostic_focus_revision")
 
         controls = build_controls(self)
         self._watch(
@@ -189,8 +190,40 @@ class PanelBokehView:
         self.rail = pn.Column(
             controls, css_classes=["aleathor-panel-rail"], width=290, min_width=0)
         status_row = pn.Row(self.status, sizing_mode="stretch_width", min_height=28)
+        issue_text = pn.pane.Markdown(
+            self.vm.diagnostic_navigator_text, sizing_mode="stretch_width",
+            min_width=180)
+        issue_previous = pn.widgets.Button(label="Previous issue", width=105)
+        issue_next = pn.widgets.Button(label="Next issue", width=88)
+        issue_context = pn.widgets.Button(label="Show context", width=105)
+        issue_overview = pn.widgets.Button(label="Check overview", width=115)
+        issue_previous.on_click(
+            lambda _event: self.vm.select_relative_diagnostic_result(-1))
+        issue_next.on_click(
+            lambda _event: self.vm.select_relative_diagnostic_result(1))
+        issue_context.on_click(lambda _event: self.vm.show_diagnostic_context())
+        issue_overview.on_click(lambda _event: self.vm.show_diagnostic_overview())
+
+        def update_issue_navigator(_event=None):
+            visible = bool(self.vm.diagnostic_navigator_text)
+            self.issue_navigator.visible = visible
+            issue_text.object = self.vm.diagnostic_navigator_text
+            disabled = bool(
+                self.vm.diagnostic_stale or self.vm.diagnostic_running or
+                self.vm.is_rendering)
+            for button in (issue_previous, issue_next, issue_context, issue_overview):
+                button.disabled = disabled
+
+        self.issue_navigator = pn.FlexBox(
+            issue_text, issue_previous, issue_next, issue_context, issue_overview,
+            flex_wrap="wrap", gap="6px", align_items="center",
+            css_classes=["aleathor-issue-navigator"], sizing_mode="stretch_width")
+        self._watch(self.vm, update_issue_navigator,
+                    ["diagnostic_navigator_text", "diagnostic_stale",
+                     "diagnostic_running", "is_rendering"])
+        update_issue_navigator()
         self.stage = pn.Column(
-            self.plot_pane, status_row,
+            self.plot_pane, status_row, self.issue_navigator,
             css_classes=["aleathor-panel-stage"], sizing_mode="stretch_width", min_width=0)
         # Construct the fullscreen sizing chain before registering callbacks
         # so every browser transition can update the same scoped models.
@@ -426,6 +459,11 @@ if (root && !root.dataset.aleathorFullscreenListener) {
                                     self.vm.deep_diagnostic_grid,
                                     self.vm.transition_diagnostic_report,
                                     self.vm.diagnostic_finding_filter)
+
+    def _diagnostic_focus_changed(self, _event):
+        bounds = self.vm.diagnostic_focus_bounds
+        self.plot.focus_bounds(bounds)
+        self.vm.render_diagnostic_focus()
 
     def _reset_legend_page(self):
         self._legend_page = 0

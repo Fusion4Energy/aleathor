@@ -1586,6 +1586,123 @@ def test_bounded_viewer_diagnostics_require_an_explicit_gap_domain():
     assert session._diagnostic_required_domain(session.committed_config) == (-9.0, 9.0, -8.0, 8.0)
 
 
+def test_geometry_checks_survive_framing_changes_and_can_be_restored(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(24, 24)))
+    session.apply(record_history=False)
+    session.run_bounded_diagnostics()
+    check_id = session.diagnostic_active_check_id
+    report = session.diagnostic_report
+
+    session.zoom(0.5)
+    session.apply(record_history=False)
+
+    assert session.diagnostic_active_check_id == check_id
+    assert session.diagnostic_report is report
+    assert session.diagnostic_checks[0].inspection_bounds == session.committed_config.bounds
+
+    session.step_slice(1)
+
+    assert session.diagnostic_active_check_id == ""
+    assert session.diagnostic_report is None
+    assert session.diagnostic_checks[0].diagnostic_report is report
+
+    session.step_slice(-1)
+
+    assert session.diagnostic_active_check_id == check_id
+    assert session.diagnostic_report is report
+    assert session.viewer.plane == session.diagnostic_checks[0].config.plane
+
+    session.activate_diagnostic_check("")
+    session.apply(record_history=False)
+
+    assert session.diagnostic_active_check_id == ""
+    assert session.diagnostic_report is None
+
+
+def test_geometry_issue_focus_commits_a_real_rendered_view():
+    import aleathor as ath
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    model = ath.Model("focus issue")
+    outer = ath.Sphere(0, 0, 0, radius=5.0)
+    inner = ath.Sphere(0, 0, 0, radius=2.0)
+    model.add_cell(region=-outer, material=1, density=1.0)
+    model.add_cell(region=-inner, material=2, density=1.0)
+    session = SliceSession(SliceViewer(model, pixel_size=(24, 24)))
+    session.apply(record_history=False)
+    session.run_bounded_diagnostics()
+    report = session.diagnostic_report
+    checked_bounds = session.diagnostic_checks[0].config.bounds
+    checked_quality = session.diagnostic_checks[0].quality
+    overlap_index = next(
+        index for index, item in enumerate(report["components"])
+        if item["category"] == "overlap")
+
+    session.select_diagnostic_result("coverage", overlap_index, focus=True)
+    focus_bounds = session.diagnostic_focus_bounds
+    session.render_diagnostic_focus()
+
+    assert session.committed_config.bounds == pytest.approx(focus_bounds)
+    assert session.render_result.extent == pytest.approx(focus_bounds)
+    assert session.diagnostic_report is report
+    assert session.diagnostic_checks[0].inspection_bounds == pytest.approx(
+        focus_bounds)
+    session.diagnostic_quality = "Fast"
+    assert session._arrangement_work()[0].bounds == checked_bounds
+    receipt = session.diagnostic_receipt()
+    assert receipt["view"]["bounds"] == list(checked_bounds)
+    assert receipt["quality"] == checked_quality
+
+
+def test_failed_recheck_restores_the_previous_completed_check(
+        simple_model, monkeypatch):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(24, 24)))
+    session.apply(record_history=False)
+    session.run_bounded_diagnostics()
+    check_id = session.diagnostic_active_check_id
+    report = session.diagnostic_report
+    summary = session.diagnostic_summary_text
+    monkeypatch.setattr(
+        session, "_compute_bounded_diagnostics",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(ValueError("boom")))
+
+    session.run_bounded_diagnostics()
+
+    assert session.diagnostic_active_check_id == check_id
+    assert session.diagnostic_report is report
+    assert session.diagnostic_summary_text == summary
+    assert session.status_text == "Bounded diagnostics failed: boom"
+
+
+def test_retained_check_grid_budget_keeps_compact_finding_evidence(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(24, 24)))
+    session.diagnostic_retained_grid_bytes = 0
+    session.apply(record_history=False)
+    session.run_bounded_diagnostics()
+    first = session.diagnostic_checks[0]
+    first_report = first.diagnostic_report
+
+    session.run_bounded_diagnostics()
+
+    assert first.heavy_data_evicted is True
+    assert first.diagnostic_report is first_report
+    assert "cell_ids" not in first.diagnostic_grid
+    assert session._grid_coordinates(first.diagnostic_grid) == (
+        -10.0, 10.0, -10.0, 10.0, 24, 24)
+    assert "compact evidence" in " ".join(session.diagnostic_check_choices())
+
+
 def test_bounded_viewer_diagnostics_cap_the_fast_grid(simple_model):
     from aleathor.viewer import SliceViewer
     from aleathor.viewer.panel.session import SliceSession
