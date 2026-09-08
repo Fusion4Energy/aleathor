@@ -37,7 +37,6 @@ class SliceViewer:
         ray_rows: int = 200,
         ray_max_segments: int = 0,
         ray_validation: str = "none",
-        error_mode: str = "none",
         label_by: str = "none",
         label_min_pixels: int = 100,
         show_surface_labels: bool = False,
@@ -78,7 +77,6 @@ class SliceViewer:
             ray_rows=ray_rows,
             ray_max_segments=ray_max_segments,
             ray_validation=ray_validation,
-            error_mode=error_mode,
             label_by=label_by,
             label_min_pixels=label_min_pixels,
             show_surface_labels=show_surface_labels,
@@ -229,12 +227,6 @@ class SliceViewer:
 
     def set_universe_depth(self, universe_depth: int):
         self.state.universe_depth = int(universe_depth)
-        return self.refresh()
-
-    def set_error_mode(self, error_mode: str):
-        if error_mode not in ("none", "fast", "full"):
-            raise ValueError("error_mode must be 'none', 'fast', or 'full'")
-        self.state.error_mode = error_mode
         return self.refresh()
 
     def inspect(self, u: float, v: float):

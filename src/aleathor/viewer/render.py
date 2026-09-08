@@ -31,7 +31,6 @@ class RenderRequest:
     ray_rows: int = 200
     ray_max_segments: int = 0
     ray_validation: str = "none"
-    error_mode: str = "none"
     show_contours: bool = True
     contour_mode: str = "auto"
     label_by: str = "none"
@@ -90,8 +89,6 @@ class SliceRenderService:
         phase_started = perf_counter()
         image, legend = self.color_mapper.map_grid(
             self.model, grid, color_by=request.color_by)
-        if request.error_mode != "none":
-            image = self.color_mapper.apply_errors(image, grid)
         color_s = perf_counter() - phase_started
         grid_ref = self.cache.put(grid)
         contour_segments = []
@@ -172,7 +169,6 @@ class SliceRenderService:
                 bounds=request.bounds,
                 resolution=resolution,
                 universe_depth=request.universe_depth,
-                error_mode=request.error_mode,
             ), []
         if plane.origin is None or plane.normal is None:
             raise ValueError("arbitrary render request requires origin and normal")
@@ -183,7 +179,6 @@ class SliceRenderService:
             bounds=request.bounds,
             resolution=resolution,
             universe_depth=request.universe_depth,
-            error_mode=request.error_mode,
         ), []
 
 

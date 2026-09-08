@@ -645,7 +645,7 @@ def test_view_config_round_trip_captures_every_render_field(simple_model):
         simple_model, axis="y", value=2.5, bounds=(-4, 8, -3, 5), pixel_size=(17, 11),
         color_by="density", line_by="fill", universe_depth=3,
         render_method="ray", ray_rows=9, ray_max_segments=7,
-        ray_validation="fast_bidirectional", error_mode="fast", label_by="material",
+        ray_validation="fast_bidirectional", label_by="material",
         label_min_pixels=23, show_surface_labels=True,
         surface_label_method="boundary", label_font_size=12)
     config = ViewConfig.from_viewer(
@@ -666,7 +666,6 @@ def test_view_config_round_trip_captures_every_render_field(simple_model):
     assert request.ray_rows == restored.ray_rows
     assert request.ray_max_segments == restored.ray_max_segments
     assert request.ray_validation == restored.ray_validation
-    assert request.error_mode == restored.error_mode
     assert request.show_contours == restored.show_contours
     assert request.label_by == restored.label_by
     assert request.label_min_pixels == restored.label_min_pixels

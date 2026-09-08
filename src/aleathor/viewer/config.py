@@ -26,7 +26,6 @@ _COLOR_FIELDS = frozenset((
 _LINE_FIELDS = frozenset(("cell", "material", "universe", "fill"))
 _RENDER_METHODS = frozenset(("grid", "ray"))
 _RAY_VALIDATIONS = frozenset(("none", "fast_bidirectional"))
-_ERROR_MODES = frozenset(("none", "fast", "full"))
 _LABEL_FIELDS = frozenset(("none", "cell", "material"))
 _SURFACE_LABEL_METHODS = frozenset(("curves", "sparse", "boundary"))
 _FILTER_CATEGORIES = frozenset(("Cell", "Material", "Universe"))
@@ -117,7 +116,6 @@ class ViewConfig:
     ray_rows: int
     ray_max_segments: int
     ray_validation: str
-    error_mode: str
     show_contours: bool
     label_by: str
     label_min_pixels: int
@@ -163,8 +161,6 @@ class ViewConfig:
             raise ValueError("render_method must be 'grid' or 'ray'")
         if self.ray_validation not in _RAY_VALIDATIONS:
             raise ValueError("unsupported ray_validation mode")
-        if self.error_mode not in _ERROR_MODES:
-            raise ValueError("unsupported error mode")
         if self.label_by not in _LABEL_FIELDS:
             raise ValueError("unsupported label category")
         if self.surface_label_method not in _SURFACE_LABEL_METHODS:
@@ -212,7 +208,6 @@ class ViewConfig:
             ray_rows=state.ray_rows,
             ray_max_segments=state.ray_max_segments,
             ray_validation=state.ray_validation,
-            error_mode=state.error_mode,
             show_contours=state.show_contours,
             label_by=state.label_by,
             label_min_pixels=state.label_min_pixels,
@@ -237,7 +232,6 @@ class ViewConfig:
         state.ray_rows = self.ray_rows
         state.ray_max_segments = self.ray_max_segments
         state.ray_validation = self.ray_validation
-        state.error_mode = self.error_mode
         state.show_contours = self.show_contours
         state.label_by = self.label_by
         state.label_min_pixels = self.label_min_pixels
@@ -259,7 +253,6 @@ class ViewConfig:
             ray_rows=self.ray_rows,
             ray_max_segments=self.ray_max_segments,
             ray_validation=self.ray_validation,
-            error_mode=self.error_mode,
             show_contours=self.show_contours,
             label_by=self.label_by,
             label_min_pixels=self.label_min_pixels,
@@ -294,7 +287,6 @@ class ViewConfig:
                 "ray_rows": self.ray_rows,
                 "ray_max_segments": self.ray_max_segments,
                 "ray_validation": self.ray_validation,
-                "error_mode": self.error_mode,
                 "show_contours": self.show_contours,
                 "label_by": self.label_by,
                 "label_min_pixels": self.label_min_pixels,
@@ -357,7 +349,6 @@ class ViewConfig:
             ray_rows=configuration.get("ray_rows", defaults.ray_rows),
             ray_max_segments=configuration.get("ray_max_segments", defaults.ray_max_segments),
             ray_validation=configuration.get("ray_validation", defaults.ray_validation),
-            error_mode=configuration.get("error_mode", defaults.error_mode),
             show_contours=configuration.get("show_contours", defaults.show_contours),
             label_by=configuration.get("label_by", defaults.label_by),
             label_min_pixels=configuration.get("label_min_pixels", defaults.label_min_pixels),

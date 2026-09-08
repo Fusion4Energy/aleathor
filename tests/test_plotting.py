@@ -995,11 +995,11 @@ class TestModelPlot:
         common = dict(axis="z", value=0, bounds=(-10, 10, -10, 10),
                       resolution=(80, 80))
 
-        fast = m.slice.grid(**common, error_mode="fast")
+        fast = m.analysis.coverage_grid(**common)
         assert 1 not in set(fast["errors"]), \
             "fast per-pixel pass should miss the nested overlap"
 
-        thorough = m.slice.grid(**common, error_mode="full")
+        thorough = m.analysis.exact_coverage_grid(**common)
         assert "coverage" in thorough
         assert "secondary_cell_ids" in thorough
         assert "error_components" in thorough

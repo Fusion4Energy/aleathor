@@ -32,7 +32,6 @@ class ViewerState:
     ray_rows: int = 200
     ray_max_segments: int = 0
     ray_validation: str = "none"
-    error_mode: str = "none"
     show_contours: bool = True
     label_by: str = "none"
     label_min_pixels: int = 100

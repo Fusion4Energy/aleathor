@@ -375,7 +375,6 @@ class SliceSession(param.Parameterized):
             ray_max_segments=self.ray_max_segments,
             ray_validation=("fast_bidirectional"
                             if self.ray_validation == "Fast bidirectional (experimental)" else "none"),
-            error_mode=current.error_mode,
             show_contours=current.show_contours,
             label_by=self.label_by,
             label_min_pixels=self.label_min_pixels,
@@ -2171,20 +2170,15 @@ class SliceSession(param.Parameterized):
 
     def _diagnostic_fast_grid(self, config: ViewConfig, resolution):
         """Sample exactly the committed plane at the displayed resolution."""
-        return self._diagnostic_grid(config, resolution, error_mode="fast")
-
-    def _diagnostic_grid(self, config: ViewConfig, resolution, *, error_mode: str):
-        """Sample exactly the committed plane using a bounded diagnostic mode."""
         plane = config.plane
         if plane.axis is not None:
-            return self.viewer.model.slice.grid(
+            return self.viewer.model.analysis.coverage_grid(
                 axis=plane.axis, value=plane.value, bounds=config.bounds,
-                resolution=resolution, universe_depth=config.universe_depth,
-                error_mode=error_mode)
-        return self.viewer.model.slice.grid(
+                resolution=resolution, universe_depth=config.universe_depth)
+        return self.viewer.model.analysis.coverage_grid(
             origin=plane.origin, normal=plane.normal, up=plane.up,
             bounds=config.bounds, resolution=resolution,
-            universe_depth=config.universe_depth, error_mode=error_mode)
+            universe_depth=config.universe_depth)
 
     def _diagnostic_resolution(self, display_resolution):
         """Cap fast diagnostic sampling without changing the displayed image."""

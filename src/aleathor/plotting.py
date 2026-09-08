@@ -2737,31 +2737,41 @@ def plot(model: 'Model',
                 f"resolution must be an int or (h, v) tuple, got {resolution!r}"
             )
 
+    # Rendering grids stay diagnostic-free.  Plot-level diagnostic requests
+    # are routed explicitly through the analysis API instead of changing the
+    # meaning and cost of model.slice.grid().
+    if error_mode == "none":
+        grid_query = model.slice.grid
+    elif error_mode == "fast":
+        grid_query = model.analysis.coverage_grid
+    else:
+        grid_query = model.analysis.exact_coverage_grid
+
     # Get grid data for the slice.
     if axis == 'z':
-        grid = model.slice.grid(axis="z", value=value, bounds=bounds, resolution=resolution,
-                                universe_depth=universe_depth,
-                                error_mode=error_mode)
+        grid = grid_query(axis="z", value=value, bounds=bounds,
+                          resolution=resolution,
+                          universe_depth=universe_depth)
         xlabel, ylabel = 'X', 'Y'
         auto_title = f'Z = {value}'
     elif axis == 'y':
-        grid = model.slice.grid(axis="y", value=value, bounds=bounds, resolution=resolution,
-                                universe_depth=universe_depth,
-                                error_mode=error_mode)
+        grid = grid_query(axis="y", value=value, bounds=bounds,
+                          resolution=resolution,
+                          universe_depth=universe_depth)
         xlabel, ylabel = 'X', 'Z'
         auto_title = f'Y = {value}'
     elif axis == 'x':
-        grid = model.slice.grid(axis="x", value=value, bounds=bounds, resolution=resolution,
-                                universe_depth=universe_depth,
-                                error_mode=error_mode)
+        grid = grid_query(axis="x", value=value, bounds=bounds,
+                          resolution=resolution,
+                          universe_depth=universe_depth)
         xlabel, ylabel = 'Y', 'Z'
         auto_title = f'X = {value}'
     elif origin is not None and normal is not None:
         if up is None:
             up = (0, 0, 1)
-        grid = model.slice.grid(origin=origin, normal=normal, up=up, bounds=bounds, resolution=resolution,
-                                universe_depth=universe_depth,
-                                error_mode=error_mode)
+        grid = grid_query(origin=origin, normal=normal, up=up,
+                          bounds=bounds, resolution=resolution,
+                          universe_depth=universe_depth)
         xlabel, ylabel = 'U', 'V'
         auto_title = f'Plane at {origin}'
     else:

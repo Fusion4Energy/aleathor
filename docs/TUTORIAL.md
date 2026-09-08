@@ -339,15 +339,15 @@ for c1, c2 in model.analysis.find_overlaps():
 Slice-level checks can mark overlap or undefined pixels:
 
 ```python
-grid = model.slice.grid(
+grid = model.analysis.coverage_grid(
     axis="z",
     value=0,
     bounds=(-10, 10, -10, 10),
     resolution=(200, 200),
-    error_mode="fast",
 )
 
-errors = model.slice.check_overlaps(grid)
+refined = model.slice.refine_tile_coverage(grid)
+report = model.slice.diagnostic_components(refined)
 ```
 
 ## 12. Mesh Sampling And Export

@@ -195,7 +195,7 @@ class TestVoidRegions:
 
 
 class TestGridNewParameters:
-    """Tests for new grid parameters (universe_depth, error_mode)."""
+    """Tests for rendering and diagnostic grid separation."""
 
     def test_universe_depth_parameter(self, simple_model, bounds_xy):
         """Should accept universe_depth parameter."""
@@ -209,34 +209,36 @@ class TestGridNewParameters:
                                                  universe_depth=0)
         assert 'cell_ids' in result
 
-    def test_error_mode_returns_errors_array(self, simple_model, bounds_xy):
-        """Should return errors array when error_mode="fast"."""
-        result = simple_model.slice.grid(axis="z", value=0, bounds=bounds_xy, resolution=(10, 10),
-                                                 error_mode="fast")
+    def test_analysis_coverage_grid_returns_errors_array(self, simple_model,
+                                                         bounds_xy):
+        result = simple_model.analysis.coverage_grid(
+            axis="z", value=0, bounds=bounds_xy, resolution=(10, 10))
         assert 'errors' in result
         assert len(result['errors']) == 10 * 10
         assert isinstance(result['errors'], np.ndarray)
 
-    def test_error_mode_false_no_errors_array(self, simple_model, bounds_xy):
-        """Should not return errors array when error_mode="none"."""
-        result = simple_model.slice.grid(axis="z", value=0, bounds=bounds_xy, resolution=(10, 10),
-                                                 error_mode="none")
-        # errors key may or may not be present when error_mode="none"
-        # If present, it should be all zeros or not meaningful
+    def test_render_grid_does_not_return_diagnostic_arrays(self, simple_model,
+                                                           bounds_xy):
+        result = simple_model.slice.grid(
+            axis="z", value=0, bounds=bounds_xy, resolution=(10, 10))
+        assert 'errors' not in result
+        assert 'coverage' not in result
 
     def test_y_grid_with_new_params(self, simple_model):
         """Y grid should accept new parameters."""
         bounds = (-10, 10, -10, 10)
-        result = simple_model.slice.grid(axis="y", value=0, bounds=bounds, resolution=(10, 10),
-                                                 universe_depth=-1, error_mode="fast")
+        result = simple_model.analysis.coverage_grid(
+            axis="y", value=0, bounds=bounds, resolution=(10, 10),
+            universe_depth=-1)
         assert 'cell_ids' in result
         assert 'errors' in result
 
     def test_x_grid_with_new_params(self, simple_model):
         """X grid should accept new parameters."""
         bounds = (-10, 10, -10, 10)
-        result = simple_model.slice.grid(axis="x", value=0, bounds=bounds, resolution=(10, 10),
-                                                 universe_depth=-1, error_mode="fast")
+        result = simple_model.analysis.coverage_grid(
+            axis="x", value=0, bounds=bounds, resolution=(10, 10),
+            universe_depth=-1)
         assert 'cell_ids' in result
         assert 'errors' in result
 
@@ -246,7 +248,8 @@ class TestGridNewParameters:
         normal = (1, 0, 0)
         up = (0, 0, 1)
         bounds = (-10, 10, -10, 10)
-        result = simple_model.slice.grid(origin=origin, normal=normal, up=up, bounds=bounds, resolution=(10, 10),
-                                               universe_depth=-1, error_mode="fast")
+        result = simple_model.analysis.coverage_grid(
+            origin=origin, normal=normal, up=up, bounds=bounds,
+            resolution=(10, 10), universe_depth=-1)
         assert 'cell_ids' in result
         assert 'errors' in result
