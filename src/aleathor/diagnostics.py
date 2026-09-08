@@ -28,13 +28,47 @@ def _finding_kind(finding: Mapping[str, Any]) -> str:
     return "transition"
 
 
-def _critical_identity(finding: Mapping[str, Any]) -> tuple[Any, ...]:
-    """Collapse repeated witnesses without depending on floating-point position."""
+def critical_owner_identity(finding: Mapping[str, Any]) -> tuple[Any, ...]:
+    """Return the bounded after-side ownership evidence in stable order."""
+    owners = []
+    for value in finding.get("owner_cell_ids", ()) or ():
+        try:
+            owners.append(int(value))
+        except (TypeError, ValueError):
+            owners.append(str(value))
+    try:
+        count = int(finding.get("after_owner_count", len(owners)) or 0)
+    except (TypeError, ValueError):
+        count = -1
+    return (
+        tuple(sorted(set(owners), key=lambda value: (str(type(value)), value))),
+        count,
+        bool(finding.get("owner_evidence_truncated", False)),
+    )
+
+
+def critical_evidence_identity(
+        finding: Mapping[str, Any]) -> tuple[Any, ...]:
+    """Collapse repeated witnesses without losing ownership or placement."""
     return tuple(finding.get(name) for name in (
         "category", "subtype", "kind", "universe_id", "current_cell_id",
         "after_cell_id", "primary_surface_id", "source_surface_id",
         "connecting_surface_id", "source_occurrence_key",
-        "source_universe_occurrence_key"))
+        "source_universe_occurrence_key")) + critical_owner_identity(finding) + (
+            bool(finding.get("complete", True)),
+            str(finding.get("evidence_level", "")),
+        )
+
+
+def critical_family_identity(
+        finding: Mapping[str, Any]) -> tuple[Any, ...]:
+    """Group related evidence for browsing without claiming connectivity."""
+    return tuple(finding.get(name) for name in (
+        "category", "subtype", "kind", "universe_id", "current_cell_id",
+        "after_cell_id", "primary_surface_id", "source_surface_id",
+        "connecting_surface_id")) + critical_owner_identity(finding) + (
+            _finding_kind(finding),
+        )
 
 
 def slice_diagnostic_certification(
@@ -67,7 +101,7 @@ def slice_diagnostic_certification(
         counts[kind] += 1
     groups: dict[tuple[Any, ...], Mapping[str, Any]] = {}
     for finding in critical_findings:
-        groups.setdefault(_critical_identity(finding), finding)
+        groups.setdefault(critical_evidence_identity(finding), finding)
     for finding in groups.values():
         counts[_finding_kind(finding)] += 1
 

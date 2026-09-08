@@ -18,7 +18,8 @@ import panel as pn
 from ...diagnostics import slice_diagnostic_certification
 from .geometry import axis_basis_for_manual, axis_rotation_plane
 from .presentation import (basis_text, diagnostic_header_text,
-                           diagnostic_result_catalog)
+                           diagnostic_result_catalog,
+                           diagnostic_row_contains)
 
 
 class SliceControls:
@@ -270,6 +271,11 @@ class SliceControls:
         cancel = pn.widgets.Button(label="Cancel", width=72, disabled=True)
         previous = pn.widgets.Button(label="Previous", width=86, disabled=True)
         next_result = pn.widgets.Button(label="Next", width=64, disabled=True)
+        sample_previous = pn.widgets.Button(label="Previous sample", width=120,
+                                            disabled=True)
+        sample_next = pn.widgets.Button(label="Next sample", width=100,
+                                        disabled=True)
+        sample_status = pn.pane.Markdown(visible=False, min_width=180)
         clear = pn.widgets.Button(label="Clear geometry results")
         check_selector = pn.widgets.Select(
             label="Retained checks", options=vm.diagnostic_check_choices(),
@@ -284,6 +290,9 @@ class SliceControls:
         expanded = pn.widgets.Toggle(label="▸ Geometry issues", value=False, width=150)
         show_on_plot = pn.widgets.Toggle(
             label="Show on plot", value=True, width=105, color="default")
+        show_all_evidence = pn.widgets.Toggle(
+            label="Show all evidence", value=False, width=135,
+            color="default")
         header_status = pn.pane.Markdown(
             diagnostic_header_text(
                 vm.diagnostic_report, vm.transition_diagnostic_report,
@@ -507,8 +516,12 @@ if (navigator.clipboard && window.isSecureContext) {
         def update_overlay_visibility(event):
             self.view.plot.set_diagnostics_visible(bool(event.new))
 
+        def update_all_evidence_visibility(event):
+            self.view.plot.set_all_diagnostics_visible(bool(event.new))
+
         self._watch(expanded, update_expansion, "value")
         self._watch(show_on_plot, update_overlay_visibility, "value")
+        self._watch(show_all_evidence, update_all_evidence_visibility, "value")
 
         def update_selected_actions(_event=None):
             evidence_text.value = vm.diagnostic_selected_evidence_text
@@ -529,9 +542,12 @@ if (navigator.clipboard && window.isSecureContext) {
             run.color = (
                 "primary" if action["action"] in {"verify", "resume"}
                 else "warning")
+            cancel.visible = bool(
+                vm.diagnostic_running and action["action"] == "running")
 
         self._watch(vm, update_primary_action,
                     ["diagnostic_running", "diagnostic_stale",
+                     "diagnostic_execution_state",
                      "transition_diagnostic_report"])
         update_primary_action()
 
@@ -590,19 +606,29 @@ if (navigator.clipboard && window.isSecureContext) {
             selected = (("coverage", vm.diagnostic_selected_component_index)
                         if vm.diagnostic_selected_component_index >= 0 else
                         ("critical", vm.diagnostic_selected_critical_index))
-            for key, button in result_buttons.items():
-                button.color = "primary" if key == selected else "default"
+            for key, (button, row) in result_buttons.items():
+                button.color = (
+                    "primary" if diagnostic_row_contains(row, selected)
+                    else "default")
             rows = page_state["rows"]
             selected_index = next((index for index, row in enumerate(rows)
-                                   if (row["source"], row["index"]) == selected),
+                                   if diagnostic_row_contains(row, selected)),
                                   None)
             previous.disabled = bool(
-                vm.diagnostic_running or vm.diagnostic_stale or
-                selected_index in (None, 0))
+                vm.diagnostic_stale or selected_index in (None, 0))
             next_result.disabled = bool(
-                vm.diagnostic_running or vm.diagnostic_stale or
-                not rows or (selected_index is not None and
-                             selected_index >= len(rows) - 1))
+                vm.diagnostic_stale or not rows or
+                (selected_index is not None and selected_index >= len(rows) - 1))
+            navigation = vm.diagnostic_sample_navigation()
+            sample_status.object = navigation["label"]
+            sample_status.visible = navigation["count"] > 1
+            sample_previous.visible = navigation["count"] > 1
+            sample_next.visible = navigation["count"] > 1
+            sample_previous.disabled = bool(
+                vm.diagnostic_stale or navigation["position"] <= 0)
+            sample_next.disabled = bool(
+                vm.diagnostic_stale or navigation["count"] < 2 or
+                navigation["position"] >= navigation["count"] - 1)
 
         def render_result_page():
             rows = page_state["rows"]
@@ -620,7 +646,7 @@ if (navigator.clipboard && window.isSecureContext) {
                                 index=row["index"]:
                                 vm.select_diagnostic_result(
                                     source, index, focus=True))
-                result_buttons[(row["source"], row["index"])] = button
+                result_buttons[(row["source"], row["index"])] = (button, row)
                 objects.append(button)
             results.objects = objects or [
                 pn.pane.Markdown("No findings match the current filter.")]
@@ -639,23 +665,27 @@ if (navigator.clipboard && window.isSecureContext) {
             rows = catalog["rows"]
             page_state["rows"] = rows
             focus_first.disabled = bool(
-                vm.diagnostic_running or vm.diagnostic_stale or not rows)
+                vm.diagnostic_stale or not rows)
             selected = (("coverage", vm.diagnostic_selected_component_index)
                         if vm.diagnostic_selected_component_index >= 0 else
                         ("critical", vm.diagnostic_selected_critical_index))
             selected_index = next((index for index, row in enumerate(rows)
-                                   if (row["source"], row["index"]) == selected),
+                                   if diagnostic_row_contains(row, selected)),
                                   None)
             if selected_index is not None:
                 page_state["index"] = selected_index // page_size
             if catalog["omitted"]:
                 results_header.object = (
-                    "Retaining **{} of {}** grouped results; {} omitted by the "
+                    "Showing **{} of {}** related finding families; {} omitted "
+                    "by the "
                     "configured viewer cap.".format(
                         len(rows), catalog["total"], catalog["omitted"]))
             else:
-                results_header.object = "**{}** grouped result(s).".format(
-                    catalog["total"])
+                results_header.object = (
+                    "**{}** related finding family(s) · **{}** evidence "
+                    "group(s) · **{}** retained boundary sample(s)."
+                    .format(catalog["total"], catalog["evidence_group_count"],
+                            catalog["retained_sample_count"]))
             render_result_page()
 
         def select_relative(change):
@@ -666,7 +696,7 @@ if (navigator.clipboard && window.isSecureContext) {
                         if vm.diagnostic_selected_component_index >= 0 else
                         ("critical", vm.diagnostic_selected_critical_index))
             current = next((index for index, row in enumerate(rows)
-                            if (row["source"], row["index"]) == selected), -1)
+                            if diagnostic_row_contains(row, selected)), -1)
             target = min(max(current + change, 0), len(rows) - 1)
             row = rows[target]
             page_state["index"] = target // page_size
@@ -679,6 +709,10 @@ if (navigator.clipboard && window.isSecureContext) {
 
         previous.on_click(lambda _event: select_relative(-1))
         next_result.on_click(lambda _event: select_relative(1))
+        sample_previous.on_click(
+            lambda _event: vm.select_relative_diagnostic_sample(-1))
+        sample_next.on_click(
+            lambda _event: vm.select_relative_diagnostic_sample(1))
         page_previous.on_click(lambda _event: change_page(-1))
         page_next.on_click(lambda _event: change_page(1))
 
@@ -739,7 +773,9 @@ if (navigator.clipboard && window.isSecureContext) {
             _number_widget(vm, "diagnostic_verification_batches", "Batch-count cap (0 = unlimited)"),
             _number_widget(vm, "diagnostic_critical_tile_span", "Maximum critical tile span"),
             _number_widget(vm, "diagnostic_arrangement_tile_span", "Full-view arrangement page span"),
-            _number_widget(vm, "diagnostic_arrangement_batches", "Full-view batches per action (0 = unlimited)"),
+            _number_widget(
+                vm, "diagnostic_arrangement_batches",
+                "Saved run limit (0 = continuous)"),
             _number_widget(vm, "diagnostic_arrangement_subdivision_depth", "Full-view subdivision depth"),
             _number_widget(vm, "diagnostic_max_curves_per_tile", "Curves per critical tile"),
             _number_widget(vm, "diagnostic_critical_scratch_bytes", "Critical scratch bytes"),
@@ -797,6 +833,8 @@ if (navigator.clipboard && window.isSecureContext) {
         selected_detail = pn.Column(
             pn.pane.Markdown("#### Verdict"), summary,
             pn.pane.Markdown("#### Selected issue"), detail,
+            pn.FlexBox(sample_status, sample_previous, sample_next,
+                       flex_wrap="wrap", gap="6px", align_items="center"),
             review_status,
             pn.Row(verify_area, deep, recheck),
             followup_text, selected_actions,
@@ -826,7 +864,8 @@ if (navigator.clipboard && window.isSecureContext) {
             css_classes=["aleathor-issues-body"])
         header = pn.FlexBox(
             expanded, header_status, run, cancel, previous, next_result,
-            show_on_plot, flex_wrap="wrap", gap="6px", align_items="center",
+            show_on_plot, show_all_evidence,
+            flex_wrap="wrap", gap="6px", align_items="center",
             css_classes=["aleathor-issues-header"], sizing_mode="stretch_width")
         update_header()
         return pn.Column(

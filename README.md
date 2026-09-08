@@ -148,6 +148,14 @@ bounds, and local verification creates a linked child check without redefining
 the parent's checked area. Manual review labels remain separate from computed
 evidence. Compact investigation JSON files preserve check history and open as
 read-only evidence when the loaded model cannot be strongly matched.
+Related boundary evidence is presented with the actual after-side owners and
+keeps occurrence-aware groups and individual samples available for navigation;
+internal missing-cell sentinels are not presented as real cells. The compact
+plot explanation uses A / boundary / B roles, while raw occurrence and native
+tile details remain in the evidence tab. Full 2D verification continues across
+bounded native batches after one explicit start and can be paused without
+discarding completed evidence. Selecting another finding while a batch runs
+queues its context render for the next safe boundary.
 
 Open the lightweight Panel 3D viewer in a notebook:
 
