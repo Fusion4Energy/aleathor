@@ -2318,6 +2318,14 @@ def test_bounded_viewer_quality_profiles_respect_advanced_caps(simple_model):
     assert fast["local_rays"] == 4
     assert fast["batch_limit"] == 1
     assert fast["max_workers"] == 1
+    assert fast["occurrence_discovery"] == "sampled"
+
+    session.diagnostic_occurrence_discovery = \
+        "Exhaustive discovery (experimental)"
+    session.diagnostic_max_exhaustive_occurrence_hits = 123
+    exhaustive = session._transition_diagnostic_policy(config)
+    assert exhaustive["occurrence_discovery"] == "exhaustive"
+    assert exhaustive["max_exhaustive_occurrence_hits"] == 123
 
     session.diagnostic_quality = "Balanced"
     balanced = session._transition_diagnostic_policy(config)

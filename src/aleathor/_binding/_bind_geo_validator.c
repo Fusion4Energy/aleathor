@@ -527,6 +527,7 @@ static int parse_transition_slice_options(
     PARSE_SCREEN_U64(max_critical_boundary_evidence);
     PARSE_SCREEN_U64(max_curve_pairs);
     PARSE_SCREEN_U64(max_critical_sector_witnesses);
+    PARSE_SCREEN_U64(max_exhaustive_occurrence_hits);
 #undef PARSE_SCREEN_U64
     uint64_t u64 = options->max_refinement_depth;
     if (transition_slice_opt_u64(opts, "max_refinement_depth", &u64) < 0)
@@ -595,6 +596,28 @@ static int parse_transition_slice_options(
         int truth = PyObject_IsTrue(full_view);
         if (truth < 0) return -1;
         options->critical_full_view = truth;
+    }
+    PyObject* occurrence_discovery =
+        PyDict_GetItemString(opts, "occurrence_discovery");
+    if (occurrence_discovery && occurrence_discovery != Py_None) {
+        if (!PyUnicode_Check(occurrence_discovery)) {
+            PyErr_SetString(PyExc_TypeError,
+                            "occurrence_discovery must be 'sampled' or 'exhaustive'");
+            return -1;
+        }
+        const char* value = PyUnicode_AsUTF8(occurrence_discovery);
+        if (!value) return -1;
+        if (strcmp(value, "sampled") == 0)
+            options->occurrence_discovery =
+                ALEA_TRANSITION_SLICE_OCCURRENCE_SAMPLED;
+        else if (strcmp(value, "exhaustive") == 0)
+            options->occurrence_discovery =
+                ALEA_TRANSITION_SLICE_OCCURRENCE_EXHAUSTIVE;
+        else {
+            PyErr_SetString(PyExc_ValueError,
+                            "occurrence_discovery must be 'sampled' or 'exhaustive'");
+            return -1;
+        }
     }
     return 0;
 }
@@ -1016,6 +1039,18 @@ static PyObject* transition_slice_result_to_py(
         dict_set_new(out, "critical_occurrence_universe_queries",
                      PyLong_FromSize_t(
                          stats.critical_occurrence_universe_queries)) < 0 ||
+        dict_set_new(out, "critical_exhaustive_chain_hits",
+                     PyLong_FromSize_t(
+                         stats.critical_exhaustive_chain_hits)) < 0 ||
+        dict_set_new(out, "occurrence_enumeration_mode",
+                     PyUnicode_FromString(
+                         stats.occurrence_discovery ==
+                             ALEA_TRANSITION_SLICE_OCCURRENCE_EXHAUSTIVE
+                         ? "exhaustive_region_chain_v1"
+                         : "sampled_seed_paths")) < 0 ||
+        dict_set_new(out, "occurrence_enumeration_complete",
+                     PyBool_FromLong(
+                         stats.occurrence_enumeration_complete)) < 0 ||
         dict_set_new(out, "critical_root_region_fallbacks",
                      PyLong_FromSize_t(
                          stats.critical_root_region_fallbacks)) < 0 ||

@@ -5,6 +5,7 @@
 """Acceptance tests for the public 2D diagnostic certification contract."""
 
 import aleathor as ath
+import pytest
 
 
 def test_certification_distinguishes_errors_clean_and_inconclusive():
@@ -94,6 +95,33 @@ def test_clean_hierarchical_sampled_arrangement_does_not_overclaim_clean():
     assert certification["counts"] == {
         "gap": 0, "overlap": 0, "transition": 0, "unresolved": 0}
 
+    exhaustive = model.analysis.verify_slice_arrangement(
+        screen, axis="z", value=0.0, bounds=bounds,
+        max_tile_span=1.0, max_tiles=4,
+        tile_options={"occurrence_discovery": "exhaustive"})
+    exhaustive_certification = ath.slice_diagnostic_certification(
+        coverage["report"], exhaustive)
+    assert exhaustive["occurrence_enumeration_mode"] == \
+        "exhaustive_region_chain_v1"
+    assert exhaustive["occurrence_enumeration_complete"] is True
+    assert exhaustive_certification["state"] == "verified_clean"
+
+    capped = model.analysis.verify_slice_arrangement(
+        screen, axis="z", value=0.0, bounds=bounds,
+        max_tile_span=1.0, max_tiles=1,
+        tile_options={
+            "occurrence_discovery": "exhaustive",
+            "max_exhaustive_occurrence_hits": 1,
+        })
+    assert capped["occurrence_enumeration_complete"] is False
+    assert capped["verification_pages"][0]["critical_stop_reason"] == \
+        "max_exhaustive_occurrence_hits"
+
+    with pytest.raises(ValueError, match="occurrence_discovery"):
+        model.analysis.screen_slice_transitions(
+            axis="z", value=0.0, bounds=bounds,
+            occurrence_discovery="automatic")
+
 
 def test_certification_rejects_omitted_coverage_components():
     certification = ath.slice_diagnostic_certification(
@@ -117,7 +145,7 @@ def test_certification_rejects_omitted_coverage_components():
 
 
 def test_unseeded_child_overlap_cannot_receive_clean_certification():
-    """A small child occurrence between page seeds remains explicitly sampled."""
+    """Exhaustive discovery finds a child occurrence missed by page seeds."""
     model = ath.Model("Unseeded child occurrence certification guard")
     container = ath.Sphere(1.2, 1.2, 0.0, radius=0.04, surface_id=201)
     tiny = ath.Sphere(1.2, 1.2, 0.0, radius=0.005, surface_id=202)
@@ -148,3 +176,24 @@ def test_unseeded_child_overlap_cannot_receive_clean_certification():
     assert arrangement["critical_findings"] == []
     assert certification["state"] == "inconclusive"
     assert certification["reasons"] == ["occurrence_enumeration_incomplete"]
+
+    exhaustive = model.analysis.verify_slice_arrangement(
+        screen, axis="z", value=0.0, bounds=bounds,
+        max_tile_span=10.0, max_tiles=1,
+        tile_options={
+            "occurrence_discovery": "exhaustive",
+            "max_exhaustive_occurrence_hits": 256,
+            "max_critical_scratch_bytes": 16 * 1024 * 1024,
+        })
+    exhaustive_certification = ath.slice_diagnostic_certification(
+        local["report"], exhaustive)
+
+    assert exhaustive["occurrence_enumeration_mode"] == \
+        "exhaustive_region_chain_v1"
+    assert exhaustive["occurrence_enumeration_complete"] is True
+    assert exhaustive["critical_exhaustive_chain_hits"] > 0
+    assert any(
+        finding["category"] == "overlap" and
+        sorted(finding["owner_cell_ids"]) == [3, 4]
+        for finding in exhaustive["critical_findings"])
+    assert exhaustive_certification["state"] == "errors_found"

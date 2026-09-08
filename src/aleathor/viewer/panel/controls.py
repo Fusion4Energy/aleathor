@@ -805,6 +805,9 @@ if (navigator.clipboard && window.isSecureContext) {
                 "Saved run limit (0 = continuous)"),
             _number_widget(vm, "diagnostic_arrangement_subdivision_depth", "Full-view subdivision depth"),
             _number_widget(vm, "diagnostic_max_curves_per_tile", "Curves per critical tile"),
+            _number_widget(
+                vm, "diagnostic_max_exhaustive_occurrence_hits",
+                "Exhaustive occurrence-hit cap"),
             _number_widget(vm, "diagnostic_critical_scratch_bytes", "Critical scratch bytes"),
             _number_widget(vm, "diagnostic_max_workers", "Parallel worker cap"),
             _number_widget(vm, "diagnostic_parallel_scratch_bytes", "Aggregate parallel scratch bytes"),
@@ -878,6 +881,13 @@ if (navigator.clipboard && window.isSecureContext) {
                 "Settings below apply to the next check. Continuing a retained "
                 "check uses the scope and safety policy captured when it began."),
             quality, profile_help,
+            _select_widget(
+                vm, "diagnostic_occurrence_discovery",
+                "Occurrence discovery", self._watch),
+            pn.pane.Markdown(
+                "Exhaustive discovery can find small placed regions missed by "
+                "the samples. It can take longer and uses explicit memory and "
+                "work limits. This setting applies to the next check."),
             _select_widget(vm, "diagnostic_required_domain", "Gap domain", self._watch),
             domain_fields, pn.Row(clear, undo_remove))
         supporting_controls = pn.Accordion(

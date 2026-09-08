@@ -1437,6 +1437,18 @@ def diagnostic_summary_text(report, transition_report) -> str:
                "Unresolved: **{}**".format(
                    counts["gap"], counts["overlap"], counts["transition"],
                    counts["unresolved"]))
+    occurrence_mode = str((transition_report or {}).get(
+        "occurrence_enumeration_mode", "sampled_seed_paths"))
+    if occurrence_mode.startswith("exhaustive"):
+        discovery_label = "Exhaustive discovery"
+        discovery_status = (
+            "complete" if occurrence_complete else
+            "partial; retained evidence remains valid")
+    else:
+        discovery_label = "Sampled discovery"
+        discovery_status = "finished; full occurrence coverage was not established"
+    summary += "  \nOccurrence discovery: **{}** · {}".format(
+        discovery_label, discovery_status)
     if (transition_report or {}).get("verification_scope") == "full_view":
         summary += ("  \nArrangement pages: **{} completed** · {} subdivided · "
                     "{} terminal incomplete · {} queued".format(

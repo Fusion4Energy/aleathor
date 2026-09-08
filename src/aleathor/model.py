@@ -2898,6 +2898,8 @@ class AnalysisApi:
                                  max_critical_boundary_evidence: int = 1024,
                                  max_curve_pairs: int = 100_000,
                                  max_critical_sector_witnesses: int = 8192,
+                                 occurrence_discovery: str = "sampled",
+                                 max_exhaustive_occurrence_hits: int = 256,
                                  critical_probe_radius: float = 0.0,
                                  max_refinement_depth: int = 0,
                                  refine_signals: int = TRANSITION_REFINE_SIGNATURE,
@@ -2936,7 +2938,10 @@ class AnalysisApi:
         finite active boundary pieces used by the native classifier. The
         independent ``max_critical_boundary_evidence`` cap limits only this
         visualization evidence; exhausting it does not make classification
-        incomplete.
+        incomplete. ``occurrence_discovery="exhaustive"`` opts into bounded
+        structural occurrence traversal for analytical pages; sampled remains
+        the default. A hit cap or unsupported hierarchy leaves
+        ``occurrence_enumeration_complete`` false without discarding findings.
         """
         if bounds is None:
             raise ValueError("bounds is required")
@@ -2983,6 +2988,8 @@ class AnalysisApi:
             "max_curve_pairs": max_curve_pairs,
             "max_critical_sector_witnesses":
                 max_critical_sector_witnesses,
+            "max_exhaustive_occurrence_hits":
+                max_exhaustive_occurrence_hits,
             "max_refinement_depth": max_refinement_depth,
             "refine_signals": refine_signals,
             "max_row_scratch_bytes": max_row_scratch_bytes,
@@ -2998,6 +3005,14 @@ class AnalysisApi:
                                 self.TRANSITION_REFINE_FINDING)
         if refine_signals & ~known_refine_signals:
             raise ValueError("refine_signals contains unsupported bits")
+        occurrence_discovery = str(occurrence_discovery).strip().lower()
+        if occurrence_discovery not in {"sampled", "exhaustive"}:
+            raise ValueError(
+                "occurrence_discovery must be 'sampled' or 'exhaustive'")
+        if (occurrence_discovery == "exhaustive" and
+                max_exhaustive_occurrence_hits == 0):
+            raise ValueError(
+                "max_exhaustive_occurrence_hits must be positive in exhaustive mode")
         min_transverse_spacing = float(min_transverse_spacing)
         if (not math.isfinite(min_transverse_spacing) or
                 min_transverse_spacing < 0.0):
@@ -3026,6 +3041,7 @@ class AnalysisApi:
             report_unowned_coverage=bool(report_unowned_coverage),
             enable_critical_refinement=bool(enable_critical_refinement),
             critical_full_view=bool(critical_full_view),
+            occurrence_discovery=occurrence_discovery,
         )
         self._model._ensure_query_caches()
         u_min, u_max, v_min, v_max = bounds
@@ -3324,6 +3340,12 @@ class AnalysisApi:
             all_tiles = list(tiles_by_bounds.values())
             normalized_priority_points = tuple(
                 tuple(map(float, point)) for point in (priority_points or ()))
+        requested_occurrence_discovery = str(
+            (tile_options or {}).get(
+                "occurrence_discovery", "sampled")).strip().lower()
+        if requested_occurrence_discovery not in {"sampled", "exhaustive"}:
+            raise ValueError(
+                "occurrence_discovery must be 'sampled' or 'exhaustive'")
         plan = {
             "bounds": (u_min, u_max, v_min, v_max),
             "max_tile_span": max_tile_span,
@@ -3336,6 +3358,7 @@ class AnalysisApi:
                        tuple(map(float, normal)),
                        tuple(map(float, up or (0.0, 0.0, 1.0))))),
             "tile_count": len(all_tiles),
+            "occurrence_discovery": requested_occurrence_discovery,
         }
         if verification_scope == "full_view":
             plan.update(
@@ -3344,6 +3367,11 @@ class AnalysisApi:
                 base_tile_count=len(full_view_plan))
         if resume:
             previous_plan = screen_result.get("verification_plan")
+            if (isinstance(previous_plan, dict) and
+                    "occurrence_discovery" not in previous_plan and
+                    requested_occurrence_discovery == "sampled"):
+                previous_plan = dict(previous_plan)
+                previous_plan["occurrence_discovery"] = "sampled"
             if previous_plan != plan:
                 raise ValueError(
                     "resumed verification must use the same plane, bounds, "
@@ -3397,6 +3425,8 @@ class AnalysisApi:
                 "verification_peak_parallel_workers", 1))
             peak_parallel_scratch = int(screen_result.get(
                 "verification_peak_parallel_scratch_bytes", 0))
+            exhaustive_chain_hits = int(screen_result.get(
+                "critical_exhaustive_chain_hits", 0))
         else:
             offset = 0
             prior_tiles, prior_pages, prior_findings = [], [], []
@@ -3409,6 +3439,7 @@ class AnalysisApi:
             parallel_batches = 0
             peak_parallel_workers = 1
             peak_parallel_scratch = 0
+            exhaustive_chain_hits = 0
         scheduled_pending_count = 0
         scheduled_base_count = 0
         if verification_scope == "full_view":
@@ -3554,6 +3585,8 @@ class AnalysisApi:
             else:
                 local = batch_locals[local_tile_index]
             processed += 1
+            exhaustive_chain_hits += int(local.get(
+                "critical_exhaustive_chain_hits", 0))
             native_tiles = local.get("critical_tiles", ())
             requires_rediscovery = any(
                 source["kind"] != "priority_point"
@@ -3725,6 +3758,7 @@ class AnalysisApi:
             verification_peak_parallel_scratch_bytes=peak_parallel_scratch,
             omitted_critical_finding_count=finding_omissions,
             critical_finding_count=len(result["critical_findings"]),
+            critical_exhaustive_chain_hits=exhaustive_chain_hits,
             critical_boundary_evidence_count=sum(
                 bool(finding.get("boundary_pieces"))
                 for finding in result["critical_findings"]),
@@ -3740,9 +3774,14 @@ class AnalysisApi:
                 verification_complete
                 if verification_scope == "full_view" else False),
             occurrence_enumeration_mode=(
-                "sampled_seed_paths"
-                if verification_scope == "full_view" else "component_guided"),
-            occurrence_enumeration_complete=False,
+                "exhaustive_region_chain_v1"
+                if requested_occurrence_discovery == "exhaustive" else
+                ("sampled_seed_paths" if verification_scope == "full_view"
+                 else "component_guided")),
+            occurrence_enumeration_complete=bool(
+                verification_scope == "full_view" and
+                requested_occurrence_discovery == "exhaustive" and
+                verification_complete),
             arrangement_next_base_tile_offset=(
                 base_next_after if verification_scope == "full_view" else None),
             arrangement_pending_tiles=(
@@ -3762,9 +3801,10 @@ class AnalysisApi:
         This is the explicit whole-viewport counterpart to component-guided
         verification. Every implicit grid page forces native analytical
         critical analysis, even when the coarse ray screen found no witness.
-        Concrete universe occurrences are currently discovered from sampled
-        page paths, so a completed plan is bounded analytical evidence rather
-        than complete occurrence enumeration.
+        Concrete universe occurrences use the policy captured in
+        ``tile_options``. Sampled discovery remains bounded analytical evidence;
+        exhaustive discovery can establish complete occurrence enumeration only
+        when every page and hierarchy traversal finishes within its limits.
         All limits, pagination, resume, cancellation, and parallel options are
         forwarded to :meth:`verify_slice_transition_components`. Resource-
         saturated pages are subdivided by default through at most four levels;
