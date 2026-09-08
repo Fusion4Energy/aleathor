@@ -3057,6 +3057,25 @@ def test_fullscreen_callback_switches_only_its_viewer_sizing_chain(simple_model)
     assert "Math.max(dataWidth / width" in reset_callback.code
 
 
+def test_issue_navigator_is_stacked_after_plot_and_status(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.component import PanelSliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    session.apply(record_history=False)
+    component = PanelSliceViewer(session)
+    component.__panel__()
+    view = component._bokeh_view
+
+    assert len(view.stage.objects) == 1
+    plot_workspace = view.stage.objects[0]
+    assert plot_workspace.objects[0] is view.plot_pane
+    assert plot_workspace.objects[1].objects == [view.status]
+    assert plot_workspace.objects[2] is view.issue_navigator
+    assert view.issue_navigator.max_width == 720
+
+
 def test_plot_result_update_is_presentation_only_for_session_state(simple_model):
     from aleathor.viewer import SliceViewer
     from aleathor.viewer.panel.plot import BokehSlicePlot

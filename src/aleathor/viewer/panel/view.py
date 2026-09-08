@@ -235,19 +235,23 @@ class PanelBokehView:
         self.issue_navigator = pn.Column(
             issue_text, issue_detail, issue_view_actions,
             issue_navigation_actions,
-            css_classes=["aleathor-issue-navigator"], sizing_mode="stretch_width")
+            css_classes=["aleathor-issue-navigator"],
+            sizing_mode="stretch_width", max_width=720)
         self._watch(self.vm, update_issue_navigator,
                     ["diagnostic_navigator_text", "diagnostic_detail_text",
                      "diagnostic_stale", "diagnostic_running", "is_rendering",
                      "diagnostic_focus_bounds"])
         update_issue_navigator()
-        plot_workspace = pn.FlexBox(
-            self.plot_pane, self.issue_navigator,
-            flex_wrap="wrap", gap="12px", align_items="flex-start",
+        # Keep fixed-size Bokeh panes out of a sibling flex row. A fixed plot
+        # cannot shrink with its flex slot, so wrapping could place the issue
+        # card over space still occupied by the canvas. This strict ordering
+        # makes the inspector plot-adjacent without competing for plot width.
+        plot_workspace = pn.Column(
+            self.plot_pane, status_row, self.issue_navigator,
             css_classes=["aleathor-plot-investigation"],
             sizing_mode="stretch_width", min_width=0)
         self.stage = pn.Column(
-            plot_workspace, status_row,
+            plot_workspace,
             css_classes=["aleathor-panel-stage"], sizing_mode="stretch_width", min_width=0)
         # Construct the fullscreen sizing chain before registering callbacks
         # so every browser transition can update the same scoped models.
