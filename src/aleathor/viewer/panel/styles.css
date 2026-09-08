@@ -67,8 +67,8 @@
 .aleathor-issues-header-status { flex: 1 1 260px; min-width: 180px; }
 .aleathor-issues-header-status p { margin: 0; }
 .aleathor-issues-body {
-  padding: 0 10px 10px; box-sizing: border-box; max-height: 720px;
-  overflow-x: hidden; overflow-y: auto; scrollbar-gutter: stable;
+  padding: 0 10px 10px; box-sizing: border-box;
+  overflow: visible;
   border-top: 1px solid var(--aleathor-border);
 }
 .aleathor-issues-columns {
