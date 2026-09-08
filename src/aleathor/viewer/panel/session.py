@@ -27,10 +27,11 @@ import param
 
 from ...diagnostics import slice_diagnostic_certification
 from ..config import FilterConfig, ViewConfig
+from ..investigation import DiagnosticCheckRecord, same_diagnostic_plane
 from ..plane import SlicePlane
-from ..viewport import Viewport2D
 from ..render import (effective_sample_resolution, _grid_labels,
                       _surface_label_boundary_by)
+from ..viewport import Viewport2D
 from .config_io import load_view_config, read_json, save_view_config, write_json
 from .export import (export_png, export_selection_csv, filename_with_suffix,
                      png_resolution)
@@ -130,6 +131,8 @@ class SliceSession(param.Parameterized):
         objects=["Severity", "Verification state", "Discovery order",
                  "Universe and cells"])
     diagnostic_max_results = param.Integer(default=100, bounds=(1, 1000))
+    diagnostic_retained_grid_bytes = param.Integer(
+        default=64 * 1024 * 1024, bounds=(0, None))
     diagnostic_max_tiles = param.Integer(default=256, bounds=(1, None))
     diagnostic_max_components = param.Integer(default=2048, bounds=(1, None))
     diagnostic_transition_rays = param.Integer(default=512, bounds=(1, None))
@@ -220,6 +223,9 @@ class SliceSession(param.Parameterized):
     is_rendering = param.Boolean(default=False, precedence=-1)
     diagnostic_running = param.Boolean(default=False, precedence=-1)
     diagnostic_stale = param.Boolean(default=False, precedence=-1)
+    diagnostic_active_check_id = param.String(default="", precedence=-1)
+    diagnostic_check_revision = param.Integer(default=0, precedence=-1)
+    diagnostic_navigator_text = param.String(default="", precedence=-1)
     can_go_back = param.Boolean(default=False, precedence=-1)
     can_go_forward = param.Boolean(default=False, precedence=-1)
     picking_plane_point = param.Integer(default=0, bounds=(0, 3), precedence=-1)
@@ -252,6 +258,10 @@ class SliceSession(param.Parameterized):
         self._automatic_checkpoint_filename = None
         self._arrangement_checkpoint_name_error = None
         self._diagnostic_geometry_revision = None
+        self.diagnostic_checks = []
+        self._diagnostic_check_sequence = 0
+        self._diagnostic_hidden_explicitly = False
+        self._pending_diagnostic_focus = None
         self._render_geometry_revision = self._current_geometry_revision()
         add_revision_listener = getattr(
             self.viewer.model, "_add_geometry_revision_listener", None)
@@ -299,6 +309,275 @@ class SliceSession(param.Parameterized):
         return bool(self.diagnostic_stale or (
             revision is not None and revision != self._current_geometry_revision()))
 
+    def diagnostic_check_choices(self):
+        """Return display labels mapped to stable retained check identifiers."""
+        choices = {"Current view (unchecked)": ""}
+        for check in reversed(self.diagnostic_checks):
+            plane = check.config.plane
+            if plane.axis is not None:
+                location = "{} = {:.6g}".format(
+                    plane.axis.upper(), plane.value)
+            else:
+                location = "Arbitrary plane at ({:.4g}, {:.4g}, {:.4g})".format(
+                    *plane.origin)
+            reports = check.transition_report or {}
+            count = len(reports.get("critical_findings", ()))
+            count += int((check.diagnostic_report or {}).get(
+                "published_component_count", 0))
+            suffix = " · old geometry" if check.stale else ""
+            if check.heavy_data_evicted:
+                suffix += " · compact evidence"
+            choices["Check {} · {} · {} finding(s){}".format(
+                check.sequence, location, count, suffix)] = check.check_id
+        return choices
+
+    def _active_diagnostic_check(self):
+        identifier = self.diagnostic_active_check_id
+        return next((item for item in self.diagnostic_checks
+                     if item.check_id == identifier), None)
+
+    def _touch_diagnostic_checks(self) -> None:
+        self.diagnostic_check_revision += 1
+
+    @staticmethod
+    def _grid_storage_bytes(value, seen=None) -> int:
+        """Estimate retained native/NumPy grid payload without double counting."""
+        if value is None:
+            return 0
+        seen = set() if seen is None else seen
+        identifier = id(value)
+        if identifier in seen:
+            return 0
+        seen.add(identifier)
+        if isinstance(value, dict):
+            return sum(SliceSession._grid_storage_bytes(item, seen)
+                       for item in value.values())
+        if isinstance(value, (list, tuple)):
+            return sum(SliceSession._grid_storage_bytes(item, seen)
+                       for item in value)
+        nbytes = getattr(value, "nbytes", None)
+        if nbytes is not None:
+            try:
+                return max(0, int(nbytes))
+            except (TypeError, ValueError):
+                return 0
+        return 0
+
+    @staticmethod
+    def _compact_diagnostic_grid(grid):
+        """Retain coordinates needed for finding focus after raster eviction."""
+        if not isinstance(grid, dict):
+            return None
+        keys = {
+            "u_min", "u_max", "v_min", "v_max", "nu", "nv", "normal",
+            "x_min", "x_max", "y_min", "y_max", "z_min", "z_max",
+            "nx", "ny", "nz",
+        }
+        return {key: value for key, value in grid.items() if key in keys}
+
+    def _enforce_diagnostic_grid_budget(self) -> None:
+        """Evict old raster arrays while keeping their compact finding records."""
+        maximum = int(self.diagnostic_retained_grid_bytes)
+        seen = set()
+        retained = sum(
+            self._grid_storage_bytes(check.diagnostic_grid, seen) +
+            self._grid_storage_bytes(check.deep_grid, seen)
+            for check in self.diagnostic_checks)
+        if retained <= maximum:
+            return
+        active = self._active_diagnostic_check()
+        changed = False
+        for check in self.diagnostic_checks:
+            if check is active:
+                continue
+            if check.diagnostic_grid is not None:
+                check.diagnostic_grid = self._compact_diagnostic_grid(
+                    check.diagnostic_grid)
+                check.heavy_data_evicted = True
+                changed = True
+            if check.deep_grid is not None:
+                check.deep_grid = self._compact_diagnostic_grid(check.deep_grid)
+                check.heavy_data_evicted = True
+                changed = True
+            seen = set()
+            retained = sum(
+                self._grid_storage_bytes(item.diagnostic_grid, seen) +
+                self._grid_storage_bytes(item.deep_grid, seen)
+                for item in self.diagnostic_checks)
+            if retained <= maximum:
+                break
+        if changed:
+            self._touch_diagnostic_checks()
+
+    def _capture_active_diagnostic_check(self) -> None:
+        check = self._active_diagnostic_check()
+        if check is None:
+            return
+        check.diagnostic_grid = self.diagnostic_grid
+        check.diagnostic_report = self.diagnostic_report
+        check.transition_report = self.transition_diagnostic_report
+        check.critical_confirmation = self.diagnostic_critical_confirmation
+        check.deep_grid = self.deep_diagnostic_grid
+        check.deep_report = self.deep_diagnostic_report
+        check.selected_component_index = self.diagnostic_selected_component_index
+        check.selected_critical_index = self.diagnostic_selected_critical_index
+        check.selected_bounds = self.diagnostic_selected_bounds
+        check.detail_text = self.diagnostic_detail_text
+        check.evidence_text = self.diagnostic_selected_evidence_text
+        check.cards_text = self.diagnostic_selected_cards_text
+        check.summary_text = self.diagnostic_summary_text
+        check.stale = self._diagnostics_are_stale()
+
+    def _diagnostic_check_settings(self, config):
+        """Snapshot settings that define a check and any later continuation."""
+        return {
+            "quality": str(self.diagnostic_quality),
+            "required_domain": self._diagnostic_required_domain(config),
+            "resolved_policy": self._transition_diagnostic_policy(config),
+            "arrangement_batches": int(self.diagnostic_arrangement_batches),
+            "arrangement_tile_span": float(
+                self.diagnostic_arrangement_tile_span),
+            "arrangement_subdivision_depth": int(
+                self.diagnostic_arrangement_subdivision_depth),
+        }
+
+    def _new_diagnostic_check(
+            self, config, settings=None, *,
+            continuation_settings_captured=True) -> DiagnosticCheckRecord:
+        settings = (self._diagnostic_check_settings(config) if settings is None
+                    else settings)
+        self._diagnostic_check_sequence += 1
+        check = DiagnosticCheckRecord.create(
+            "check-{}".format(self._diagnostic_check_sequence),
+            self._diagnostic_check_sequence, config,
+            self._current_geometry_revision(), settings["quality"],
+            settings["required_domain"],
+            resolved_policy=settings["resolved_policy"],
+            arrangement_batches=settings["arrangement_batches"],
+            arrangement_tile_span=settings["arrangement_tile_span"],
+            arrangement_subdivision_depth=
+                settings["arrangement_subdivision_depth"],
+            continuation_settings_captured=
+                continuation_settings_captured)
+        self.diagnostic_checks.append(check)
+        self.diagnostic_active_check_id = check.check_id
+        self._diagnostic_hidden_explicitly = False
+        self._touch_diagnostic_checks()
+        return check
+
+    def _restore_active_diagnostic_projection(self) -> None:
+        """Restore retained evidence after a replacement check did not finish."""
+        check = self._active_diagnostic_check()
+        if check is None:
+            self._clear_diagnostics()
+        else:
+            self._load_diagnostic_check_projection(check)
+
+    def _resume_pending_diagnostic_focus(self) -> None:
+        """Render the latest focus request once the current render has settled."""
+        if self.is_rendering or self._pending_diagnostic_focus is None:
+            return
+        bounds = self._pending_diagnostic_focus
+        self._pending_diagnostic_focus = None
+        check = self._active_diagnostic_check()
+        if check is None or self.diagnostic_stale:
+            return
+        self.diagnostic_focus_bounds = bounds
+        check.inspection_bounds = bounds
+        self.render_diagnostic_focus()
+
+    def _load_diagnostic_check_projection(self, check) -> None:
+        self._diagnostic_geometry_revision = check.geometry_revision
+        self.diagnostic_stale = bool(
+            check.stale or check.geometry_revision != self._current_geometry_revision())
+        check.stale = self.diagnostic_stale
+        self.diagnostic_grid = check.diagnostic_grid
+        self.diagnostic_report = check.diagnostic_report
+        self.transition_diagnostic_report = check.transition_report
+        self.diagnostic_critical_confirmation = check.critical_confirmation
+        self.deep_diagnostic_grid = check.deep_grid
+        self.deep_diagnostic_report = check.deep_report
+        self.diagnostic_selected_component_index = check.selected_component_index
+        self.diagnostic_selected_critical_index = check.selected_critical_index
+        self.diagnostic_selected_bounds = check.selected_bounds
+        self.diagnostic_detail_text = check.detail_text
+        self.diagnostic_selected_evidence_text = check.evidence_text
+        self.diagnostic_selected_cards_text = check.cards_text
+        self.diagnostic_summary_text = check.summary_text
+        self.diagnostic_active_check_id = check.check_id
+        self._update_diagnostic_navigator()
+
+    def _detach_diagnostic_projection(self, *, explicit: bool = False) -> None:
+        self._capture_active_diagnostic_check()
+        self._clear_diagnostics(forget_active=False)
+        self.diagnostic_active_check_id = ""
+        self._diagnostic_hidden_explicitly = bool(explicit)
+        self._touch_diagnostic_checks()
+
+    def _reconcile_diagnostics_with_view(self, config) -> None:
+        check = self._active_diagnostic_check()
+        if check is None:
+            if not self._diagnostic_hidden_explicitly:
+                revision = self._current_geometry_revision()
+                check = next((item for item in reversed(self.diagnostic_checks)
+                              if item.geometry_revision == revision and
+                              same_diagnostic_plane(item.config, config)), None)
+                if check is not None:
+                    self._load_diagnostic_check_projection(check)
+                    check.inspection_bounds = tuple(config.bounds)
+                    self._capture_active_diagnostic_check()
+            return
+        if (check.geometry_revision != self._current_geometry_revision() or
+                not same_diagnostic_plane(check.config, config)):
+            self._detach_diagnostic_projection()
+        else:
+            check.inspection_bounds = tuple(config.bounds)
+            self._capture_active_diagnostic_check()
+
+    def activate_diagnostic_check(self, check_id: str) -> None:
+        """Restore one retained check and render its remembered inspection view."""
+        if self.diagnostic_running or self._render_running:
+            self.status_text = "Wait for the current operation before changing checks."
+            return
+        self._capture_active_diagnostic_check()
+        check = next((item for item in self.diagnostic_checks
+                      if item.check_id == str(check_id)), None)
+        if check is None:
+            if not check_id:
+                self._detach_diagnostic_projection(explicit=True)
+                self.status_text = (
+                    "Current view shown without geometry-check overlays; "
+                    "retained checks remain available.")
+            return
+        self._diagnostic_hidden_explicitly = False
+        self._load_diagnostic_check_projection(check)
+        if self.diagnostic_stale:
+            self.status_text = (
+                "Showing check {} as read-only evidence from an older geometry; "
+                "the current plot was not changed.".format(check.sequence))
+            return
+        bounds = check.inspection_bounds or check.config.bounds
+        viewport = Viewport2D.from_bounds(check.config.plane, bounds)
+        config = replace(check.config, viewport=viewport, bounds=tuple(bounds))
+        self.load_draft(config)
+        self.apply(record_history=True)
+
+    def remove_active_diagnostic_check(self) -> None:
+        """Explicitly remove the selected retained check from this session."""
+        check = self._active_diagnostic_check()
+        if check is None:
+            if (self.diagnostic_report is not None or
+                    self.transition_diagnostic_report is not None):
+                self._clear_diagnostics()
+                self.status_text = "Geometry results cleared."
+            return
+        self.diagnostic_checks.remove(check)
+        self._clear_diagnostics(forget_active=False)
+        self.diagnostic_active_check_id = ""
+        self._diagnostic_hidden_explicitly = True
+        self._touch_diagnostic_checks()
+        self.status_text = "Geometry check {} removed.".format(check.sequence)
+
     def _on_model_geometry_changed(self, revision: int) -> None:
         """Invalidate trust in rendered/diagnostic evidence after an edit."""
         if self._closed:
@@ -318,6 +597,10 @@ class SliceSession(param.Parameterized):
         # the interrupted call is still unwinding.
         if not was_running:
             self.is_rendering = False
+        for check in self.diagnostic_checks:
+            check.stale = True
+        if self.diagnostic_checks:
+            self._touch_diagnostic_checks()
         if (self._raw_result is None and self.diagnostic_report is None and
                 self.transition_diagnostic_report is None):
             return
@@ -577,12 +860,13 @@ class SliceSession(param.Parameterized):
             self.status_text = status_text(raw_result)
             if record_history:
                 self._record_history()
-            self._clear_diagnostics()
+            self._reconcile_diagnostics_with_view(config)
         finally:
             self.is_rendering = False
 
         if self._raw_result is not previous_raw_result:
             self.render_display(getattr(self, "_display_pixel_size", None))
+        self._resume_pending_diagnostic_focus()
 
     def _start_apply(self, *, plane: bool, record_history: bool) -> None:
         """Render a draft off-thread so Panel can deliver a Stop click."""
@@ -649,6 +933,7 @@ class SliceSession(param.Parameterized):
             self.status_text = (
                 "Render cancelled." if cancelled else
                 "Render failed: {}".format(value))
+            self._resume_pending_diagnostic_focus()
             return
 
         raw_result = value
@@ -662,8 +947,9 @@ class SliceSession(param.Parameterized):
         self.status_text = status_text(raw_result)
         if record_history:
             self._record_history()
-        self._clear_diagnostics()
+        self._reconcile_diagnostics_with_view(config)
         self.render_display(getattr(self, "_display_pixel_size", None))
+        self._resume_pending_diagnostic_focus()
 
     def refresh(self) -> None:
         """Re-render the committed view without applying draft control edits."""
@@ -681,7 +967,6 @@ class SliceSession(param.Parameterized):
             self._render_geometry_revision = self._current_geometry_revision()
             self._apply_filter()
             self.status_text = status_text(self._raw_result)
-            self._clear_diagnostics()
         except KeyboardInterrupt:
             self.status_text = "Render cancelled."
         except (RuntimeError, TypeError, ValueError) as exc:
@@ -777,8 +1062,8 @@ class SliceSession(param.Parameterized):
             self._render_geometry_revision = self._current_geometry_revision()
             self._apply_filter()
             self.status_text = status_text(self._raw_result)
-            self._clear_diagnostics()
             self.render_display(getattr(self, "_display_pixel_size", None))
+        self._resume_pending_diagnostic_focus()
 
     def _refresh_surface_labels(self, *events) -> None:
         """Surface labelling is a presentation choice, not a draft edit.
@@ -937,18 +1222,25 @@ class SliceSession(param.Parameterized):
         work = self._diagnostic_work()
         if work is None:
             return
+        self._capture_active_diagnostic_check()
+        check_settings = self._diagnostic_check_settings(work[0])
         geometry_revision = self._current_geometry_revision()
         self.is_rendering = True
         self.diagnostic_summary_text = "**Screening viewport…**"
         try:
             result = self._compute_bounded_diagnostics(*work)
             if geometry_revision == self._current_geometry_revision():
-                self._publish_bounded_diagnostics(*result)
+                self._publish_bounded_diagnostics(
+                    *result, config=work[0], check_settings=check_settings)
+            else:
+                self._restore_active_diagnostic_projection()
+                self.status_text = (
+                    "Bounded diagnostics discarded because geometry changed.")
         except KeyboardInterrupt:
-            self._clear_diagnostics()
+            self._restore_active_diagnostic_projection()
             self.status_text = "Bounded diagnostics cancelled."
         except (KeyError, RuntimeError, TypeError, ValueError) as exc:
-            self._clear_diagnostics()
+            self._restore_active_diagnostic_projection()
             self.status_text = "Bounded diagnostics failed: {}".format(exc)
         finally:
             self.is_rendering = False
@@ -1018,6 +1310,9 @@ class SliceSession(param.Parameterized):
         if dispatcher is None:
             self.run_bounded_diagnostics()
             return
+        self._capture_active_diagnostic_check()
+        config = work[0]
+        check_settings = self._diagnostic_check_settings(config)
         self._diagnostic_generation += 1
         generation = self._diagnostic_generation
         self._diagnostic_cancel_requested = False
@@ -1042,7 +1337,8 @@ class SliceSession(param.Parameterized):
                 payload = ("cancelled", None)
             except Exception as exc:
                 payload = ("failed", _worker_failure_text(exc))
-            dispatcher(lambda: self._finish_bounded_diagnostics(generation, payload))
+            dispatcher(lambda: self._finish_bounded_diagnostics(
+                generation, payload, config, check_settings))
 
         Thread(target=worker, name="aleathor-bounded-diagnostics", daemon=True).start()
 
@@ -1051,6 +1347,7 @@ class SliceSession(param.Parameterized):
         work = self._arrangement_work()
         if work is None:
             return
+        self._capture_active_diagnostic_check()
         geometry_revision = self._current_geometry_revision()
         self.is_rendering = True
         self.diagnostic_summary_text = "**Verifying the full visible arrangement…**"
@@ -1059,9 +1356,15 @@ class SliceSession(param.Parameterized):
                 *work, batch_complete=self._publish_arrangement_progress)
             if geometry_revision == self._current_geometry_revision():
                 self._publish_arrangement_diagnostics(result)
+            else:
+                self._restore_active_diagnostic_projection()
+                self.status_text = (
+                    "Arrangement verification discarded because geometry changed.")
         except KeyboardInterrupt:
+            self._restore_active_diagnostic_projection()
             self.status_text = "Full-view arrangement verification cancelled."
         except (KeyError, RuntimeError, TypeError, ValueError) as exc:
+            self._restore_active_diagnostic_projection()
             self.status_text = (
                 "Full-view arrangement verification failed: {}".format(exc))
         finally:
@@ -1078,6 +1381,7 @@ class SliceSession(param.Parameterized):
         if dispatcher is None:
             self.run_slice_arrangement_verification()
             return
+        self._capture_active_diagnostic_check()
         self._diagnostic_generation += 1
         generation = self._diagnostic_generation
         self._diagnostic_cancel_requested = False
@@ -1168,7 +1472,8 @@ class SliceSession(param.Parameterized):
             "{}.  \nA clean verdict requires every planned page to complete."
             .format(done, total))
 
-    def _finish_bounded_diagnostics(self, generation, payload) -> None:
+    def _finish_bounded_diagnostics(
+            self, generation, payload, config=None, check_settings=None) -> None:
         if self._closed:
             return
         if generation != self._diagnostic_generation:
@@ -1182,13 +1487,15 @@ class SliceSession(param.Parameterized):
         self._diagnostic_cancel_requested = False
         state, value = payload
         if state == "completed":
-            self._publish_bounded_diagnostics(*value)
+            self._publish_bounded_diagnostics(
+                *value, config=config, check_settings=check_settings)
         elif state == "cancelled":
-            self._clear_diagnostics()
+            self._restore_active_diagnostic_projection()
             self.status_text = "Bounded diagnostics cancelled."
         else:
-            self._clear_diagnostics()
+            self._restore_active_diagnostic_projection()
             self.status_text = "Bounded diagnostics failed: {}".format(value)
+        self._resume_pending_diagnostic_focus()
 
     def _finish_arrangement_verification(self, generation, payload) -> None:
         if self._closed:
@@ -1205,10 +1512,13 @@ class SliceSession(param.Parameterized):
         if state == "completed":
             self._publish_arrangement_diagnostics(value)
         elif state == "cancelled":
+            self._restore_active_diagnostic_projection()
             self.status_text = "Full-view arrangement verification cancelled."
         else:
+            self._restore_active_diagnostic_projection()
             self.status_text = (
                 "Full-view arrangement verification failed: {}".format(value))
+        self._resume_pending_diagnostic_focus()
 
     def _finish_deep_scan(self, generation, payload) -> None:
         if self._closed:
@@ -1228,6 +1538,7 @@ class SliceSession(param.Parameterized):
             self.status_text = "Deep scan cancelled."
         else:
             self.status_text = "Deep scan failed: {}".format(value)
+        self._resume_pending_diagnostic_focus()
 
     def _diagnostic_work(self):
         raw = self._raw_result
@@ -1259,28 +1570,39 @@ class SliceSession(param.Parameterized):
         if report.get("arrangement_complete", False):
             self.status_text = "The full visible arrangement is already verified."
             return None
-        return self._current_config(), report
+        check = self._active_diagnostic_check()
+        config = check.config if check is not None else self._current_config()
+        return config, report
 
     def _compute_arrangement_verification(
             self, config, report, *, progress=None, cancelled=None,
             batch_complete=None):
         """Process one bounded viewer tranche of full-view pages."""
-        policy = self._transition_diagnostic_policy(config)
+        check = self._active_diagnostic_check()
+        captured = bool(
+            check is not None and check.config == config and
+            check.continuation_settings_captured)
+        policy = (dict(check.resolved_policy) if captured and
+                  check.resolved_policy is not None else
+                  self._transition_diagnostic_policy(config))
         plane = config.plane
         plane_kwargs = ({"axis": plane.axis, "value": plane.value}
                         if plane.axis is not None else
                         {"origin": plane.origin, "normal": plane.normal,
                          "up": plane.up})
-        batch_limit = int(self.diagnostic_arrangement_batches)
+        batch_limit = int(check.arrangement_batches if captured else
+                          self.diagnostic_arrangement_batches)
         result = report
         resume = bool(
             report.get("verification_scope") == "full_view" and
             report.get("verification_has_more", False))
         prior_plan = report.get("verification_plan", {}) if resume else {}
         tile_span = float(prior_plan.get(
-            "max_tile_span", self.diagnostic_arrangement_tile_span))
+            "max_tile_span", check.arrangement_tile_span if captured else
+            self.diagnostic_arrangement_tile_span))
         subdivision_depth = int(prior_plan.get(
             "max_subdivision_depth",
+            check.arrangement_subdivision_depth if captured else
             self.diagnostic_arrangement_subdivision_depth))
         tile_options = self._critical_tile_options(
             config, policy, policy["max_components"], tile_span=tile_span)
@@ -1555,8 +1877,11 @@ class SliceSession(param.Parameterized):
                 origin=plane.origin, normal=plane.normal, up=plane.up, **kwargs)
         return findings["grid"], findings["report"], resolution
 
-    def _publish_bounded_diagnostics(self, refined, report, resolution,
-                                     transitions) -> None:
+    def _publish_bounded_diagnostics(
+            self, refined, report, resolution, transitions, *, config=None,
+            check_settings=None) -> None:
+        config = self._current_config() if config is None else config
+        check = self._new_diagnostic_check(config, check_settings)
         self._diagnostic_geometry_revision = self._current_geometry_revision()
         self.diagnostic_stale = False
         self.diagnostic_grid = refined
@@ -1590,6 +1915,10 @@ class SliceSession(param.Parameterized):
                     report["provisional_pixels"], *resolution,
                     "; coverage incomplete" if report["incomplete"] else "",
                     critical_suffix))
+        check.inspection_bounds = tuple(check.config.bounds)
+        self._capture_active_diagnostic_check()
+        self._enforce_diagnostic_grid_budget()
+        self._update_diagnostic_navigator()
 
     def _publish_arrangement_progress(self, transitions, *, generation=None):
         """Publish one immutable batch receipt and refresh the spatial map."""
@@ -1608,6 +1937,8 @@ class SliceSession(param.Parameterized):
         self.status_text = (
             "Full-view arrangement: {} completed leaf page(s), {} processed, "
             "{} queued…".format(verified, processed, queued))
+        self._capture_active_diagnostic_check()
+        self._enforce_diagnostic_grid_budget()
 
     def _publish_arrangement_diagnostics(self, transitions) -> None:
         self._ensure_automatic_checkpoint_filename()
@@ -1646,6 +1977,7 @@ class SliceSession(param.Parameterized):
         if self._arrangement_checkpoint_name_error is not None:
             self.status_text += " Automatic checkpoint name unavailable: {}".format(
                 self._arrangement_checkpoint_name_error)
+        self._capture_active_diagnostic_check()
 
     def _publish_deep_diagnostics(self, refined, report, resolution) -> None:
         self.deep_diagnostic_grid = refined
@@ -1657,11 +1989,12 @@ class SliceSession(param.Parameterized):
             "Deep scan: {} component(s), {} provisional pixel(s), local grid {} × {}{}."
             .format(report["published_component_count"], report["provisional_pixels"],
                     *resolution, "; incomplete" if report["incomplete"] else ""))
+        self._capture_active_diagnostic_check()
+        self._enforce_diagnostic_grid_budget()
 
     def clear_bounded_diagnostics(self) -> None:
-        """Remove diagnostic overlays without changing the committed render."""
-        self._clear_diagnostics()
-        self.status_text = "Bounded diagnostic overlays cleared."
+        """Remove the active retained check without changing the render."""
+        self.remove_active_diagnostic_check()
 
     def diagnostic_receipt(self):
         """Build a compact, JSON-safe receipt for the displayed diagnostic."""
@@ -1669,7 +2002,8 @@ class SliceSession(param.Parameterized):
             raise ValueError("diagnostic results are stale because geometry changed")
         if self.diagnostic_report is None and self.transition_diagnostic_report is None:
             raise ValueError("run bounded diagnostics before exporting a receipt")
-        config = self.committed_config
+        check = self._active_diagnostic_check()
+        config = check.config if check is not None else self.committed_config
         plane = config.plane
         transitions = self.transition_diagnostic_report or {}
         findings = list(transitions.get("critical_findings", ()))
@@ -1703,8 +2037,9 @@ class SliceSession(param.Parameterized):
                 "bounds": config.bounds,
                 "universe_depth": config.universe_depth,
             },
-            "quality": self.diagnostic_quality,
-            "resolved_policy": self._transition_diagnostic_policy(config),
+            "quality": check.quality if check is not None else self.diagnostic_quality,
+            "resolved_policy": (check.resolved_policy if check is not None else
+                                self._transition_diagnostic_policy(config)),
             "summary": self.diagnostic_summary_text,
             "coverage": {
                 "incomplete": bool((self.diagnostic_report or {}).get("incomplete", True)),
@@ -1746,14 +2081,26 @@ class SliceSession(param.Parameterized):
                 transitions.get("verification_scope") != "full_view"):
             raise ValueError(
                 "start full-view arrangement verification before saving a checkpoint")
+        check = self._active_diagnostic_check()
+        config = check.config if check is not None else self.committed_config
+        check_settings = (None if check is None else {
+            "quality": check.quality,
+            "required_domain": check.required_domain,
+            "resolved_policy": check.resolved_policy,
+            "arrangement_batches": check.arrangement_batches,
+            "arrangement_tile_span": check.arrangement_tile_span,
+            "arrangement_subdivision_depth":
+                check.arrangement_subdivision_depth,
+        })
         return _json_safe({
             "schema": "aleathor.slice-arrangement-checkpoint.v1",
             "model": _diagnostic_model_identity(self.viewer.model),
-            "view": _diagnostic_view_identity(self.committed_config),
+            "view": _diagnostic_view_identity(config),
             # The coverage report is small compared with its omitted NumPy grid and
             # lets a restored viewer reproduce the combined diagnostic verdict.
             "coverage_report": self.diagnostic_report,
             "transition_report": transitions,
+            "check_settings": check_settings,
         })
 
     def _write_arrangement_checkpoint(self, transitions=None):
@@ -1773,8 +2120,9 @@ class SliceSession(param.Parameterized):
         try:
             model_identity = _json_safe(
                 _diagnostic_model_identity(self.viewer.model))
-            view_identity = _json_safe(
-                _diagnostic_view_identity(self.committed_config))
+            check = self._active_diagnostic_check()
+            config = check.config if check is not None else self.committed_config
+            view_identity = _json_safe(_diagnostic_view_identity(config))
             model_token = (model_identity.get("sha256") or hashlib.sha256(
                 json.dumps(model_identity, sort_keys=True,
                            separators=(",", ":")).encode("utf-8")).hexdigest())
@@ -1843,10 +2191,22 @@ class SliceSession(param.Parameterized):
             coverage = checkpoint.get("coverage_report")
             if coverage is not None and not isinstance(coverage, dict):
                 raise ValueError("checkpoint coverage report must be an object")
+            check_settings = checkpoint.get("check_settings")
+            if check_settings is not None and not isinstance(check_settings, dict):
+                raise ValueError("checkpoint check settings must be an object")
+            if check_settings is not None:
+                defaults = self._diagnostic_check_settings(
+                    self._current_config())
+                defaults.update(check_settings)
+                check_settings = defaults
         except (OSError, TypeError, ValueError) as exc:
             self.status_text = "Arrangement checkpoint load failed: {}".format(exc)
             return
 
+        self._capture_active_diagnostic_check()
+        check = self._new_diagnostic_check(
+            self._current_config(), check_settings,
+            continuation_settings_captured=check_settings is not None)
         self.diagnostic_report = coverage
         self.diagnostic_grid = None
         self.transition_diagnostic_report = transitions
@@ -1864,6 +2224,9 @@ class SliceSession(param.Parameterized):
         self.diagnostic_stale = False
         self.diagnostic_summary_text = diagnostic_summary_text(
             coverage, transitions)
+        check.inspection_bounds = tuple(check.config.bounds)
+        self._capture_active_diagnostic_check()
+        self._update_diagnostic_navigator()
         self.status_text = (
             "Arrangement checkpoint loaded from {} ({} of {} pages processed); "
             "resume when ready."
@@ -1886,6 +2249,8 @@ class SliceSession(param.Parameterized):
             self.diagnostic_selected_bounds = None
         self.diagnostic_detail_text = diagnostic_component_text(components[index])
         self._clear_selected_critical_artifacts()
+        self._capture_active_diagnostic_check()
+        self._update_diagnostic_navigator()
 
     def select_critical_finding(self, index: int) -> None:
         """Publish exact transition evidence for one critical boundary marker."""
@@ -1902,6 +2267,8 @@ class SliceSession(param.Parameterized):
         finding = self._critical_finding_with_context(index)
         self.diagnostic_detail_text = critical_finding_text(finding)
         self._publish_selected_critical_artifacts(finding)
+        self._capture_active_diagnostic_check()
+        self._update_diagnostic_navigator()
 
     def select_diagnostic_result(self, source: str, index: int, *,
                                  focus: bool = True) -> None:
@@ -1936,7 +2303,103 @@ class SliceSession(param.Parameterized):
             return
         if focus and bounds is not None:
             self.diagnostic_focus_bounds = tuple(float(value) for value in bounds)
+            check = self._active_diagnostic_check()
+            if check is not None:
+                check.inspection_bounds = self.diagnostic_focus_bounds
             self.diagnostic_focus_revision += 1
+
+    def _update_diagnostic_navigator(self) -> None:
+        """Publish a compact description for the plot-adjacent navigator."""
+        check = self._active_diagnostic_check()
+        if check is None:
+            self.diagnostic_navigator_text = ""
+            return
+        from .presentation import diagnostic_result_catalog
+        rows = diagnostic_result_catalog(
+            self.diagnostic_report, self.transition_diagnostic_report,
+            finding_filter=self.diagnostic_finding_filter,
+            sort_by=self.diagnostic_result_sort,
+            maximum=self.diagnostic_max_results)["rows"]
+        selected = (("coverage", self.diagnostic_selected_component_index)
+                    if self.diagnostic_selected_component_index >= 0 else
+                    ("critical", self.diagnostic_selected_critical_index))
+        position = next((i for i, row in enumerate(rows)
+                         if (row["source"], row["index"]) == selected), None)
+        if position is None:
+            self.diagnostic_navigator_text = (
+                "**Check {}** · {} finding(s)".format(check.sequence, len(rows)))
+        else:
+            self.diagnostic_navigator_text = (
+                "**Issue {} of {}** · {}".format(
+                    position + 1, len(rows), rows[position]["label"]))
+
+    def select_relative_diagnostic_result(self, direction: int) -> None:
+        """Select and focus the adjacent finding in the current ordering."""
+        from .presentation import diagnostic_result_catalog
+        rows = diagnostic_result_catalog(
+            self.diagnostic_report, self.transition_diagnostic_report,
+            finding_filter=self.diagnostic_finding_filter,
+            sort_by=self.diagnostic_result_sort,
+            maximum=self.diagnostic_max_results)["rows"]
+        if not rows:
+            return
+        selected = (("coverage", self.diagnostic_selected_component_index)
+                    if self.diagnostic_selected_component_index >= 0 else
+                    ("critical", self.diagnostic_selected_critical_index))
+        current = next((i for i, row in enumerate(rows)
+                        if (row["source"], row["index"]) == selected), -1)
+        target = max(0, min(len(rows) - 1, current + int(direction)))
+        self.select_diagnostic_result(
+            rows[target]["source"], rows[target]["index"], focus=True)
+
+    def render_diagnostic_focus(self) -> None:
+        """Render the selected issue bounds while retaining its check evidence."""
+        bounds = self.diagnostic_focus_bounds
+        check = self._active_diagnostic_check()
+        if bounds is None or check is None or self.diagnostic_stale:
+            return
+        if self.is_rendering:
+            self._pending_diagnostic_focus = tuple(bounds)
+            self.status_text = "Issue view queued until the current operation finishes."
+            return
+        viewport = Viewport2D.from_bounds(check.config.plane, bounds)
+        config = replace(
+            self._current_config(), plane=check.config.plane,
+            viewport=viewport, bounds=tuple(bounds),
+            universe_depth=check.config.universe_depth)
+        self.load_draft(config)
+        self.apply(record_history=True)
+
+    def show_diagnostic_overview(self) -> None:
+        """Return to the selected check's original checked bounds."""
+        check = self._active_diagnostic_check()
+        if check is None:
+            return
+        self.diagnostic_focus_bounds = tuple(check.config.bounds)
+        check.inspection_bounds = self.diagnostic_focus_bounds
+        self.diagnostic_focus_revision += 1
+
+    def show_diagnostic_context(self) -> None:
+        """Expand the current issue view without exceeding the check overview."""
+        check = self._active_diagnostic_check()
+        bounds = self.diagnostic_focus_bounds
+        if check is None or bounds is None:
+            return
+        u0, u1, v0, v1 = bounds
+        cu, cv = (u0 + u1) / 2.0, (v0 + v1) / 2.0
+        width, height = 2.0 * (u1 - u0), 2.0 * (v1 - v0)
+        overview = check.config.bounds
+        width = min(width, overview[1] - overview[0])
+        height = min(height, overview[3] - overview[2])
+        next_bounds = (
+            max(overview[0], min(cu - width / 2.0, overview[1] - width)),
+            min(overview[1], max(cu + width / 2.0, overview[0] + width)),
+            max(overview[2], min(cv - height / 2.0, overview[3] - height)),
+            min(overview[3], max(cv + height / 2.0, overview[2] + height)),
+        )
+        self.diagnostic_focus_bounds = next_bounds
+        check.inspection_bounds = next_bounds
+        self.diagnostic_focus_revision += 1
 
     def rerun_selected_critical_finding(self) -> None:
         """Reclassify one retained universe-local transition witness."""
@@ -2069,6 +2532,8 @@ class SliceSession(param.Parameterized):
             "**Provisional tile selected**  \n"
             "Run a deep scan to resolve this bounded local region. It was omitted "
             "from the viewport refinement budget and is not clean evidence.")
+        self._capture_active_diagnostic_check()
+        self._update_diagnostic_navigator()
 
     def start_deep_scan_selected_component(self) -> None:
         """Run a higher-density bounded scan only around the selected component."""
@@ -2136,7 +2601,8 @@ class SliceSession(param.Parameterized):
     def _point_focus_bounds(self, uv):
         if uv is None or len(uv) != 2:
             return None
-        bounds = self.committed_config.bounds
+        check = self._active_diagnostic_check()
+        bounds = check.config.bounds if check is not None else self.committed_config.bounds
         radius = max(abs(bounds[1] - bounds[0]),
                      abs(bounds[3] - bounds[2])) * 0.025
         radius = max(radius, 1e-9)
@@ -2201,7 +2667,7 @@ class SliceSession(param.Parameterized):
                     float(self.diagnostic_domain_v_max))
         return None
 
-    def _clear_diagnostics(self) -> None:
+    def _clear_diagnostics(self, *, forget_active: bool = True) -> None:
         # A later scan is a new progress lineage even when the view happens to
         # be unchanged; never let it overwrite a previously selected checkpoint
         # until the user explicitly saves or loads that lineage.
@@ -2222,6 +2688,9 @@ class SliceSession(param.Parameterized):
         self.diagnostic_detail_text = diagnostic_component_text(None)
         self._clear_selected_critical_artifacts()
         self.diagnostic_summary_text = diagnostic_summary_text(None, None)
+        self.diagnostic_navigator_text = ""
+        if forget_active:
+            self.diagnostic_active_check_id = ""
 
     def step_slice(self, direction: float) -> None:
         if self.slice_step <= 0:
@@ -2348,7 +2817,7 @@ class SliceSession(param.Parameterized):
         self._raw_result = result
         self._apply_filter()
         self.status_text = status_text(result)
-        self._clear_diagnostics()
+        self._reconcile_diagnostics_with_view(self.committed_config)
 
     def save_selection_group(self) -> None:
         name = self.selection_group.strip() or "group1"
@@ -2493,20 +2962,31 @@ def _surface_label_method_label(method: str) -> str:
     return "Fast (bounded sparse)"
 
 
-def _json_safe(value):
+def _json_safe(value, _ancestors=None):
     """Recursively normalize bounded native receipts for standard JSON."""
     if value is None or isinstance(value, (bool, int, float, str)):
         return value
-    if isinstance(value, dict):
-        return {str(key): _json_safe(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_json_safe(item) for item in value]
+    if isinstance(value, (dict, list, tuple)):
+        ancestors = set() if _ancestors is None else _ancestors
+        identifier = id(value)
+        if identifier in ancestors:
+            return "<recursive reference>"
+        ancestors.add(identifier)
+        try:
+            if isinstance(value, dict):
+                return {
+                    str(key): _json_safe(item, ancestors)
+                    for key, item in value.items()
+                }
+            return [_json_safe(item, ancestors) for item in value]
+        finally:
+            ancestors.remove(identifier)
     item = getattr(value, "item", None)
     if callable(item):
-        return _json_safe(item())
+        return _json_safe(item(), _ancestors)
     values = getattr(value, "tolist", None)
     if callable(values):
-        return _json_safe(values())
+        return _json_safe(values(), _ancestors)
     return str(value)
 
 

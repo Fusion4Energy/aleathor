@@ -269,6 +269,9 @@ class SliceControls:
         previous = pn.widgets.Button(label="Previous", width=86, disabled=True)
         next_result = pn.widgets.Button(label="Next", width=64, disabled=True)
         clear = pn.widgets.Button(label="Clear geometry results")
+        check_selector = pn.widgets.Select(
+            label="Retained checks", options=vm.diagnostic_check_choices(),
+            value=vm.diagnostic_active_check_id, sizing_mode="stretch_width")
         export_receipt = pn.widgets.Button(label="Export diagnostic receipt")
         save_checkpoint = pn.widgets.Button(
             label="Save arrangement checkpoint", disabled=True)
@@ -360,11 +363,10 @@ if (navigator.clipboard && window.isSecureContext) {
         domain_fields = pn.Column()
         results_header = pn.pane.Markdown("No diagnostic results.")
         results = pn.Column(
-            sizing_mode="stretch_width", height=320,
-            styles={"overflow-y": "auto"})
+            sizing_mode="stretch_width")
         result_buttons = {}
         page_state = {"index": 0, "rows": []}
-        page_size = 50
+        page_size = 15
         page_previous = pn.widgets.Button(label="Previous page", width=105)
         page_next = pn.widgets.Button(label="Next page", width=86)
         page_text = pn.pane.Markdown(min_width=110)
@@ -382,6 +384,28 @@ if (navigator.clipboard && window.isSecureContext) {
         recheck.on_click(lambda _event: vm.rerun_selected_critical_finding())
         cancel.on_click(lambda _event: vm.cancel_bounded_diagnostics())
         clear.on_click(lambda _event: vm.clear_bounded_diagnostics())
+
+        check_selector_state = {"updating": False}
+
+        def activate_check(event):
+            if check_selector_state["updating"]:
+                return
+            vm.activate_diagnostic_check(event.new)
+
+        def update_check_selector(_event=None):
+            check_selector_state["updating"] = True
+            try:
+                check_selector.options = vm.diagnostic_check_choices()
+                check_selector.value = vm.diagnostic_active_check_id
+                check_selector.disabled = bool(vm.diagnostic_running or vm.is_rendering)
+            finally:
+                check_selector_state["updating"] = False
+
+        self._watch(check_selector, activate_check, "value")
+        self._watch(vm, update_check_selector,
+                    ["diagnostic_check_revision", "diagnostic_active_check_id",
+                     "diagnostic_running", "is_rendering"])
+        update_check_selector()
         export_receipt.on_click(lambda _event: vm.export_diagnostic_receipt())
         save_checkpoint.on_click(
             lambda _event: vm.export_arrangement_checkpoint())
@@ -663,6 +687,9 @@ if (navigator.clipboard && window.isSecureContext) {
             _number_widget(vm, "diagnostic_deep_max_workers", "Deep-scan worker cap"),
             _number_widget(vm, "diagnostic_deep_max_tiles", "Deep-scan maximum tiles"),
             _number_widget(vm, "diagnostic_max_results", "Maximum result-list rows"),
+            _number_widget(
+                vm, "diagnostic_retained_grid_bytes",
+                "Retained diagnostic-grid bytes"),
         )
         how_it_works_content = pn.pane.Markdown(
                 "The first action screens the complete visible slice and verifies "
@@ -673,7 +700,9 @@ if (navigator.clipboard && window.isSecureContext) {
                 "halo; amber dotted outlines remain unresolved. Witness markers "
                 "identify the retained evidence point, and blue regions are queued "
                 "or provisional. Gap claims require an explicitly declared required "
-                "domain.")
+                "domain. Older checks may be reduced to compact evidence when the "
+                "retained-grid budget is reached; their findings and focus bounds "
+                "remain available, while sampled pixel outlines may be omitted.")
         checkpoint_content = pn.Column(
             pn.pane.Markdown(
                 "Save or load once to arm atomic autosave. Progress is then "
@@ -686,6 +715,7 @@ if (navigator.clipboard && window.isSecureContext) {
             export_receipt,
         )
         finding_controls = pn.Column(
+            check_selector,
             pn.pane.Markdown("#### Findings"),
             _select_widget(vm, "diagnostic_finding_filter", "Show findings", self._watch),
             _select_widget(vm, "diagnostic_result_sort", "Sort by", self._watch),
@@ -704,6 +734,9 @@ if (navigator.clipboard && window.isSecureContext) {
             css_classes=["aleathor-issues-columns"],
             sizing_mode="stretch_width")
         check_settings_content = pn.Column(
+            pn.pane.Markdown(
+                "Settings below apply to the next check. Continuing a retained "
+                "check uses the scope and safety policy captured when it began."),
             quality, profile_help,
             _select_widget(vm, "diagnostic_required_domain", "Gap domain", self._watch),
             domain_fields, clear)
