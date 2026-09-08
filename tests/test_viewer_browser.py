@@ -61,7 +61,10 @@ def test_fullscreen_scrolls_without_squeezing_or_overlapping(simple_model, tmp_p
                         resolution: Bokeh.documents[0].get_model_by_name('fullscreen-resolution').data};
             }""")
             assert metrics["scroll"] > metrics["height"]
-            assert metrics["sizing"] == "scale_width"
+            expected_sizing = "fixed" if mode == "Fixed width" else "scale_width"
+            assert metrics["sizing"] == expected_sizing
+            if mode == "Fixed width":
+                assert metrics["width"] == 600
             assert metrics["bounds"] == pytest.approx(session.committed_config.bounds)
             assert metrics["resolution"]["width"] == [round(metrics["width"] * 2)]
             assert metrics["resolution"]["height"] == [round(metrics["plotHeight"] * 2)]
@@ -84,8 +87,10 @@ def test_fullscreen_scrolls_without_squeezing_or_overlapping(simple_model, tmp_p
                     plot.width = plot.height = pane.width = pane.height = null;
                     plot.frame_width = plot.frame_height = width;
                     await new Promise(r => setTimeout(r, 500));
-                    if (plot.inner_width < 500 || plot.inner_height < 500)
-                        throw new Error('Fixed-width edit collapsed fullscreen');
+                    // Bokeh rounds the frame and reserves axis/toolbar space.
+                    if (Math.abs(plot.inner_width - width) > 2 ||
+                        Math.abs(plot.inner_height - width) > width * 0.03)
+                        throw new Error(`Expected ${width}, got ${plot.inner_width} x ${plot.inner_height}`);
                 }
                 // A completed Python render also republishes frame height.
                 plot.aspect_ratio = 1;
@@ -93,7 +98,7 @@ def test_fullscreen_scrolls_without_squeezing_or_overlapping(simple_model, tmp_p
                 await new Promise(r => setTimeout(r, 500));
                 if (plot.inner_width < 500 || plot.inner_height < 500)
                     throw new Error('Render completion collapsed fullscreen');
-                if (plot.sizing_mode !== 'scale_width' || pane.sizing_mode !== 'scale_width')
+                if (plot.sizing_mode !== 'fixed' || pane.sizing_mode !== 'fixed')
                     throw new Error('Fullscreen sizing contract was not restored');
                 layout.data = {...layout.data, mode: [mode],
                     revision: [layout.data.revision[0] + 1]};
@@ -113,7 +118,7 @@ def test_fullscreen_scrolls_without_squeezing_or_overlapping(simple_model, tmp_p
             page.get_by_role("button", name="Controls", exact=True).click()
             page.evaluate(await_layout)
             assert page.evaluate("""() => Bokeh.documents[0]
-                .get_model_by_name('fullscreen-plot').sizing_mode""") == "scale_width"
+                .get_model_by_name('fullscreen-plot').sizing_mode""") == expected_sizing
             assert page.evaluate("""() => {
                 const plot = Bokeh.documents[0].get_model_by_name('fullscreen-plot');
                 return plot.inner_width / plot.inner_height;

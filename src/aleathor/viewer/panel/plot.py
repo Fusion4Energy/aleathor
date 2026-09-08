@@ -418,15 +418,18 @@ state.frame = requestAnimationFrame(() => {
     // width edit or a completed render). Restore the entire sizing contract
     // before measuring; clearing frame sizes alone collapses a fixed plot.
     let changed = false
+    const fixed = display_layout.data.mode[0] === 'fixed'
+    const sizing = fixed ? 'fixed' : 'scale_width'
     for (const model of [plot, plot._aleathor_plot_pane].filter(Boolean)) {
-      if (model.sizing_mode !== 'scale_width') {
-        model.sizing_mode = 'scale_width'
+      if (model.sizing_mode !== sizing) {
+        model.sizing_mode = sizing
         changed = true
       }
     }
-    for (const property of ['frame_width', 'frame_height']) {
-      if (plot[property] != null) {
-        plot[property] = null
+    for (const [property, field] of [['frame_width', 'width'], ['frame_height', 'height']]) {
+      const size = fixed ? display_layout.data[field][0] : null
+      if (plot[property] !== size) {
+        plot[property] = size
         changed = true
       }
     }
@@ -456,7 +459,8 @@ state.frame = requestAnimationFrame(() => {
     // Correct the outer aspect for axes/toolbars so the inner frame has
     // equal world units without expanding the requested geometry bounds.
     const outerAspect = plot.outer_width / (width / aspect + plot.outer_height - height)
-    if (Number.isFinite(outerAspect) && outerAspect > 0 &&
+    const fixed = data.mode[0] === 'fixed'
+    if (!fixed && Number.isFinite(outerAspect) && outerAspect > 0 &&
         Math.abs(plot.aspect_ratio - outerAspect) > 1e-4)
       plot.aspect_ratio = outerAspect
     state.timer = setTimeout(() => {
@@ -465,8 +469,10 @@ state.frame = requestAnimationFrame(() => {
       // A layout change may have invalidated the measured frame since this
       // timer was scheduled. Never turn an empty frame into a 1-pixel render.
       if (plot.inner_width !== width || plot.inner_height !== height ||
-          plot.sizing_mode !== 'scale_width' ||
-          plot.frame_width != null || plot.frame_height != null)
+          display_layout.data.mode[0] !== data.mode[0] ||
+          plot.sizing_mode !== (fixed ? 'fixed' : 'scale_width') ||
+          plot.frame_width !== (fixed ? data.width[0] : null) ||
+          plot.frame_height !== (fixed ? data.height[0] : null))
         return
       const ratio = window.devicePixelRatio || 1
       const w = Math.max(1, Math.round(plot.inner_width * ratio))
