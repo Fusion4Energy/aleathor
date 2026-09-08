@@ -380,16 +380,16 @@ class TestSlicingCheckGridOverlaps:
 
     def test_returns_list(self, simple_model, bounds_xy):
         from aleathor.slicing import check_grid_overlaps
-        grid = simple_model.slice.grid(axis="z", value=0, bounds=bounds_xy, resolution=(10, 10),
-                                               error_mode="fast")
+        grid = simple_model.analysis.coverage_grid(
+            axis="z", value=0, bounds=bounds_xy, resolution=(10, 10))
         errors = check_grid_overlaps(simple_model, grid)
         assert isinstance(errors, list)
         assert len(errors) == 100
 
     def test_matches_method(self, simple_model, bounds_xy):
         from aleathor.slicing import check_grid_overlaps
-        grid = simple_model.slice.grid(axis="z", value=0, bounds=bounds_xy, resolution=(10, 10),
-                                               error_mode="fast")
+        grid = simple_model.analysis.coverage_grid(
+            axis="z", value=0, bounds=bounds_xy, resolution=(10, 10))
         r1 = check_grid_overlaps(simple_model, grid)
         r2 = simple_model.slice.check_overlaps(grid)
         assert r1 == r2
@@ -411,9 +411,9 @@ class TestSlicingCheckGridOverlaps:
         inner = ath.Sphere(0, 0, 0, radius=3.0)
         model.add_cell(region=-outer, material=1, density=1.0)
         model.add_cell(region=-inner, material=2, density=2.0)
-        grid = model.slice.grid(
+        grid = model.analysis.coverage_grid(
             axis="z", value=0.0, bounds=(-12, 12, -12, 12),
-            resolution=(64, 64), error_mode="fast")
+            resolution=(64, 64))
         refined = model.slice.refine_tile_coverage(grid, tile_size=(16, 16))
         report = model.slice.diagnostic_components(refined)
 

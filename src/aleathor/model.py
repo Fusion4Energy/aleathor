@@ -362,17 +362,29 @@ class SliceApi:
              up: Optional[Tuple[float, float, float]] = None,
              bounds: Optional[Tuple[float, float, float, float]] = None,
              resolution: Tuple[int, int] = (1000, 1000),
-             universe_depth: int = -1,
-             error_mode: str = "none") -> Dict[str, Any]:
-        """Sample cells/materials on an axis-aligned or arbitrary slice grid.
+             universe_depth: int = -1) -> Dict[str, Any]:
+        """Sample rendering fields on an axis-aligned or arbitrary slice.
 
-        ``error_mode`` controls geometry diagnostics: ``"none"`` returns only
-        cell/material IDs, ``"fast"`` adds fast coverage/error arrays, and
-        ``"full"`` uses exact coverage, boundary ambiguity filtering,
-        component classification, and analytical ``'error_lines'`` when
-        available. Per-pixel fields are returned as one-dimensional NumPy
-        arrays (``intc`` IDs and ``uint8`` diagnostics).
+        This operation deliberately performs no geometry diagnosis. Use
+        :meth:`AnalysisApi.coverage_grid` as the provisional input to the
+        bounded diagnostic pipeline. Per-pixel fields are returned as
+        one-dimensional NumPy arrays.
         """
+        return self._grid_impl(
+            axis=axis, value=value, origin=origin, normal=normal, up=up,
+            bounds=bounds, resolution=resolution,
+            universe_depth=universe_depth, error_mode="none")
+
+    def _grid_impl(self, *, axis: Optional[str] = None,
+                   value: Optional[float] = None,
+                   origin: Optional[Tuple[float, float, float]] = None,
+                   normal: Optional[Tuple[float, float, float]] = None,
+                   up: Optional[Tuple[float, float, float]] = None,
+                   bounds: Optional[Tuple[float, float, float, float]] = None,
+                   resolution: Tuple[int, int] = (1000, 1000),
+                   universe_depth: int = -1,
+                   error_mode: str = "none") -> Dict[str, Any]:
+        """Internal grid dispatcher, including native diagnostic rasters."""
         model = self._model
         model._ensure_query_caches()
         if bounds is None:
@@ -467,7 +479,8 @@ class SliceApi:
         missing = [key for key in required if key not in grid_result]
         if missing:
             raise ValueError(
-                "grid_result must come from grid(error_mode='fast' or 'full'); "
+                "grid_result must come from model.analysis.coverage_grid() "
+                "or model.analysis.exact_coverage_grid(); "
                 f"missing {', '.join(missing)}")
         if len(tile_size) != 2 or tile_size[0] <= 0 or tile_size[1] <= 0:
             raise ValueError("tile_size must contain two positive integers")
@@ -2258,6 +2271,45 @@ class AnalysisApi:
 
     def __init__(self, model: 'Model'):
         self._model = model
+
+    def coverage_grid(
+            self, *, axis: Optional[str] = None,
+            value: Optional[float] = None,
+            origin: Optional[Tuple[float, float, float]] = None,
+            normal: Optional[Tuple[float, float, float]] = None,
+            up: Optional[Tuple[float, float, float]] = None,
+            bounds: Optional[Tuple[float, float, float, float]] = None,
+            resolution: Tuple[int, int] = (1000, 1000),
+            universe_depth: int = -1) -> Dict[str, Any]:
+        """Return a fast, provisional slice-coverage raster.
+
+        The result supplies candidate evidence to
+        :meth:`SliceApi.refine_tile_coverage`; it is not a clean-geometry
+        verdict by itself.
+        """
+        return self._model.slice._grid_impl(
+            axis=axis, value=value, origin=origin, normal=normal, up=up,
+            bounds=bounds, resolution=resolution,
+            universe_depth=universe_depth, error_mode="fast")
+
+    def exact_coverage_grid(
+            self, *, axis: Optional[str] = None,
+            value: Optional[float] = None,
+            origin: Optional[Tuple[float, float, float]] = None,
+            normal: Optional[Tuple[float, float, float]] = None,
+            up: Optional[Tuple[float, float, float]] = None,
+            bounds: Optional[Tuple[float, float, float, float]] = None,
+            resolution: Tuple[int, int] = (1000, 1000),
+            universe_depth: int = -1) -> Dict[str, Any]:
+        """Return the explicit exact-coverage raster diagnostic.
+
+        Prefer the bounded ``coverage_grid`` → ``refine_tile_coverage``
+        pipeline for large or interactive views.
+        """
+        return self._model.slice._grid_impl(
+            axis=axis, value=value, origin=origin, normal=normal, up=up,
+            bounds=bounds, resolution=resolution,
+            universe_depth=universe_depth, error_mode="full")
 
     @staticmethod
     def _decorate_transition_result(result: Dict[str, Any]) -> Dict[str, Any]:

@@ -280,27 +280,33 @@ def render_plot(model, params: PlotParams, verbose: bool = False) -> bool:
 
     bounds = (params.u_min, params.u_max, params.v_min, params.v_max)
     resolution = (params.width, params.height)
+    if params.error_mode == "none":
+        grid_query = model.slice.grid
+    elif params.error_mode == "fast":
+        grid_query = model.analysis.coverage_grid
+    else:
+        grid_query = model.analysis.exact_coverage_grid
 
     # Get grid data (this is the only query needed - contours are derived from grid)
     if params.slice_type == 'Z':
-        grid = model.slice.grid(axis="z", value=params.value, bounds=bounds, resolution=resolution,
-                                     error_mode=params.error_mode)
+        grid = grid_query(axis="z", value=params.value, bounds=bounds,
+                          resolution=resolution)
         xlabel, ylabel = 'X', 'Y'
         title = f'Z = {params.value:.4g}'
     elif params.slice_type == 'Y':
-        grid = model.slice.grid(axis="y", value=params.value, bounds=bounds, resolution=resolution,
-                                     error_mode=params.error_mode)
+        grid = grid_query(axis="y", value=params.value, bounds=bounds,
+                          resolution=resolution)
         xlabel, ylabel = 'X', 'Z'
         title = f'Y = {params.value:.4g}'
     elif params.slice_type == 'X':
-        grid = model.slice.grid(axis="x", value=params.value, bounds=bounds, resolution=resolution,
-                                     error_mode=params.error_mode)
+        grid = grid_query(axis="x", value=params.value, bounds=bounds,
+                          resolution=resolution)
         xlabel, ylabel = 'Y', 'Z'
         title = f'X = {params.value:.4g}'
     elif params.slice_type == 'PLANE':
-        grid = model.slice.grid(origin=params.origin, normal=params.normal, up=params.up,
-                                bounds=bounds, resolution=resolution,
-                                error_mode=params.error_mode)
+        grid = grid_query(origin=params.origin, normal=params.normal,
+                          up=params.up, bounds=bounds,
+                          resolution=resolution)
         xlabel, ylabel = 'U', 'V'
         title = f'Plane at {params.origin}'
     else:

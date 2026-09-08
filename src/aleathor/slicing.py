@@ -294,7 +294,7 @@ def check_grid_overlaps(
 ) -> List[int]:
     """Return per-pixel error flags from a grid result.
 
-    If the grid was computed with ``error_mode="fast"``, the returned list
+    If the grid came from ``model.analysis.coverage_grid()``, the returned list
     contains the error flag for each pixel (0 = OK, 1 = overlap,
     2 = undefined).  A ``-1`` means that bounded refinement left the pixel
     inconclusive; it must not be interpreted as a geometry gap.  If error
@@ -302,7 +302,7 @@ def check_grid_overlaps(
 
     Args:
         model: The Model (unused currently, reserved for future use).
-        grid_result: Dict returned by ``model.slice.grid()`` with error_mode="fast".
+        grid_result: Dict returned by ``model.analysis.coverage_grid()``.
         universe_depth: Passed through if re-querying is needed (not used
             currently — the errors are taken from the grid_result directly).
 

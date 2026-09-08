@@ -534,31 +534,40 @@ Return a dict with `'curves'` (list of curve dicts, each with `'type'`, `'surfac
 
 ```python
 model.slice.grid(axis="z", value=z, bounds=bounds, resolution=(1000,1000),
-                 universe_depth=-1, error_mode="none") -> dict
+                 universe_depth=-1) -> dict
 model.slice.grid(axis="y", value=y, bounds=bounds, ...) -> dict
 model.slice.grid(axis="x", value=x, bounds=bounds, ...) -> dict
 model.slice.grid(origin=origin, normal=normal, up=up, bounds=bounds, ...) -> dict
 ```
 
-Sample cell/material IDs on a 2D pixel grid. Returns a dict with:
+Sample rendering fields on a 2D pixel grid. This method never runs geometry
+diagnostics. Returns a dict with:
 
 | Key | Type | Description |
 |-----|------|-------------|
 | `cell_ids` | `numpy.ndarray` (`intc`) | Cell ID at each pixel (-1 = void) |
 | `material_ids` | `numpy.ndarray` (`intc`) | Material ID at each pixel (0 = void) |
-| `errors` | `numpy.ndarray` (`uint8`) | Error flags (only if `error_mode != "none"`) |
-| `coverage` | `numpy.ndarray` (`uint8`) | Coverage classes (0=none, 1=one, 2=multi; only if `error_mode != "none"`) |
-| `secondary_cell_ids` | `numpy.ndarray` (`intc`) | Secondary cell IDs for multi-coverage pixels |
-| `error_components` | `list[dict]` | Connected error components |
-| `error_lines` | `list[dict]` | Analytical error segments (only if `error_mode="full"`) |
 | `nx`, `ny` (or `nu`, `nv`) | `int` | Grid dimensions |
 | `x_min`, `x_max`, ... | `float` | Viewport bounds |
 
 **`universe_depth`**: `-1` = innermost cell, `0` = root only, `N` = cells at depth N.
 
-**`error_mode`**: `"none"` disables diagnostics, `"fast"` adds fast coverage/error arrays, and `"full"` uses exact coverage, boundary ambiguity filtering, component classification, and analytical error lines. Error values: 0=ok, 1=overlap, 2=undefined.
-
 The arrays are flat, row-major buffers of length `nx * ny` (or `nu * nv`).
+
+### Coverage Grid Diagnostics
+
+```python
+seed = model.analysis.coverage_grid(
+    axis="z", value=z, bounds=bounds, resolution=(1000, 1000))
+refined = model.slice.refine_tile_coverage(seed)
+report = model.slice.diagnostic_components(refined)
+```
+
+`analysis.coverage_grid()` returns fast provisional `errors`, `coverage`, and
+`secondary_cell_ids` arrays for the bounded refinement pipeline. It is not a
+clean-geometry verdict by itself. `analysis.exact_coverage_grid()` exposes the
+explicit whole-raster exact diagnostic for small offline grids; prefer bounded
+refinement for large or interactive views.
 
 ### Label Positioning
 
