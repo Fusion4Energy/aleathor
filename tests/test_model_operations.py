@@ -19,6 +19,57 @@ m1 1001.80c 1
 """
 
 
+@pytest.mark.parametrize("second", ["1 px 1", "1 px 0", "1 96 px 0"])
+@pytest.mark.parametrize("from_file", [False, True])
+def test_duplicate_mcnp_surface_ids_abort_loading(tmp_path, second, from_file):
+    import aleathor as ath
+
+    text = ("Duplicate surfaces\n1 0 -1 imp:n=1\n\n"
+            "c First definition\n1 px 0\n" + second +
+            "\n\ntr96 0 0 0\n")
+    with pytest.raises((ValueError, OSError)) as caught:
+        if from_file:
+            path = tmp_path / "duplicate.i"
+            path.write_text(text)
+            ath.load(str(path))
+        else:
+            ath.read_mcnp_string(text)
+    message = str(caught.value)
+    assert "Duplicate surface id=1" in message
+    assert "line 5" in message
+    assert "line 6" in message
+    assert "Surface IDs must be unique" in message
+    if "96" in second:
+        assert "transform=96" in message
+
+
+def test_distinct_mcnp_surface_ids_allow_identical_geometry():
+    import aleathor as ath
+
+    model = ath.read_mcnp_string(
+        "Distinct surfaces\n1 0 -1 -2 imp:n=1\n\n"
+        "1 px 0\n2 px 0\n\n")
+    assert model.get_cell(1) is not None
+
+
+def test_duplicate_surface_error_preserves_both_locations_for_long_cards():
+    import aleathor as ath
+
+    text = ("Long duplicate\n1 0 -420001 imp:n=1\n\n"
+            "420001 TZ 1945.740306887072400 -280.752571694456720\n"
+            "     -411.870000001534380 1.885000000000000\n"
+            "     0.200000000000000 0.200000000000000\n"
+            "420001 96 PX 841.1\n\ntr96 0 0 0\n")
+    with pytest.raises(ValueError) as caught:
+        ath.read_mcnp_string(text)
+    message = str(caught.value)
+    assert "Surface IDs must be unique." in message
+    assert "line 4 [TZ transform=0" in message
+    assert "line 7 [PX transform=96 841.1]." in message
+    assert "..." in message
+    assert "\n" not in message
+
+
 class TestMcnpImportance:
     """MCNP-only neutron and photon importance metadata."""
 

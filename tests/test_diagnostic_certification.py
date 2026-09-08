@@ -144,6 +144,47 @@ def test_certification_rejects_omitted_coverage_components():
     assert certification["reasons"] == ["coverage_incomplete"]
 
 
+def test_capped_exhaustive_discovery_preserves_sampled_overlap_evidence():
+    model = ath.Model("Capped exhaustive discovery overlap guard")
+    first = ath.Sphere(0, 0, 0, radius=2, surface_id=1)
+    second = ath.Sphere(1, 0, 0, radius=2, surface_id=2)
+    model.add_cell(region=-first, cell_id=1, material=1)
+    model.add_cell(region=-second, cell_id=2, material=2)
+    bounds = (-3.0, 3.0, -3.0, 3.0)
+    assert model.analysis.coverage_at(0.5, 0, 0)["kind"] == "overlap"
+    screen = model.analysis.screen_slice_transitions(
+        axis="z", value=0, bounds=bounds,
+        horizontal_rays=2, vertical_rays=2)
+
+    def verify(mode):
+        return model.analysis.verify_slice_arrangement(
+            screen, axis="z", value=0, bounds=bounds,
+            max_tile_span=6, max_tiles=1,
+            tile_options={
+                "occurrence_discovery": mode,
+                "max_exhaustive_occurrence_hits": 1,
+                "max_critical_scratch_bytes": 16 * 1024 * 1024,
+            })
+
+    sampled = verify("sampled")
+    capped = verify("exhaustive")
+
+    def evidence(result):
+        return {
+            (finding["category"], tuple(finding["uv"]),
+             finding["source_surface_id"])
+            for finding in result["critical_findings"]
+        }
+
+    assert evidence(sampled)
+    assert evidence(sampled) <= evidence(capped)
+    assert capped["occurrence_enumeration_complete"] is False
+    assert capped["arrangement_complete"] is False
+    assert capped["critical_exhaustive_chain_hits"] > 0
+    assert capped["verification_pages"][0]["critical_stop_reason"] == \
+        "max_exhaustive_occurrence_hits"
+
+
 def test_unseeded_child_overlap_cannot_receive_clean_certification():
     """Exhaustive discovery finds a child occurrence missed by page seeds."""
     model = ath.Model("Unseeded child occurrence certification guard")
