@@ -63,6 +63,8 @@ class DiagnosticCheckRecord:
     arrangement_tile_span: float = 0.0
     arrangement_subdivision_depth: int = 0
     continuation_settings_captured: bool = True
+    execution_state: str = "ready"
+    execution_stop_reason: Optional[str] = None
     diagnostic_grid: Any = None
     diagnostic_report: Any = None
     transition_report: Any = None
@@ -88,6 +90,8 @@ class DiagnosticCheckRecord:
                arrangement_tile_span: float = 0.0,
                arrangement_subdivision_depth: int = 0,
                continuation_settings_captured: bool = True,
+               execution_state: str = "ready",
+               execution_stop_reason: Optional[str] = None,
                model_identity: Any = None,
                parent_check_id: Optional[str] = None,
                parent_finding_key: Optional[str] = None) -> "DiagnosticCheckRecord":
@@ -109,6 +113,8 @@ class DiagnosticCheckRecord:
                 arrangement_subdivision_depth),
             continuation_settings_captured=bool(
                 continuation_settings_captured),
+            execution_state=str(execution_state),
+            execution_stop_reason=execution_stop_reason,
         )
 
 

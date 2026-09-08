@@ -41,8 +41,11 @@ from .geometry import (Bounds, axis_rotation_angle_from_points,
                        axis_rotation_plane, constrain_aspect)
 from .presentation import (catalog_detail, critical_finding_cards_text,
                            critical_finding_copy_text, diagnostic_component_text,
+                           diagnostic_component_explanation_text,
                            critical_finding_groups, critical_finding_identity,
-                           critical_finding_text, diagnostic_summary_text,
+                           critical_finding_explanation_text,
+                           diagnostic_result_catalog,
+                           diagnostic_row_contains, diagnostic_summary_text,
                            mcnp_cell_card, mcnp_surface_card, selection_text,
                            status_text)
 
@@ -143,7 +146,7 @@ class SliceSession(param.Parameterized):
         default=1.0, bounds=(1e-12, None))
     diagnostic_arrangement_tile_span = param.Number(
         default=10.0, bounds=(1e-12, None))
-    diagnostic_arrangement_batches = param.Integer(default=8, bounds=(0, None))
+    diagnostic_arrangement_batches = param.Integer(default=0, bounds=(0, None))
     diagnostic_arrangement_subdivision_depth = param.Integer(
         default=4, bounds=(0, 12))
     diagnostic_max_curves_per_tile = param.Integer(default=1024, bounds=(1, None))
@@ -223,6 +226,10 @@ class SliceSession(param.Parameterized):
         default="**Not scanned.** No geometry diagnostic evidence is available.")
     is_rendering = param.Boolean(default=False, precedence=-1)
     diagnostic_running = param.Boolean(default=False, precedence=-1)
+    diagnostic_execution_state = param.Selector(
+        default="idle",
+        objects=["idle", "ready", "running", "pausing", "paused", "completed",
+                 "stopped", "failed"], precedence=-1)
     diagnostic_stale = param.Boolean(default=False, precedence=-1)
     diagnostic_active_check_id = param.String(default="", precedence=-1)
     diagnostic_check_revision = param.Integer(default=0, precedence=-1)
@@ -258,6 +265,7 @@ class SliceSession(param.Parameterized):
         self._diagnostic_dispatcher = None
         self._diagnostic_generation = 0
         self._diagnostic_cancel_requested = False
+        self._arrangement_run = None
         self._render_generation = 0
         self._render_cancel_requested = False
         self._render_running = False
@@ -330,11 +338,15 @@ class SliceSession(param.Parameterized):
             else:
                 location = "Arbitrary plane at ({:.4g}, {:.4g}, {:.4g})".format(
                     *plane.origin)
-            reports = check.transition_report or {}
-            count = len(reports.get("critical_findings", ()))
-            count += int((check.diagnostic_report or {}).get(
-                "published_component_count", 0))
+            catalog = diagnostic_result_catalog(
+                check.diagnostic_report, check.transition_report,
+                maximum=1_000_000)
+            count = catalog["total"]
             suffix = " · old geometry" if check.stale else ""
+            if check.execution_state in {"running", "pausing", "paused",
+                                         "stopped"}:
+                suffix += " · {}".format(
+                    check.execution_state.replace("_", " "))
             if check.heavy_data_evicted:
                 suffix += " · compact evidence"
             if check.parent_check_id is not None:
@@ -342,7 +354,7 @@ class SliceSession(param.Parameterized):
                                if item.check_id == check.parent_check_id), None)
                 suffix += " · child of check {}".format(
                     parent.sequence if parent is not None else "?")
-            choices["Check {} · {} · {} finding(s){}".format(
+            choices["Check {} · {} · {} related finding(s){}".format(
                 check.sequence, location, count, suffix)] = check.check_id
         return choices
 
@@ -442,6 +454,7 @@ class SliceSession(param.Parameterized):
         check.cards_text = self.diagnostic_selected_cards_text
         check.summary_text = self.diagnostic_summary_text
         check.stale = self._diagnostics_are_stale()
+        check.execution_state = self.diagnostic_execution_state
 
     def _selected_diagnostic_source_index(self):
         if self.diagnostic_selected_component_index >= 0:
@@ -600,6 +613,19 @@ class SliceSession(param.Parameterized):
         check.inspection_bounds = bounds
         self.render_diagnostic_focus()
 
+    def _resume_arrangement_after_render(self) -> None:
+        """Continue an automatic run after queued inspection rendering settles."""
+        run = self._arrangement_run
+        if (run is None or not run.get("waiting_for_render") or
+                self._render_running or self.is_rendering or
+                self.diagnostic_execution_state != "running"):
+            return
+        run["waiting_for_render"] = False
+        dispatcher = self._diagnostic_dispatcher
+        if dispatcher is not None:
+            dispatcher(lambda: self._start_next_arrangement_batch(
+                run["generation"]))
+
     def _load_diagnostic_check_projection(self, check) -> None:
         self._diagnostic_geometry_revision = check.geometry_revision
         self.diagnostic_stale = bool(
@@ -618,6 +644,7 @@ class SliceSession(param.Parameterized):
         self.diagnostic_selected_evidence_text = check.evidence_text
         self.diagnostic_selected_cards_text = check.cards_text
         self.diagnostic_summary_text = check.summary_text
+        self.diagnostic_execution_state = check.execution_state
         self.diagnostic_active_check_id = check.check_id
         self._sync_diagnostic_review_and_followups()
         self._update_diagnostic_navigator()
@@ -1072,6 +1099,7 @@ class SliceSession(param.Parameterized):
                 "Render cancelled." if cancelled else
                 "Render failed: {}".format(value))
             self._resume_pending_diagnostic_focus()
+            self._resume_arrangement_after_render()
             return
 
         raw_result = value
@@ -1088,6 +1116,7 @@ class SliceSession(param.Parameterized):
         self._reconcile_diagnostics_with_view(config)
         self.render_display(getattr(self, "_display_pixel_size", None))
         self._resume_pending_diagnostic_focus()
+        self._resume_arrangement_after_render()
 
     def refresh(self) -> None:
         """Re-render the committed view without applying draft control edits."""
@@ -1202,6 +1231,7 @@ class SliceSession(param.Parameterized):
             self.status_text = status_text(self._raw_result)
             self.render_display(getattr(self, "_display_pixel_size", None))
         self._resume_pending_diagnostic_focus()
+        self._resume_arrangement_after_render()
 
     def _refresh_surface_labels(self, *events) -> None:
         """Surface labelling is a presentation choice, not a draft edit.
@@ -1390,6 +1420,11 @@ class SliceSession(param.Parameterized):
     def diagnostic_primary_action(self):
         """Describe the single next action in the guided 2D workflow."""
         if self.diagnostic_running:
+            if self._arrangement_run is not None:
+                return {
+                    "action": "pause", "label": "Pause verification",
+                    "disabled": self.diagnostic_execution_state == "pausing",
+                }
             return {
                 "action": "running", "label": "Geometry check running…",
                 "disabled": True,
@@ -1418,8 +1453,13 @@ class SliceSession(param.Parameterized):
                 "disabled": False,
             }
         if report.get("verification_has_more", False):
+            if self.diagnostic_execution_state == "paused":
+                return {
+                    "action": "resume", "label": "Resume paused verification",
+                    "disabled": False,
+                }
             return {
-                "action": "resume", "label": "Resume 2D verification",
+                "action": "resume", "label": "Continue full verification",
                 "disabled": False,
             }
         return {
@@ -1434,6 +1474,8 @@ class SliceSession(param.Parameterized):
             self.start_bounded_diagnostics()
         elif action in {"verify", "resume", "retry"}:
             self.start_slice_arrangement_verification()
+        elif action == "pause":
+            self.pause_arrangement_verification()
 
     def start_bounded_diagnostics(self) -> None:
         """Run bounded diagnostics in a worker when a Panel document supports it."""
@@ -1486,22 +1528,38 @@ class SliceSession(param.Parameterized):
         if work is None:
             return
         self._capture_active_diagnostic_check()
+        check = self._active_diagnostic_check()
         geometry_revision = self._current_geometry_revision()
         self.is_rendering = True
+        self.diagnostic_execution_state = "running"
+        if check is not None:
+            check.execution_state = "running"
+            check.execution_stop_reason = None
         self.diagnostic_summary_text = "**Verifying the full visible arrangement…**"
         try:
             result = self._compute_arrangement_verification(
                 *work, batch_complete=self._publish_arrangement_progress)
             if geometry_revision == self._current_geometry_revision():
                 self._publish_arrangement_diagnostics(result)
+                complete = bool(result.get("arrangement_complete", False))
+                self.diagnostic_execution_state = (
+                    "completed" if complete else
+                    "paused" if result.get("verification_stop_reason") == "cancelled"
+                    else "stopped")
+                if check is not None:
+                    check.execution_state = self.diagnostic_execution_state
+                    check.execution_stop_reason = result.get(
+                        "verification_stop_reason")
             else:
                 self._restore_active_diagnostic_projection()
                 self.status_text = (
                     "Arrangement verification discarded because geometry changed.")
         except KeyboardInterrupt:
+            self.diagnostic_execution_state = "paused"
             self._restore_active_diagnostic_projection()
             self.status_text = "Full-view arrangement verification cancelled."
-        except (KeyError, RuntimeError, TypeError, ValueError) as exc:
+        except Exception as exc:
+            self.diagnostic_execution_state = "failed"
             self._restore_active_diagnostic_projection()
             self.status_text = (
                 "Full-view arrangement verification failed: {}".format(exc))
@@ -1509,7 +1567,7 @@ class SliceSession(param.Parameterized):
             self.is_rendering = False
 
     def start_slice_arrangement_verification(self) -> None:
-        """Run resumable full-view verification without blocking Panel."""
+        """Run full-view verification as responsive, automatically continued batches."""
         if self.diagnostic_running:
             return
         work = self._arrangement_work()
@@ -1520,13 +1578,56 @@ class SliceSession(param.Parameterized):
             self.run_slice_arrangement_verification()
             return
         self._capture_active_diagnostic_check()
+        check = self._active_diagnostic_check()
+        if check is None:
+            return
         self._diagnostic_generation += 1
         generation = self._diagnostic_generation
         self._diagnostic_cancel_requested = False
+        configured_batches = int(check.arrangement_batches)
+        self._arrangement_run = {
+            "generation": generation,
+            "check_id": check.check_id,
+            "check": check,
+            "config": work[0],
+            "report": work[1],
+            "geometry_revision": self._current_geometry_revision(),
+            "remaining_batches": configured_batches or None,
+            "waiting_for_render": False,
+            "native_active": False,
+        }
         self.diagnostic_running = True
-        self.is_rendering = True
+        self.diagnostic_execution_state = "running"
+        check.execution_state = "running"
+        check.execution_stop_reason = None
         self.status_text = "Full-view arrangement verification running…"
         self.diagnostic_summary_text = "**Verifying the full visible arrangement…**"
+        self._start_next_arrangement_batch(generation)
+
+    @staticmethod
+    def _arrangement_progress_signature(report):
+        """Return progress fields that may change after work or subdivision."""
+        return tuple(int(report.get(name, 0) or 0) for name in (
+            "verification_tiles_processed", "verification_tiles_queued",
+            "verified_arrangement_page_count",
+            "subdivided_verification_page_count",
+            "incomplete_verification_page_count"))
+
+    def _start_next_arrangement_batch(self, generation) -> None:
+        """Start one native batch after pending view work has released the model."""
+        run = self._arrangement_run
+        if (self._closed or run is None or generation != run["generation"] or
+                generation != self._diagnostic_generation or
+                self.diagnostic_execution_state != "running"):
+            return
+        if self._render_running or self.is_rendering:
+            run["waiting_for_render"] = True
+            return
+        run["waiting_for_render"] = False
+        run["native_active"] = True
+        self.is_rendering = True
+        prior_signature = self._arrangement_progress_signature(run["report"])
+        dispatcher = self._diagnostic_dispatcher
 
         def worker():
             try:
@@ -1535,30 +1636,168 @@ class SliceSession(param.Parameterized):
                                self._publish_arrangement_page_progress(
                                    generation, done, total))
 
-                def batch_complete(report):
-                    dispatcher(lambda report=report:
-                               self._publish_arrangement_progress(
-                                   report, generation=generation))
-
                 payload = ("completed", self._compute_arrangement_verification(
-                    *work, progress=progress,
+                    run["config"], run["report"], progress=progress,
                     cancelled=lambda:
                         self._diagnostic_cancel_requested or
                         generation != self._diagnostic_generation,
-                    batch_complete=batch_complete))
+                    check=run["check"], batch_limit_override=1))
             except KeyboardInterrupt:
                 payload = ("cancelled", None)
             except Exception as exc:
                 payload = ("failed", _worker_failure_text(exc))
-            dispatcher(lambda: self._finish_arrangement_verification(
-                generation, payload))
+            run["native_active"] = False
+            dispatcher(lambda: self._finish_arrangement_batch(
+                generation, payload, prior_signature))
 
         Thread(target=worker, name="aleathor-arrangement-verification",
                daemon=True).start()
 
+    def pause_arrangement_verification(self) -> None:
+        """Request a cooperative pause while retaining completed evidence."""
+        if not self.diagnostic_running or self._arrangement_run is None:
+            return
+        self.diagnostic_execution_state = "pausing"
+        self._arrangement_run["check"].execution_state = "pausing"
+        self._diagnostic_cancel_requested = True
+        if self._arrangement_run.get("native_active", False):
+            try:
+                self.viewer.model._ensure_sys()
+                self.viewer.model._sys.request_interrupt()
+            except (AttributeError, RuntimeError):
+                pass
+        self.status_text = "Pausing full verification…"
+        if (not self._arrangement_run.get("native_active", False) and
+                (not self.is_rendering or
+                 self._arrangement_run.get("waiting_for_render", False))):
+            check = self._arrangement_run["check"]
+            self.diagnostic_running = False
+            self.diagnostic_execution_state = "paused"
+            check.execution_state = "paused"
+            check.execution_stop_reason = "paused_by_user"
+            self._arrangement_run = None
+            self.status_text = "Paused by you · completed evidence was retained."
+
+    def _finish_arrangement_batch(
+            self, generation, payload, prior_signature) -> None:
+        """Publish one safe-boundary snapshot and decide the next action."""
+        run = self._arrangement_run
+        if self._closed or run is None or generation != run["generation"]:
+            return
+        if generation != self._diagnostic_generation:
+            self.is_rendering = False
+            self.diagnostic_running = False
+            self.diagnostic_execution_state = "stopped"
+            run["check"].execution_state = "stopped"
+            run["check"].execution_stop_reason = "run_invalidated"
+            self._arrangement_run = None
+            return
+        self.is_rendering = False
+        state, value = payload
+        pause_requested = bool(
+            self._diagnostic_cancel_requested or
+            self.diagnostic_execution_state == "pausing")
+        self._diagnostic_cancel_requested = False
+        check = run["check"]
+
+        if (state == "completed" and
+                run["geometry_revision"] != self._current_geometry_revision()):
+            state, value = "failed", "geometry changed while verification was running"
+        if state == "failed":
+            self.diagnostic_running = False
+            self.diagnostic_execution_state = "failed"
+            check.execution_state = "failed"
+            check.execution_stop_reason = str(value)
+            self._arrangement_run = None
+            self._restore_active_diagnostic_projection()
+            self.status_text = "Full-view arrangement verification failed: {}".format(
+                value)
+            self._resume_pending_diagnostic_focus()
+            return
+        if state == "cancelled" or value is None:
+            self.diagnostic_running = False
+            self.diagnostic_execution_state = "paused"
+            check.execution_state = "paused"
+            check.execution_stop_reason = "paused_by_user"
+            self._arrangement_run = None
+            self._restore_active_diagnostic_projection()
+            self.status_text = "Paused by you · completed evidence was retained."
+            self._resume_pending_diagnostic_focus()
+            return
+
+        run["report"] = value
+        self._publish_arrangement_progress(value, generation=generation)
+        remaining = run["remaining_batches"]
+        if remaining is not None:
+            remaining -= 1
+            run["remaining_batches"] = remaining
+
+        has_more = bool(value.get("verification_has_more", False))
+        if pause_requested:
+            self.diagnostic_running = False
+            self.diagnostic_execution_state = "paused"
+            check.execution_state = "paused"
+            check.execution_stop_reason = "paused_by_user"
+            self._arrangement_run = None
+            self._publish_arrangement_diagnostics(value)
+            self.status_text = (
+                "Paused by you · progress retained with {} region(s) queued."
+                .format(value.get("verification_tiles_queued", 0)))
+            self._resume_pending_diagnostic_focus()
+            return
+
+        if not has_more:
+            self.diagnostic_running = False
+            complete = bool(value.get("arrangement_complete", False))
+            self.diagnostic_execution_state = "completed" if complete else "stopped"
+            check.execution_state = self.diagnostic_execution_state
+            check.execution_stop_reason = value.get("verification_stop_reason")
+            self._arrangement_run = None
+            self._publish_arrangement_diagnostics(value)
+            self._resume_pending_diagnostic_focus()
+            return
+
+        signature = self._arrangement_progress_signature(value)
+        if signature == prior_signature:
+            self.diagnostic_running = False
+            self.diagnostic_execution_state = "stopped"
+            check.execution_state = "stopped"
+            check.execution_stop_reason = "no_progress"
+            self._arrangement_run = None
+            self._publish_arrangement_diagnostics(value)
+            self.status_text = (
+                "Verification stopped because the last batch made no progress; "
+                "completed evidence was retained.")
+            self._resume_pending_diagnostic_focus()
+            return
+
+        if remaining == 0:
+            self.diagnostic_running = False
+            self.diagnostic_execution_state = "stopped"
+            check.execution_state = "stopped"
+            check.execution_stop_reason = "configured_run_limit"
+            self._arrangement_run = None
+            self._publish_arrangement_diagnostics(value)
+            self.status_text = (
+                "Stopped at the saved configured run limit with {} region(s) "
+                "queued. Continue when ready.".format(
+                    value.get("verification_tiles_queued", 0)))
+            self._resume_pending_diagnostic_focus()
+            return
+
+        self._resume_pending_diagnostic_focus()
+        if self._render_running or self.is_rendering:
+            run["waiting_for_render"] = True
+            return
+        dispatcher = self._diagnostic_dispatcher
+        dispatcher(lambda: self._start_next_arrangement_batch(generation))
+
     def cancel_bounded_diagnostics(self, *, silent: bool = False) -> None:
         """Request cancellation of the active cooperative native diagnostic call."""
         if not self.diagnostic_running:
+            return
+        if self._arrangement_run is not None:
+            self.pause_arrangement_verification()
             return
         self._diagnostic_cancel_requested = True
         try:
@@ -1726,9 +1965,9 @@ class SliceSession(param.Parameterized):
 
     def _compute_arrangement_verification(
             self, config, report, *, progress=None, cancelled=None,
-            batch_complete=None):
+            batch_complete=None, check=None, batch_limit_override=None):
         """Process one bounded viewer tranche of full-view pages."""
-        check = self._active_diagnostic_check()
+        check = self._active_diagnostic_check() if check is None else check
         captured = bool(
             check is not None and check.config == config and
             check.continuation_settings_captured)
@@ -1740,8 +1979,10 @@ class SliceSession(param.Parameterized):
                         if plane.axis is not None else
                         {"origin": plane.origin, "normal": plane.normal,
                          "up": plane.up})
-        batch_limit = int(check.arrangement_batches if captured else
-                          self.diagnostic_arrangement_batches)
+        batch_limit = (
+            int(batch_limit_override) if batch_limit_override is not None else
+            int(check.arrangement_batches if captured else
+                self.diagnostic_arrangement_batches))
         result = report
         resume = bool(
             report.get("verification_scope") == "full_view" and
@@ -2046,7 +2287,10 @@ class SliceSession(param.Parameterized):
         self.diagnostic_selected_component_index = -1
         self.diagnostic_selected_critical_index = -1
         self.diagnostic_selected_bounds = None
-        self.diagnostic_detail_text = diagnostic_component_text(None)
+        self.diagnostic_detail_text = diagnostic_component_explanation_text(None)
+        self.diagnostic_execution_state = "ready"
+        check.execution_state = "ready"
+        check.execution_stop_reason = None
         self._clear_selected_critical_artifacts()
         self._sync_diagnostic_review_and_followups()
         self.diagnostic_summary_text = diagnostic_summary_text(
@@ -2169,6 +2413,8 @@ class SliceSession(param.Parameterized):
                 check.arrangement_subdivision_depth,
             "continuation_settings_captured":
                 check.continuation_settings_captured,
+            "execution_state": check.execution_state,
+            "execution_stop_reason": check.execution_stop_reason,
             "parent_check_id": check.parent_check_id,
             "parent_finding_key": check.parent_finding_key,
             "child_check_ids": check.child_check_ids,
@@ -2206,7 +2452,7 @@ class SliceSession(param.Parameterized):
         """Build a compact, versioned session workspace document."""
         self._capture_active_diagnostic_check()
         return _json_safe({
-            "schema": "aleathor.geometry-investigation-workspace.v1",
+            "schema": "aleathor.geometry-investigation-workspace.v2",
             "model": _diagnostic_model_identity(self.viewer.model),
             "active_check_id": self.diagnostic_active_check_id,
             "checks": [self._diagnostic_workspace_check_document(check)
@@ -2278,6 +2524,13 @@ class SliceSession(param.Parameterized):
             if value.get(name) is not None and not isinstance(
                     value.get(name), dict):
                 raise ValueError("workspace {} must be an object".format(name))
+        execution_state = str(value.get("execution_state", "ready"))
+        if execution_state not in self.param.diagnostic_execution_state.objects:
+            raise ValueError("workspace contains an invalid execution state")
+        execution_stop_reason = value.get("execution_stop_reason")
+        if execution_state in {"running", "pausing"}:
+            execution_state = "paused"
+            execution_stop_reason = "workspace_loaded_without_worker"
         return DiagnosticCheckRecord(
             check_id=check_id,
             sequence=int(value.get("sequence", 0)),
@@ -2301,6 +2554,8 @@ class SliceSession(param.Parameterized):
             continuation_settings_captured=bool(
                 value.get("continuation_settings_captured", False) and
                 compatible),
+            execution_state=execution_state,
+            execution_stop_reason=execution_stop_reason,
             diagnostic_grid=value.get("diagnostic_grid"),
             diagnostic_report=value.get("diagnostic_report"),
             transition_report=value.get("transition_report"),
@@ -2327,8 +2582,9 @@ class SliceSession(param.Parameterized):
                 self.diagnostic_workspace_filename,
                 "geometry_investigation.json", ".json")
             document = read_json(filename)
-            if not isinstance(document, dict) or document.get("schema") != \
-                    "aleathor.geometry-investigation-workspace.v1":
+            if (not isinstance(document, dict) or document.get("schema") not in {
+                    "aleathor.geometry-investigation-workspace.v1",
+                    "aleathor.geometry-investigation-workspace.v2"}):
                 raise ValueError("unsupported geometry investigation workspace")
             saved_model = document.get("model")
             current_model = _json_safe(
@@ -2686,7 +2942,8 @@ class SliceSession(param.Parameterized):
             self.diagnostic_selected_critical_index = -1
             self.diagnostic_critical_confirmation = None
             self.diagnostic_selected_bounds = None
-        self.diagnostic_detail_text = diagnostic_component_text(components[index])
+        self.diagnostic_detail_text = diagnostic_component_explanation_text(
+            components[index])
         self._clear_selected_critical_artifacts()
         self._sync_diagnostic_review_and_followups()
         self._capture_active_diagnostic_check()
@@ -2705,7 +2962,7 @@ class SliceSession(param.Parameterized):
         self.diagnostic_selected_bounds = None
         self.diagnostic_critical_confirmation = None
         finding = self._critical_finding_with_context(index)
-        self.diagnostic_detail_text = critical_finding_text(finding)
+        self.diagnostic_detail_text = critical_finding_explanation_text(finding)
         self._publish_selected_critical_artifacts(finding)
         self._sync_diagnostic_review_and_followups()
         self._capture_active_diagnostic_check()
@@ -2743,7 +3000,10 @@ class SliceSession(param.Parameterized):
         else:
             return
         if focus and bounds is not None:
-            self.diagnostic_focus_bounds = tuple(float(value) for value in bounds)
+            self.diagnostic_selected_bounds = tuple(
+                float(value) for value in bounds)
+            self.diagnostic_focus_bounds = self._diagnostic_context_bounds(
+                self.diagnostic_selected_bounds)
             check = self._active_diagnostic_check()
             if check is not None:
                 check.inspection_bounds = self.diagnostic_focus_bounds
@@ -2755,7 +3015,6 @@ class SliceSession(param.Parameterized):
         if check is None:
             self.diagnostic_navigator_text = ""
             return
-        from .presentation import diagnostic_result_catalog
         rows = diagnostic_result_catalog(
             self.diagnostic_report, self.transition_diagnostic_report,
             finding_filter=self.diagnostic_finding_filter,
@@ -2765,7 +3024,7 @@ class SliceSession(param.Parameterized):
                     if self.diagnostic_selected_component_index >= 0 else
                     ("critical", self.diagnostic_selected_critical_index))
         position = next((i for i, row in enumerate(rows)
-                         if (row["source"], row["index"]) == selected), None)
+                         if diagnostic_row_contains(row, selected)), None)
         if position is None:
             self.diagnostic_navigator_text = (
                 "**Check {}** · {} finding(s)".format(check.sequence, len(rows)))
@@ -2774,14 +3033,19 @@ class SliceSession(param.Parameterized):
                 self._selected_diagnostic_finding_key(), "Unreviewed")
             review_suffix = "" if review == "Unreviewed" else " · {}".format(
                 review)
+            row = rows[position]
+            sample_suffix = ""
+            if row["source"] == "critical" and len(row["indices"]) > 1:
+                sample = row["indices"].index(selected[1]) + 1
+                sample_suffix = " · sample {} of {}".format(
+                    sample, len(row["indices"]))
             self.diagnostic_navigator_text = (
-                "**Issue {} of {}** · {}{}".format(
-                    position + 1, len(rows), rows[position]["label"],
+                "**Finding {} of {}** · {}{}{}".format(
+                    position + 1, len(rows), row["label"], sample_suffix,
                     review_suffix))
 
     def select_relative_diagnostic_result(self, direction: int) -> None:
         """Select and focus the adjacent finding in the current ordering."""
-        from .presentation import diagnostic_result_catalog
         rows = diagnostic_result_catalog(
             self.diagnostic_report, self.transition_diagnostic_report,
             finding_filter=self.diagnostic_finding_filter,
@@ -2793,10 +3057,53 @@ class SliceSession(param.Parameterized):
                     if self.diagnostic_selected_component_index >= 0 else
                     ("critical", self.diagnostic_selected_critical_index))
         current = next((i for i, row in enumerate(rows)
-                        if (row["source"], row["index"]) == selected), -1)
+                        if diagnostic_row_contains(row, selected)), -1)
         target = max(0, min(len(rows) - 1, current + int(direction)))
         self.select_diagnostic_result(
             rows[target]["source"], rows[target]["index"], focus=True)
+
+    def diagnostic_sample_navigation(self):
+        """Describe navigation within the selected related finding family."""
+        if self.diagnostic_selected_critical_index < 0:
+            return {"position": 0, "count": 0, "label": ""}
+        rows = diagnostic_result_catalog(
+            self.diagnostic_report, self.transition_diagnostic_report,
+            finding_filter=self.diagnostic_finding_filter,
+            sort_by=self.diagnostic_result_sort,
+            maximum=self.diagnostic_max_results)["rows"]
+        selected = ("critical", self.diagnostic_selected_critical_index)
+        row = next((item for item in rows
+                    if diagnostic_row_contains(item, selected)), None)
+        if row is None:
+            return {"position": 0, "count": 0, "label": ""}
+        indices = tuple(row.get("indices", (row["index"],)))
+        position = indices.index(self.diagnostic_selected_critical_index)
+        groups = int(row.get("evidence_group_count", 1))
+        return {
+            "position": position, "count": len(indices),
+            "label": "Sample **{} of {}** · {} evidence group{}".format(
+                position + 1, len(indices), groups,
+                "s" if groups != 1 else ""),
+        }
+
+    def select_relative_diagnostic_sample(self, direction: int) -> None:
+        """Select another retained sample in the current related family."""
+        navigation = self.diagnostic_sample_navigation()
+        if navigation["count"] < 2:
+            return
+        rows = diagnostic_result_catalog(
+            self.diagnostic_report, self.transition_diagnostic_report,
+            finding_filter=self.diagnostic_finding_filter,
+            sort_by=self.diagnostic_result_sort,
+            maximum=self.diagnostic_max_results)["rows"]
+        selected = ("critical", self.diagnostic_selected_critical_index)
+        row = next(item for item in rows
+                   if diagnostic_row_contains(item, selected))
+        target = max(0, min(
+            navigation["count"] - 1,
+            navigation["position"] + int(direction)))
+        self.select_diagnostic_result("critical", row["indices"][target],
+                                      focus=True)
 
     def render_diagnostic_focus(self) -> None:
         """Render the selected issue bounds while retaining its check evidence."""
@@ -2826,26 +3133,48 @@ class SliceSession(param.Parameterized):
         self.diagnostic_focus_revision += 1
 
     def show_diagnostic_context(self) -> None:
-        """Expand the current issue view without exceeding the check overview."""
+        """Show deterministic context around the selected evidence."""
         check = self._active_diagnostic_check()
-        bounds = self.diagnostic_focus_bounds
+        bounds = self.diagnostic_selected_bounds or self.diagnostic_focus_bounds
         if check is None or bounds is None:
             return
+        next_bounds = self._diagnostic_context_bounds(bounds)
+        self.diagnostic_focus_bounds = next_bounds
+        check.inspection_bounds = next_bounds
+        self.diagnostic_focus_revision += 1
+
+    def show_diagnostic_detail(self) -> None:
+        """Frame the retained boundary sample more tightly than Context."""
+        check = self._active_diagnostic_check()
+        bounds = self.diagnostic_selected_bounds
+        if check is None or bounds is None:
+            return
+        self.diagnostic_focus_bounds = tuple(bounds)
+        check.inspection_bounds = tuple(bounds)
+        self.diagnostic_focus_revision += 1
+
+    def _diagnostic_context_bounds(self, bounds, factor: float = 4.0):
+        """Expand evidence bounds with finite margins inside the check scope."""
+        check = self._active_diagnostic_check()
+        if check is None:
+            return tuple(bounds)
         u0, u1, v0, v1 = bounds
         cu, cv = (u0 + u1) / 2.0, (v0 + v1) / 2.0
-        width, height = 2.0 * (u1 - u0), 2.0 * (v1 - v0)
+        overview = check.config.bounds
+        minimum = max(
+            min(overview[1] - overview[0], overview[3] - overview[2]) * 0.02,
+            1e-9)
+        width = max(float(factor) * (u1 - u0), minimum)
+        height = max(float(factor) * (v1 - v0), minimum)
         overview = check.config.bounds
         width = min(width, overview[1] - overview[0])
         height = min(height, overview[3] - overview[2])
-        next_bounds = (
+        return (
             max(overview[0], min(cu - width / 2.0, overview[1] - width)),
             min(overview[1], max(cu + width / 2.0, overview[0] + width)),
             max(overview[2], min(cv - height / 2.0, overview[3] - height)),
             min(overview[3], max(cv + height / 2.0, overview[2] + height)),
         )
-        self.diagnostic_focus_bounds = next_bounds
-        check.inspection_bounds = next_bounds
-        self.diagnostic_focus_revision += 1
 
     def start_local_diagnostic_verification(self) -> None:
         """Create a child check for the selected finding's focused area."""
@@ -2945,12 +3274,18 @@ class SliceSession(param.Parameterized):
                 probe_distance=float(finding.get("probe_distance", 0.0)),
                 max_coverage_hits=64)
             self.diagnostic_critical_confirmation = confirmation
-            self.diagnostic_detail_text = critical_finding_text(
-                finding, confirmation=confirmation)
             summary = "Focused transition check: {} · {} · {}.".format(
                 confirmation["kind"],
                 "stable" if confirmation.get("stable", False) else "unstable",
                 "complete" if confirmation.get("complete", False) else "incomplete")
+            same = all(confirmation.get(name) == finding.get(name) for name in (
+                "kind", "universe_id", "current_cell_id",
+                "primary_surface_id", "after_cell_id"))
+            self.diagnostic_detail_text = (
+                critical_finding_explanation_text(finding) +
+                "  \n**Focused recheck:** {}  \n"
+                "**Matches retained classification:** {}".format(
+                    summary, "yes" if same else "no"))
             self.status_text = summary
             check = self._active_diagnostic_check()
             finding_key = self._selected_diagnostic_finding_key()
@@ -3221,6 +3556,7 @@ class SliceSession(param.Parameterized):
         self._clear_selected_critical_artifacts()
         self.diagnostic_summary_text = diagnostic_summary_text(None, None)
         self.diagnostic_navigator_text = ""
+        self.diagnostic_execution_state = "idle"
         self.diagnostic_review_status = "Unreviewed"
         self.diagnostic_followup_text = ""
         if forget_active:

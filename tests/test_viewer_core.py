@@ -1243,13 +1243,82 @@ def test_diagnostic_result_catalog_groups_sorts_filters_and_caps():
     assert catalog["omitted"] == 1
     assert [row["kind"] for row in catalog["rows"]] == ["overlap", "transition"]
     assert catalog["rows"][1]["witness_count"] == 2
-    assert "C139259 → C140583 · S140476" in catalog["rows"][1]["label"]
+    assert "C139259 → C140583 at S140476" in catalog["rows"][1]["label"]
+    assert catalog["rows"][1]["indices"] == (0, 1)
+    assert catalog["rows"][1]["evidence_group_count"] == 1
 
     unresolved = diagnostic_result_catalog(
         report, transitions, finding_filter="Unresolved")
     assert unresolved["total"] == 1
     assert unresolved["rows"][0]["source"] == "coverage"
     assert unresolved["rows"][0]["complete"] is False
+
+
+def test_diagnostic_catalog_families_show_owners_and_preserve_occurrences():
+    from aleathor.diagnostics import slice_diagnostic_certification
+    from aleathor.viewer.panel.presentation import diagnostic_result_catalog
+
+    base = {
+        "category": "overlap", "subtype": "overlap", "kind": "overlap",
+        "complete": True, "universe_id": 97, "current_cell_id": 970133,
+        "after_cell_id": -1, "source_surface_id": 971074,
+        "primary_surface_id": 971074, "connecting_surface_id": -1,
+        "source_universe_occurrence_key": 9,
+        "owner_cell_ids": [971433, 971792], "after_owner_count": 2,
+        "uv": (0.0, 0.0),
+    }
+    findings = [
+        dict(base, source_occurrence_key=11),
+        dict(base, source_occurrence_key=12, uv=(2.0, 0.0)),
+        dict(base, source_occurrence_key=11, uv=(0.1, 0.0)),
+        dict(base, source_occurrence_key=11,
+             owner_cell_ids=[971500, 971501], uv=(4.0, 0.0)),
+    ]
+    report = {"critical_findings": findings}
+
+    catalog = diagnostic_result_catalog(None, report)
+
+    assert catalog["total"] == 2
+    first = catalog["rows"][0]
+    assert first["indices"] == (0, 1, 2)
+    assert first["evidence_group_count"] == 2
+    assert first["witness_count"] == 3
+    assert "C971433/C971792" in first["label"]
+    assert "C-1" not in first["label"]
+    certification = slice_diagnostic_certification(None, report)
+    assert certification["counts"]["overlap"] == 3
+
+    mixed_certainty = diagnostic_result_catalog(None, {
+        "critical_findings": [base, dict(base, complete=False)]})
+    assert mixed_certainty["total"] == 2
+    assert {row["kind"] for row in mixed_certainty["rows"]} == {
+        "overlap", "unresolved"}
+
+
+def test_session_navigates_samples_inside_a_related_finding_family(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    base = {
+        "category": "overlap", "subtype": "overlap", "kind": "overlap",
+        "complete": True, "universe_id": 0, "current_cell_id": 1,
+        "after_cell_id": -1, "source_surface_id": 1,
+        "primary_surface_id": 1, "owner_cell_ids": [1, 2],
+        "after_owner_count": 2, "source_universe_occurrence_key": 1,
+    }
+    session.transition_diagnostic_report = {"critical_findings": [
+        dict(base, source_occurrence_key=10, uv=(0.0, 0.0)),
+        dict(base, source_occurrence_key=11, uv=(1.0, 0.0)),
+    ]}
+    session._new_diagnostic_check(session.committed_config)
+    session.select_diagnostic_result("critical", 0, focus=False)
+
+    assert session.diagnostic_sample_navigation()["label"].startswith(
+        "Sample **1 of 2**")
+    session.select_relative_diagnostic_sample(1)
+    assert session.diagnostic_selected_critical_index == 1
+    assert "sample 2 of 2" in session.diagnostic_navigator_text
 
 
 def test_bokeh_diagnostic_navigator_selection_and_focus_are_presentation_only(
@@ -1379,7 +1448,7 @@ def test_selected_cell_overlay_uses_cached_cell_ids_without_resampling():
     rgba = data["image"][0].view(np.uint8).reshape((2, 3, 4))
     ids = grid["cell_ids"].reshape((2, 3))
     assert np.all(rgba[ids == 7] == (66, 165, 245, 82))
-    assert np.all(rgba[ids == 8] == (102, 187, 106, 82))
+    assert np.all(rgba[ids == 8] == (239, 83, 80, 92))
     assert np.all(rgba[ids < 0] == 0)
     assert data["x"] == [-1.0]
     assert data["dh"] == [2.0]
@@ -1510,9 +1579,11 @@ def test_session_selects_a_critical_finding_without_inventing_component_area(sim
     assert session.diagnostic_selected_critical_index == 0
     assert session.diagnostic_selected_component_index == -1
     assert session.diagnostic_selected_bounds is None
-    assert "overlap · overlap" in session.diagnostic_detail_text
-    assert "Repeated exact-identity witnesses:** 2" in session.diagnostic_detail_text
-    assert "Critical tile sources:** transition component 3" in session.diagnostic_detail_text
+    assert "Confirmed overlap" in session.diagnostic_detail_text
+    assert "sample **B**" in session.diagnostic_detail_text
+    assert "2 retained sample(s)" in session.diagnostic_detail_text
+    assert "A = before · ★ = boundary · B = after" in \
+        session.diagnostic_detail_text
     assert "ALEATHOR SLICE GEOMETRY DIAGNOSTIC" in \
         session.diagnostic_selected_evidence_text
     assert "universe_local_point=(1, 2, 3)" in \
@@ -1752,7 +1823,7 @@ def test_geometry_investigation_workspace_round_trip_and_read_only_import(
 
     document = __import__("json").loads(filename.read_text())
     assert document["schema"] == \
-        "aleathor.geometry-investigation-workspace.v1"
+        "aleathor.geometry-investigation-workspace.v2"
     assert "cell_ids" not in document["checks"][0]["diagnostic_grid"]
 
     restored = SliceSession(SliceViewer(simple_model, pixel_size=(24, 24)))
@@ -2004,6 +2075,74 @@ def test_guided_diagnostic_action_runs_async_screen_then_arrangement(simple_mode
     finish_current_action()
     assert session.transition_diagnostic_report["arrangement_complete"] is True
     assert session.diagnostic_primary_action()["action"] == "scan"
+
+
+def test_async_arrangement_continues_across_batches_and_pauses_at_boundary(
+        simple_model):
+    from queue import Queue
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    session.apply(record_history=False)
+    initial = {
+        "verification_scope": "full_view", "verification_has_more": True,
+        "arrangement_complete": False, "verification_tiles_processed": 0,
+        "verification_tiles_queued": 10,
+        "verified_arrangement_page_count": 0,
+        "subdivided_verification_page_count": 0,
+        "incomplete_verification_page_count": 0,
+        "critical_findings": [],
+    }
+    session.diagnostic_report = {
+        "components": [], "incomplete": False,
+        "omitted_component_count": 0, "incomplete_point_count": 0,
+    }
+    session.transition_diagnostic_report = initial
+    check = session._new_diagnostic_check(session.committed_config)
+    check.transition_report = initial
+    check.diagnostic_report = session.diagnostic_report
+    callbacks = Queue()
+    session.set_diagnostic_dispatcher(callbacks.put)
+    calls = []
+
+    def one_batch(config, report, **_kwargs):
+        processed = int(report["verification_tiles_processed"]) + 1
+        calls.append(processed)
+        return {
+            **report,
+            "verification_tiles_processed": processed,
+            "verification_tiles_queued": 10 - processed,
+            "verified_arrangement_page_count": processed,
+            "verification_has_more": processed < 10,
+            "arrangement_complete": processed == 10,
+            "occurrence_enumeration_complete": processed == 10,
+            "verification_stop_reason": "complete" if processed == 10 else "batch",
+        }
+
+    session._compute_arrangement_verification = one_batch
+    session.start_slice_arrangement_verification()
+    while session.diagnostic_running:
+        callbacks.get(timeout=5.0)()
+
+    assert calls == list(range(1, 11))
+    assert session.diagnostic_execution_state == "completed"
+    assert session.transition_diagnostic_report["arrangement_complete"] is True
+
+    session.transition_diagnostic_report = initial
+    check.transition_report = initial
+    calls.clear()
+    session.start_slice_arrangement_verification()
+    completion = callbacks.get(timeout=5.0)
+    session.pause_arrangement_verification()
+    completion()
+
+    assert calls == [1]
+    assert session.diagnostic_running is False
+    assert session.diagnostic_execution_state == "paused"
+    assert check.execution_stop_reason == "paused_by_user"
+    assert "Paused by you" in session.status_text
 
 
 def test_automatic_checkpoint_name_follows_model_and_slice_but_preserves_user_path(

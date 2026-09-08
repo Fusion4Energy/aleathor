@@ -362,6 +362,24 @@ investigation** are manual annotations and likewise never alter the computed
 diagnostic verdict. Witness rechecks are retained as follow-up history instead
 of replacing the original evidence.
 
+The findings browser organizes similar boundary evidence into related families
+without claiming that disconnected occurrences form one physical defect. Expand
+the selection with Previous/Next sample when several retained witnesses support
+the family. For overlaps, the row names the actual after-side owner cells rather
+than showing an internal unresolved-cell value. The plot-adjacent explanation
+uses A for the before sample, a star for the retained boundary witness, and B for
+the after sample. **Context**, **Inspect closer**, and **Check overview** each
+rerender their requested bounds; use **Show all evidence** when queued pages and
+other findings are useful alongside the selected evidence.
+
+After **Verify full 2D arrangement** is started, the viewer automatically
+continues across bounded native batches. Completed evidence is published between
+batches, and a finding selected during native work is rendered at the next safe
+boundary. **Pause verification** requests a cooperative stop and retains completed
+progress. A later **Resume paused verification** continues the captured check
+scope and numerical policy. The advanced saved-run limit exists for deliberately
+bounded or legacy workflows; zero means continuous execution.
+
 **Save investigation** writes a compact JSON workspace containing checks,
 links, annotations, findings, and continuation state, but not large diagnostic
 raster arrays. A workspace reloaded against the same strongly identified source

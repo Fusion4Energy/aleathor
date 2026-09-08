@@ -17,7 +17,9 @@ from typing import Tuple
 
 import numpy as np
 
-from ...diagnostics import slice_diagnostic_certification
+from ...diagnostics import (critical_evidence_identity,
+                            critical_family_identity,
+                            slice_diagnostic_certification)
 from ...colors import CONTINUOUS_COLOR_STOPS, is_continuous_color_by, normalize_color_by
 from ..plane import SlicePlane
 
@@ -662,7 +664,7 @@ def _rgba_image_data(array, extent):
 
 
 def selected_cell_overlay_data(result, grid, finding):
-    """Highlight retained current/after cells from the already-rendered grid."""
+    """Highlight the source cell and all retained after-side owners."""
     if result is None:
         return {"image": [], "x": [], "y": [], "dw": [], "dh": []}
     array = np.zeros_like(result.image_rgba, dtype=np.uint8)
@@ -676,8 +678,11 @@ def selected_cell_overlay_data(result, grid, finding):
     after = finding.get("after_cell_id")
     if current not in (None, -1):
         array[cell_ids == int(current)] = (66, 165, 245, 82)
-    if after not in (None, -1):
-        array[cell_ids == int(after)] = (102, 187, 106, 82)
+    owners = tuple(finding.get("owner_cell_ids", ()) or ())
+    after_cells = owners or (() if after in (None, -1) else (after,))
+    for identifier in after_cells:
+        if identifier != current:
+            array[cell_ids == int(identifier)] = (239, 83, 80, 92)
     return _rgba_image_data(array, result.extent)
 
 
@@ -1190,20 +1195,17 @@ def diagnostic_filter_matches(kind, finding_filter):
 
 
 def critical_finding_identity(finding):
-    """Return a non-geometric identity key safe for repeated-witness grouping."""
-    return tuple(finding.get(name) for name in (
-        "category", "subtype", "kind", "universe_id", "current_cell_id",
-        "after_cell_id", "primary_surface_id", "source_surface_id",
-        "connecting_surface_id", "source_occurrence_key",
-        "source_universe_occurrence_key"))
+    """Return the shared owner-aware identity for one evidence group."""
+    return critical_evidence_identity(finding)
 
 
 def selected_critical_evidence_data(report, index, plane, *, display_span):
     """Shape retained witness/probe evidence without querying the geometry."""
     empty = {
-        "witness": {"x": [], "y": [], "label": []},
+        "witness": {"x": [], "y": [], "label": [], "text": []},
         "probe": {"x0": [], "y0": [], "x1": [], "y1": [], "label": []},
-        "probe_points": {"x": [], "y": [], "color": [], "label": []},
+        "probe_points": {"x": [], "y": [], "color": [], "label": [],
+                         "text": []},
         "direction": {"x0": [], "y0": [], "x1": [], "y1": [], "label": []},
         "tile": {"left": [], "right": [], "bottom": [], "top": [], "label": []},
         "boundary": {"xs": [], "ys": [], "color": [], "dash": [],
@@ -1226,6 +1228,7 @@ def selected_critical_evidence_data(report, index, plane, *, display_span):
     data["witness"] = {
         "x": [u], "y": [v],
         "label": ["Exact retained boundary witness"],
+        "text": ["★"],
     }
 
     for piece in finding.get("boundary_pieces", ()):
@@ -1269,6 +1272,7 @@ def selected_critical_evidence_data(report, index, plane, *, display_span):
                     "x": [before[0], after[0]], "y": [before[1], after[1]],
                     "color": ["#42a5f5", "#66bb6a"],
                     "label": ["Before-side probe", "After-side probe"],
+                    "text": ["A", "B"],
                 }
             guide = max(float(display_span) * 0.08, radius)
             data["direction"] = {
@@ -1385,7 +1389,7 @@ def diagnostic_summary_text(report, transition_report) -> str:
     elif (full_view and arrangement_complete and not occurrence_complete and
           certification["state"] == "errors_found"):
         verdict = (
-            "**Geometry errors found · {} confirmed error group(s); all planned "
+            "**Geometry errors found · {} confirmed evidence group(s); all planned "
             "pages completed with sampled occurrence discovery, so a clean "
             "verdict is unavailable.**".format(confirmed))
     elif (full_view and arrangement_complete and not occurrence_complete):
@@ -1395,17 +1399,17 @@ def diagnostic_summary_text(report, transition_report) -> str:
             "certification.**")
     elif (certification["state"] == "errors_found" and
           certification["analysis_complete"]):
-        verdict = "**2D arrangement verified · {} confirmed error group(s).**".format(
+        verdict = "**2D arrangement verified · {} confirmed evidence group(s).**".format(
             confirmed)
     elif (certification["state"] == "errors_found" and
           certification["arrangement_complete"]):
         verdict = (
-            "**2D arrangement verified · {} confirmed error group(s); "
+            "**2D arrangement verified · {} confirmed evidence group(s); "
             "unresolved coverage evidence remains, so a clean verdict is "
             "unavailable.**".format(confirmed))
     elif certification["state"] == "errors_found":
         verdict = (
-            "**Geometry errors found · {} confirmed error group(s); the full "
+            "**Geometry errors found · {} confirmed evidence group(s); the full "
             "2D arrangement is not yet verified, so a clean verdict is "
             "unavailable.**".format(confirmed))
     elif full_view and arrangement_complete:
@@ -1444,6 +1448,13 @@ def diagnostic_summary_text(report, transition_report) -> str:
                             "incomplete_verification_page_count", 0),
                         (transition_report or {}).get(
                             "verification_tiles_queued", 0)))
+    catalog = diagnostic_result_catalog(
+        report, transition_report, maximum=1_000_000)
+    summary += (
+        "  \nRetained evidence: **{} related finding family(s)** · "
+        "{} occurrence-aware group(s) · {} boundary sample(s)"
+        .format(catalog["total"], catalog["evidence_group_count"],
+                catalog["retained_sample_count"]))
     return summary
 
 
@@ -1471,7 +1482,13 @@ def diagnostic_header_text(report, transition_report, *, running=False,
 
 def diagnostic_result_catalog(report, transition_report, *, finding_filter="All",
                               sort_by="Severity", maximum=100):
-    """Return a bounded component-oriented navigator for diagnostic evidence."""
+    """Return a bounded, owner-aware navigator for diagnostic evidence.
+
+    Critical rows are related finding families.  Their ``indices`` preserve
+    every retained sample and ``evidence_group_count`` preserves distinct
+    occurrence-aware evidence groups; a family is only a browsing container
+    and does not claim that its samples form one connected physical defect.
+    """
     rows = []
     for index, component in enumerate((report or {}).get("components", ())):
         evidence = str(component.get("evidence_level", "inconclusive"))
@@ -1495,11 +1512,23 @@ def diagnostic_result_catalog(report, transition_report, *, finding_filter="All"
             "complete": kind != "unresolved",
             "universe_id": int(universe) if universe is not None else -1,
             "cell_ids": cells, "witness_count": int(component.get("pixel_count", 0)),
+            "indices": (index,), "evidence_group_count": 1,
+            "record_count": 1, "coverage_pixel_count": int(
+                component.get("pixel_count", 0)),
             "label": _coverage_result_label(kind, universe, cells, component),
         })
 
     findings = list((transition_report or {}).get("critical_findings", ()))
+    families = {}
     for indices in critical_finding_groups(findings).values():
+        finding = findings[indices[0]]
+        family = families.setdefault(critical_family_identity(finding), {
+            "groups": [], "indices": [],
+        })
+        family["groups"].append(tuple(indices))
+        family["indices"].extend(indices)
+    for family in families.values():
+        indices = tuple(sorted(family["indices"]))
         index = indices[0]
         finding = findings[index]
         kind = diagnostic_finding_kind(finding)
@@ -1507,16 +1536,32 @@ def diagnostic_result_catalog(report, transition_report, *, finding_filter="All"
             continue
         current = finding.get("current_cell_id")
         after = finding.get("after_cell_id")
-        cells = tuple(int(value) for value in (current, after)
-                      if value not in (None, -1))
+        owners = tuple(int(value) for value in (
+            finding.get("owner_cell_ids", ()) or ()))
+        cells = tuple(dict.fromkeys(
+            int(value) for value in (current, after, *owners)
+            if value not in (None, -1)))
         universe = int(finding.get("universe_id", 0))
         rows.append({
             "source": "critical", "index": index, "kind": kind,
-            "complete": bool(finding.get("complete", False)),
+            "complete": all(bool(findings[item].get("complete", False))
+                            for item in indices),
             "universe_id": universe, "cell_ids": cells,
-            "witness_count": len(indices),
-            "label": _critical_result_label(kind, finding, len(indices)),
+            "witness_count": len(indices), "indices": indices,
+            "evidence_group_count": len(family["groups"]),
+            "record_count": len(indices), "coverage_pixel_count": 0,
+            "label": _critical_result_label(
+                kind, finding, len(indices), len(family["groups"])),
         })
+
+    equal_labels = {}
+    for row in rows:
+        equal_labels.setdefault(row["label"], []).append(row)
+    for matching_rows in equal_labels.values():
+        if len(matching_rows) > 1:
+            for variant, row in enumerate(matching_rows, 1):
+                row["label"] += " · evidence variant {} of {}".format(
+                    variant, len(matching_rows))
 
     discovery = {id(row): order for order, row in enumerate(rows)}
     severity = {"gap": 0, "overlap": 1, "transition": 2, "unresolved": 3}
@@ -1533,8 +1578,17 @@ def diagnostic_result_catalog(report, transition_report, *, finding_filter="All"
     rows.sort(key=key)
     total = len(rows)
     maximum = max(1, int(maximum))
-    return {"rows": rows[:maximum], "total": total,
-            "omitted": max(0, total - maximum)}
+    return {
+        "rows": rows[:maximum], "total": total,
+        "omitted": max(0, total - maximum),
+        "evidence_group_count": sum(
+            int(row["evidence_group_count"]) for row in rows),
+        "retained_sample_count": sum(
+            int(row["record_count"]) for row in rows
+            if row["source"] == "critical"),
+        "coverage_pixel_count": sum(
+            int(row["coverage_pixel_count"]) for row in rows),
+    }
 
 
 def _coverage_result_label(kind, universe, cells, component):
@@ -1546,17 +1600,37 @@ def _coverage_result_label(kind, universe, cells, component):
         int(component.get("pixel_count", 0)))
 
 
-def _critical_result_label(kind, finding, count):
+def _critical_result_label(kind, finding, count, evidence_groups=1):
     title = {"gap": "Gap", "overlap": "Overlap",
              "transition": "Non-adjacent", "unresolved": "Unresolved"}[kind]
-    transition = "C{} → C{}".format(
-        finding.get("current_cell_id", "?"),
-        finding.get("after_cell_id", "?"))
+    current = finding.get("current_cell_id", "?")
+    after = finding.get("after_cell_id")
+    owners = tuple(finding.get("owner_cell_ids", ()) or ())
     surface = finding.get("source_surface_id",
                           finding.get("primary_surface_id", "?"))
-    return "{} · U{} · {} · S{} · {} witness{}".format(
-        title, finding.get("universe_id", "?"), transition, surface, count,
-        "es" if count != 1 else "")
+    if kind == "overlap" and owners:
+        relationship = "{} after C{} at S{}".format(
+            "/".join("C{}".format(value) for value in owners),
+            current, surface)
+    elif kind == "gap":
+        relationship = "after C{} at S{}".format(current, surface)
+    elif after not in (None, -1):
+        relationship = "C{} → C{} at S{}".format(current, after, surface)
+    else:
+        relationship = "after C{} at S{} · ownership unknown".format(
+            current, surface)
+    support = "{} sample{}".format(count, "s" if count != 1 else "")
+    if evidence_groups > 1:
+        support += " in {} evidence groups".format(evidence_groups)
+    return "{} · {} · U{} · {}".format(
+        title, relationship, finding.get("universe_id", "?"), support)
+
+
+def diagnostic_row_contains(row, selected):
+    """Return whether a catalog family contains the current selection."""
+    source, index = selected
+    return row["source"] == source and int(index) in row.get(
+        "indices", (row["index"],))
 
 
 def diagnostic_component_text(component) -> str:
@@ -1631,6 +1705,113 @@ def diagnostic_component_text(component) -> str:
     return "  \n".join(rows)
 
 
+def diagnostic_component_explanation_text(component) -> str:
+    """Explain one sampled coverage component before exposing raw evidence."""
+    if component is None:
+        return "Select a finding to see what was detected and where."
+    kind = diagnostic_finding_kind({
+        **component,
+        "complete": str(component.get("evidence_level", "")).startswith(
+            "confirmed"),
+    })
+    owners = tuple(component.get("owner_cell_ids", ()) or ())
+    status = "Needs verification" if kind == "unresolved" else "Confirmed"
+    title = {"gap": "gap", "overlap": "overlap",
+             "transition": "boundary mismatch",
+             "unresolved": "possible geometry issue"}[kind]
+    if kind == "overlap" and owners:
+        explanation = "Cells {} claim the sampled region.".format(
+            " and ".join("**C{}**".format(value) for value in owners))
+    elif kind == "gap":
+        explanation = "No cell owns the sampled region inside the required domain."
+    else:
+        explanation = "The sampled region needs a more focused check before it can be classified."
+    representative = component.get("representative", {}) or {}
+    point = representative.get("point")
+    location = ""
+    if point is not None and len(point) == 3:
+        location = "  \n**World location:** `({})`".format(
+            ", ".join("{:.6g}".format(float(value)) for value in point))
+    return (
+        "### {} {}\n\n{}  \n**Support:** {} sampled pixel(s){}"
+        .format(status, title, explanation,
+                int(component.get("pixel_count", 0)), location))
+
+
+def critical_finding_explanation_text(finding) -> str:
+    """Explain one boundary finding using the same roles as the plot."""
+    if finding is None:
+        return "Select a finding to see what was detected and where."
+    kind = diagnostic_finding_kind(finding)
+    complete = bool(finding.get("complete", False)) and kind != "unresolved"
+    status = "Confirmed" if complete else "Needs verification"
+    title = {"gap": "gap", "overlap": "overlap",
+             "transition": "boundary-neighbour mismatch",
+             "unresolved": "possible geometry issue"}[kind]
+    current = finding.get("current_cell_id", "?")
+    after = finding.get("after_cell_id")
+    surface = finding.get(
+        "source_surface_id", finding.get("primary_surface_id", "?"))
+    owners = tuple(finding.get("owner_cell_ids", ()) or ())
+    if kind == "overlap" and owners:
+        owner_text = " and ".join(
+            "**C{}**".format(value) for value in owners)
+        owner_subject = ("Cells {}".format(owner_text) if len(owners) != 1
+                         else "Cell {}".format(owner_text))
+        explanation = (
+            "The probe leaves **C{}** across **S{}**. At sample **B**, {} {} "
+            "the point.".format(
+                current, surface, owner_subject,
+                "claim" if len(owners) != 1 else "claims"))
+        relationship = "C{} → multiple owners across S{}".format(
+            current, surface)
+    elif kind == "gap":
+        explanation = (
+            "The probe leaves **C{}** across **S{}**, but no cell owns sample "
+            "**B** inside the declared required domain.".format(
+                current, surface))
+        relationship = "C{} → no owner across S{}".format(current, surface)
+    elif kind == "transition" and after not in (None, -1):
+        explanation = (
+            "The probe leaves **C{}** across **S{}** and reaches **C{}**, but "
+            "that cell does not declare the crossed boundary as an adjacent "
+                "surface.".format(current, surface, after))
+        relationship = "C{} → C{} across S{}".format(
+            current, after, surface)
+    else:
+        explanation = (
+            "The ownership immediately after **C{}** at **S{}** could not be "
+            "classified completely.".format(current, surface))
+        relationship = "C{} → ownership unknown across S{}".format(
+            current, surface)
+    limitations = []
+    if finding.get("owner_evidence_truncated"):
+        limitations.append("the retained owner list is truncated")
+    if not complete:
+        limitations.append("the evidence is incomplete")
+    limit_text = ("  \n**Limit:** {}.".format("; ".join(limitations))
+                  if limitations else "")
+    uv = finding.get("uv")
+    if uv is not None and len(uv) == 2:
+        u_value, v_value = float(uv[0]), float(uv[1])
+        u_value = 0.0 if u_value == 0.0 else u_value
+        v_value = 0.0 if v_value == 0.0 else v_value
+        location = "  \n**Location:** U `{:.6g}`, V `{:.6g}`".format(
+            u_value, v_value)
+    else:
+        location = ""
+    matching = tuple(finding.get("matching_finding_indices", ()) or ())
+    support = max(1, len(matching))
+    return (
+        "### {} {}\n\n{}  \n**Boundary relationship:** {}  \n"
+        "**Plot:** A = before · ★ = boundary · B = after  \n"
+        "**Cell highlight:** source blue · retained after-side owners red"
+        "  \n**Universe:** U{}  \n**Support:** {} retained sample(s){}{}"
+        .format(status, title, explanation, relationship,
+                finding.get("universe_id", "?"), support, location,
+                limit_text))
+
+
 def critical_finding_text(finding, *, confirmation=None) -> str:
     """Format one occurrence-aware critical boundary finding for inspection."""
     if finding is None:
@@ -1645,7 +1826,7 @@ def critical_finding_text(finding, *, confirmation=None) -> str:
         "**Transition:** C{} → C{}".format(
             finding.get("current_cell_id", "?"),
             finding.get("after_cell_id", "unresolved")),
-        "**Plot cell overlay:** current cell blue · after cell green",
+        "**Plot cell overlay:** source cell blue · retained after-side owners red",
         "**Source / primary surface:** S{} / S{}".format(
             source_surface, primary_surface),
         "**Evidence:** `{}` · {}".format(

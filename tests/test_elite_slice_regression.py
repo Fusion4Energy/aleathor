@@ -102,7 +102,7 @@ def test_elite_like_defect_reaches_opinionated_viewer_and_receipt(
     assert transitions["critical_findings"]
     assert all(_is_target(finding)
                for finding in transitions["critical_findings"])
-    assert "Geometry errors found · 1 confirmed error group" in \
+    assert "Geometry errors found · 1 confirmed evidence group" in \
         session.diagnostic_summary_text
     assert "full 2D arrangement is not yet verified" in \
         session.diagnostic_summary_text
@@ -128,16 +128,11 @@ def test_elite_like_defect_reaches_opinionated_viewer_and_receipt(
     assert session.committed_config.bounds == original_bounds
     assert "Universe:** U167" in session.diagnostic_detail_text
     assert "C139259 → C140583" in session.diagnostic_detail_text
-    assert "current cell blue · after cell green" in \
+    assert "source blue · retained after-side owners red" in \
         session.diagnostic_detail_text
-    assert "S140476 / S140476" in session.diagnostic_detail_text
-    assert "Universe-local boundary point:" in session.diagnostic_detail_text
-    assert "World probe direction:" in session.diagnostic_detail_text
-    assert "After-side ownership:** `unique`" in session.diagnostic_detail_text
-    assert "Offset stability:** stable" in session.diagnostic_detail_text
-    assert "Retained evidence truncation:** none" in session.diagnostic_detail_text
-    assert "Run completion:** screen complete · verification complete" in \
+    assert "A = before · ★ = boundary · B = after" in \
         session.diagnostic_detail_text
+    assert "retained sample(s)" in session.diagnostic_detail_text
     assert "universe=167" in session.diagnostic_selected_evidence_text
     assert "transition_cell=139259 -> 140583" in \
         session.diagnostic_selected_evidence_text

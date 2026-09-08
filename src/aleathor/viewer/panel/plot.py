@@ -54,6 +54,8 @@ class BokehSlicePlot:
         self.arrangement_completion_renderer = None
         self.selected_evidence_renderers = []
         self.diagnostic_overlay_renderers = []
+        self.diagnostic_context_renderers = []
+        self._all_diagnostics_visible = False
         self.selected_cell_overlay_renderer = None
         self.label_renderer = self.surface_label_renderer = self.surface_leader_renderer = None
         self._pane = None
@@ -275,11 +277,17 @@ return Number(offset.toPrecision(12)).toString();
             x="x", y="y", source=self.selected_evidence_witness,
             marker="star", size=18, fill_color="#fb8c00",
             line_color="white", line_width=2)
+        probe_text_renderer = self.figure.text(
+            x="x", y="y", text="text", source=self.selected_evidence_points,
+            x_offset=8, y_offset=8, text_font_style="bold",
+            text_color="#263238", text_font_size="11px",
+            background_fill_color="white", background_fill_alpha=0.82,
+            padding=2)
         self.selected_evidence_renderers = [
             tile_renderer, selected_boundary_halo_renderer, boundary_renderer,
             component_outline_renderer,
             probe_renderer, direction_renderer, points_renderer,
-            witness_renderer]
+            witness_renderer, probe_text_renderer]
         self.figure.add_tools(HoverTool(
             renderers=self.selected_evidence_renderers,
             tooltips=[("Selected evidence", "@label")]))
@@ -303,6 +311,14 @@ return Number(offset.toPrecision(12)).toString();
             self.selected_cell_overlay_renderer,
             *self.selected_evidence_renderers,
         ]
+        self.diagnostic_context_renderers = [
+            self.provisional_renderer, self.arrangement_completion_renderer,
+            self.diagnostic_boundary_halo_renderer,
+            self.diagnostic_boundary_renderer, self.diagnostic_renderer,
+            self.critical_diagnostic_renderer,
+        ]
+        for renderer in self.diagnostic_context_renderers:
+            renderer.visible = False
         # A small translucent plate keeps IDs legible over both light and dark
         # material colours without hiding much of the underlying geometry.
         self.label_renderer = self.figure.text(
@@ -839,9 +855,19 @@ state.frame = requestAnimationFrame(() => {
         def apply():
             for renderer in self.diagnostic_overlay_renderers:
                 if renderer is not None:
-                    renderer.visible = self._diagnostics_visible
+                    renderer.visible = (
+                        self._diagnostics_visible and
+                        (self._all_diagnostics_visible or
+                         renderer not in self.diagnostic_context_renderers))
 
         self._deliver(apply)
+
+    def set_all_diagnostics_visible(self, visible):
+        """Toggle contextual maps while retaining the selected explanation."""
+        self._all_diagnostics_visible = bool(visible)
+        if self._closed:
+            return
+        self.set_diagnostics_visible(self._diagnostics_visible)
 
     def apply_selected_evidence(self, bounds=None):
         """Publish retained probe geometry for the selected critical finding."""
