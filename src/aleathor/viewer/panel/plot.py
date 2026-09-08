@@ -355,7 +355,8 @@ return Number(offset.toPrecision(12)).toString();
             return
         fixed = mode == "Fixed width"
         width = max(320, min(4000, int(width)))
-        height = self._fixed_display_height(width, self.figure.aspect_ratio)
+        height = self._fixed_display_height(
+            width, data_aspect(self.session.render_result.extent))
 
         def apply():
             extent = self.session.render_result.extent
@@ -398,7 +399,8 @@ return Number(offset.toPrecision(12)).toString();
         display-resolution render. Normal resize stays presentation-only.
         """
         callback = CustomJS(args={
-            "plot": self.figure, "display_layout": self.display_layout,
+            "plot": self.figure,
+            "display_layout": self.display_layout,
             "display_request": self.display_request}, code="""
 const state = plot._aleathor_resize_state ??= {
   width: null, height: null, frame: null, layoutRevision: null,
@@ -407,24 +409,44 @@ if (state.frame != null)
   cancelAnimationFrame(state.frame)
 state.frame = requestAnimationFrame(() => {
   state.frame = null
+  if (state.timer != null) {
+    clearTimeout(state.timer)
+    state.timer = null
+  }
+  if (plot._aleathor_fullscreen) {
+    // Python may publish fixed sizing after the fullscreen transition (a
+    // width edit or a completed render). Restore the entire sizing contract
+    // before measuring; clearing frame sizes alone collapses a fixed plot.
+    let changed = false
+    for (const model of [plot, plot._aleathor_plot_pane].filter(Boolean)) {
+      if (model.sizing_mode !== 'scale_width') {
+        model.sizing_mode = 'scale_width'
+        changed = true
+      }
+    }
+    for (const property of ['frame_width', 'frame_height']) {
+      if (plot[property] != null) {
+        plot[property] = null
+        changed = true
+      }
+    }
+    if (changed)
+      return // Measure only after Bokeh has laid out the restored contract.
+  }
   const width = plot.inner_width
   const height = plot.inner_height
   const previousWidth = state.width
   const previousHeight = state.height
-  state.width = width
-  state.height = height
   if (!(Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0))
     return
+  state.width = width
+  state.height = height
 
   const x = plot.x_range
   const y = plot.y_range
   if (state.timer != null)
     clearTimeout(state.timer)
   if (plot._aleathor_fullscreen) {
-    // A committed render in fixed-width mode may carry normal frame sizes.
-    // Fullscreen continues to size from available width instead.
-    plot.frame_width = null
-    plot.frame_height = null
     const data = display_layout.data
     const bounds = [data.x0[0], data.x1[0], data.y0[0], data.y1[0]]
     const aspect = (bounds[1] - bounds[0]) / (bounds[3] - bounds[2])
@@ -439,6 +461,12 @@ state.frame = requestAnimationFrame(() => {
       plot.aspect_ratio = outerAspect
     state.timer = setTimeout(() => {
       if (!plot._aleathor_fullscreen)
+        return
+      // A layout change may have invalidated the measured frame since this
+      // timer was scheduled. Never turn an empty frame into a 1-pixel render.
+      if (plot.inner_width !== width || plot.inner_height !== height ||
+          plot.sizing_mode !== 'scale_width' ||
+          plot.frame_width != null || plot.frame_height != null)
         return
       const ratio = window.devicePixelRatio || 1
       const w = Math.max(1, Math.round(plot.inner_width * ratio))
@@ -505,6 +533,8 @@ state.frame = requestAnimationFrame(() => {
         self._resize_callback = callback
         self.figure.js_on_change("inner_width", callback)
         self.figure.js_on_change("inner_height", callback)
+        for property_name in ("sizing_mode", "frame_width", "frame_height"):
+            self.figure.js_on_change(property_name, callback)
         self.display_layout.js_on_change("data", callback)
         self.source.js_on_change("data", callback)
 
@@ -946,7 +976,9 @@ state.frame = requestAnimationFrame(() => {
                     callbacks.remove(callback)
             if self._resize_callback is not None:
                 callbacks_by_property = getattr(self.figure, "js_property_callbacks", {})
-                for property_name in ("change:inner_width", "change:inner_height"):
+                for property_name in ("change:inner_width", "change:inner_height",
+                                      "change:sizing_mode", "change:frame_width",
+                                      "change:frame_height"):
                     callbacks = callbacks_by_property.get(property_name, ())
                     if self._resize_callback in callbacks:
                         callbacks.remove(self._resize_callback)

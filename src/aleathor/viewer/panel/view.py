@@ -289,6 +289,7 @@ const setLabel = () => {
   fullscreen.label = document.fullscreenElement === root ? 'Exit fullscreen' : 'Fullscreen'
 }
 const setSizing = (fullscreenActive) => {
+  figure._aleathor_plot_pane = plot_pane
   figure._aleathor_fullscreen = fullscreenActive
   figure.match_aspect = !fullscreenActive
   if (!fullscreenActive) {
