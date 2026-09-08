@@ -6,12 +6,39 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Optional, Tuple
 
 
 Bounds = Tuple[float, float, float, float]
+
+
+@dataclass(frozen=True)
+class DiagnosticFollowUpRecord:
+    """One append-only assessment of a retained finding."""
+
+    followup_id: str
+    created_at: str
+    kind: str
+    finding_key: str
+    geometry_revision: int
+    summary: str
+    result: Any
+
+    @classmethod
+    def create(cls, followup_id: str, kind: str, finding_key: str,
+               geometry_revision: int, summary: str,
+               result: Any) -> "DiagnosticFollowUpRecord":
+        return cls(
+            followup_id=followup_id,
+            created_at=datetime.now(timezone.utc).isoformat(),
+            kind=str(kind),
+            finding_key=str(finding_key),
+            geometry_revision=int(geometry_revision),
+            summary=str(summary),
+            result=result,
+        )
 
 
 @dataclass
@@ -25,6 +52,12 @@ class DiagnosticCheckRecord:
     geometry_revision: int
     quality: str
     required_domain: Any
+    model_identity: Any = None
+    parent_check_id: Optional[str] = None
+    parent_finding_key: Optional[str] = None
+    child_check_ids: Tuple[str, ...] = ()
+    review_annotations: Any = field(default_factory=dict)
+    followups: Tuple[DiagnosticFollowUpRecord, ...] = ()
     resolved_policy: Any = None
     arrangement_batches: int = 0
     arrangement_tile_span: float = 0.0
@@ -54,7 +87,10 @@ class DiagnosticCheckRecord:
                arrangement_batches: int = 0,
                arrangement_tile_span: float = 0.0,
                arrangement_subdivision_depth: int = 0,
-               continuation_settings_captured: bool = True) -> "DiagnosticCheckRecord":
+               continuation_settings_captured: bool = True,
+               model_identity: Any = None,
+               parent_check_id: Optional[str] = None,
+               parent_finding_key: Optional[str] = None) -> "DiagnosticCheckRecord":
         return cls(
             check_id=check_id,
             sequence=sequence,
@@ -63,6 +99,9 @@ class DiagnosticCheckRecord:
             geometry_revision=int(geometry_revision),
             quality=str(quality),
             required_domain=required_domain,
+            model_identity=model_identity,
+            parent_check_id=parent_check_id,
+            parent_finding_key=parent_finding_key,
             resolved_policy=resolved_policy,
             arrangement_batches=int(arrangement_batches),
             arrangement_tile_span=float(arrangement_tile_span),

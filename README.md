@@ -142,6 +142,13 @@ resolution (including display pixel density), without editing view history or
 the configured sampling fields. The previous image stays visible while rendering.
 Exiting fullscreen restores the selected normal display width mode.
 
+The 2D viewer's **Geometry issues** workspace retains checks while navigating
+between slices. Finding focus and context actions resample the requested local
+bounds, and local verification creates a linked child check without redefining
+the parent's checked area. Manual review labels remain separate from computed
+evidence. Compact investigation JSON files preserve check history and open as
+read-only evidence when the loaded model cannot be strongly matched.
+
 Open the lightweight Panel 3D viewer in a notebook:
 
 ```python

@@ -1543,7 +1543,9 @@ def test_session_rechecks_selected_critical_finding_in_its_local_universe():
         world_point=(0.0, 0.0, 0.0))
     session = SliceSession(SliceViewer(model, pixel_size=(16, 16)))
     session.transition_diagnostic_report = {"critical_findings": [retained]}
+    check = session._new_diagnostic_check(session.committed_config)
     session.select_critical_finding(0)
+    session.set_selected_diagnostic_review("Needs investigation")
 
     session.rerun_selected_critical_finding()
 
@@ -1554,6 +1556,12 @@ def test_session_rechecks_selected_critical_finding_in_its_local_universe():
     assert "Focused recheck:" in session.diagnostic_detail_text
     assert "Matches retained classification:** yes" in session.diagnostic_detail_text
     assert "Focused transition check: non_adjacent_transition" in session.status_text
+    assert check.review_annotations
+    assert len(check.followups) == 1
+    assert check.followups[0].kind == "witness_recheck"
+    assert "non_adjacent_transition" in check.followups[0].summary
+    assert "Follow-up history" in session.diagnostic_followup_text
+    assert "confirmation" not in retained
 
 
 def test_bounded_viewer_diagnostics_require_an_explicit_gap_domain():
@@ -1658,6 +1666,24 @@ def test_geometry_issue_focus_commits_a_real_rendered_view():
     assert receipt["view"]["bounds"] == list(checked_bounds)
     assert receipt["quality"] == checked_quality
 
+    parent = session.diagnostic_checks[0]
+    session.set_selected_diagnostic_review("Reviewed")
+    finding_key = session._selected_diagnostic_finding_key()
+    session.start_local_diagnostic_verification()
+
+    child = session._active_diagnostic_check()
+    assert child.parent_check_id == parent.check_id
+    assert child.parent_finding_key == finding_key
+    assert child.config.bounds == pytest.approx(focus_bounds)
+    assert parent.diagnostic_report is report
+    assert parent.review_annotations[finding_key] == "Reviewed"
+    assert parent.child_check_ids == (child.check_id,)
+
+    session.remove_active_diagnostic_check()
+    assert session.can_undo_remove_diagnostic_check() is True
+    session.undo_remove_diagnostic_check()
+    assert session.diagnostic_active_check_id == child.check_id
+
 
 def test_failed_recheck_restores_the_previous_completed_check(
         simple_model, monkeypatch):
@@ -1701,6 +1727,85 @@ def test_retained_check_grid_budget_keeps_compact_finding_evidence(simple_model)
     assert session._grid_coordinates(first.diagnostic_grid) == (
         -10.0, 10.0, -10.0, 10.0, 24, 24)
     assert "compact evidence" in " ".join(session.diagnostic_check_choices())
+
+
+def test_geometry_investigation_workspace_round_trip_and_read_only_import(
+        simple_model, tmp_path):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.investigation import DiagnosticFollowUpRecord
+    from aleathor.viewer.panel.session import SliceSession
+
+    simple_model._source_sha256 = "a" * 64
+    simple_model._source_format = "synthetic"
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(24, 24)))
+    session.apply(record_history=False)
+    session.run_bounded_diagnostics()
+    check = session._active_diagnostic_check()
+    check.review_annotations["coverage:test"] = "Reviewed"
+    check.followups = (DiagnosticFollowUpRecord.create(
+        "followup-1", "witness_recheck", "coverage:test",
+        simple_model.geometry_revision, "retained follow-up", "{}"),)
+    filename = tmp_path / "investigation.json"
+    session.diagnostic_workspace_filename = str(filename)
+
+    session.export_diagnostic_workspace()
+
+    document = __import__("json").loads(filename.read_text())
+    assert document["schema"] == \
+        "aleathor.geometry-investigation-workspace.v1"
+    assert "cell_ids" not in document["checks"][0]["diagnostic_grid"]
+
+    restored = SliceSession(SliceViewer(simple_model, pixel_size=(24, 24)))
+    restored.apply(record_history=False)
+    restored.diagnostic_workspace_filename = str(filename)
+    restored.load_diagnostic_workspace()
+
+    assert len(restored.diagnostic_checks) == 1
+    assert restored.diagnostic_active_check_id == check.check_id
+    assert restored.diagnostic_stale is False
+    assert restored.diagnostic_checks[0].heavy_data_evicted is True
+    assert restored.diagnostic_checks[0].review_annotations == {
+        "coverage:test": "Reviewed"}
+    assert restored.diagnostic_checks[0].followups[0].summary == \
+        "retained follow-up"
+    assert restored.diagnostic_receipt()["compatibility"] == "current"
+
+    simple_model._source_sha256 = "b" * 64
+    historical = SliceSession(SliceViewer(simple_model, pixel_size=(24, 24)))
+    historical.apply(record_history=False)
+    original_bounds = historical.committed_config.bounds
+    historical.diagnostic_workspace_filename = str(filename)
+    historical.load_diagnostic_workspace()
+
+    assert historical.diagnostic_stale is True
+    assert historical.committed_config.bounds == original_bounds
+    assert "read-only historical evidence" in historical.status_text
+    assert historical.diagnostic_receipt()["compatibility"] == \
+        "obsolete_geometry"
+
+
+def test_invalid_geometry_workspace_does_not_replace_retained_checks(
+        simple_model, tmp_path):
+    import json
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(16, 16)))
+    session.apply(record_history=False)
+    session.run_bounded_diagnostics()
+    retained = list(session.diagnostic_checks)
+    filename = tmp_path / "invalid-investigation.json"
+    filename.write_text(json.dumps({
+        "schema": "aleathor.geometry-investigation-workspace.v1",
+        "model": {}, "active_check_id": "missing", "checks": [],
+    }))
+    session.diagnostic_workspace_filename = str(filename)
+
+    session.load_diagnostic_workspace()
+
+    assert session.diagnostic_checks == retained
+    assert "active check does not exist" in session.status_text
 
 
 def test_bounded_viewer_diagnostics_cap_the_fast_grid(simple_model):
