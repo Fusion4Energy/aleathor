@@ -127,6 +127,10 @@ class SliceSession(param.Parameterized):
     ray_validation = param.Selector(default="None", objects=["None", "Fast bidirectional (experimental)"])
     diagnostic_quality = param.Selector(
         default="Fast", objects=["Fast", "Balanced", "Thorough"])
+    diagnostic_occurrence_discovery = param.Selector(
+        default="Sampled discovery (current)",
+        objects=["Sampled discovery (current)",
+                 "Exhaustive discovery (experimental)"])
     diagnostic_finding_filter = param.Selector(
         default="All",
         objects=["All", "Gaps", "Overlaps", "Transitions", "Unresolved"])
@@ -150,6 +154,8 @@ class SliceSession(param.Parameterized):
     diagnostic_arrangement_subdivision_depth = param.Integer(
         default=4, bounds=(0, 12))
     diagnostic_max_curves_per_tile = param.Integer(default=1024, bounds=(1, None))
+    diagnostic_max_exhaustive_occurrence_hits = param.Integer(
+        default=256, bounds=(1, None))
     diagnostic_critical_scratch_bytes = param.Integer(
         default=16 * 1024 * 1024, bounds=(1, None))
     diagnostic_max_workers = param.Integer(default=4, bounds=(1, None))
@@ -349,6 +355,10 @@ class SliceSession(param.Parameterized):
                     check.execution_state.replace("_", " "))
             if check.heavy_data_evicted:
                 suffix += " · compact evidence"
+            discovery = (check.resolved_policy or {}).get(
+                "occurrence_discovery", "sampled")
+            if discovery == "exhaustive":
+                suffix += " · exhaustive discovery"
             if check.parent_check_id is not None:
                 parent = next((item for item in self.diagnostic_checks
                                if item.check_id == check.parent_check_id), None)
@@ -1396,7 +1406,8 @@ class SliceSession(param.Parameterized):
         self.is_rendering = True
         self.diagnostic_summary_text = "**Screening viewport…**"
         try:
-            result = self._compute_bounded_diagnostics(*work)
+            result = self._compute_bounded_diagnostics(
+                *work, transition_policy=check_settings["resolved_policy"])
             if geometry_revision == self._current_geometry_revision():
                 self._publish_bounded_diagnostics(
                     *result, config=work[0], check_settings=check_settings)
@@ -1509,7 +1520,8 @@ class SliceSession(param.Parameterized):
                                    generation, done, total))
 
                 payload = ("completed", self._compute_bounded_diagnostics(
-                    *work, transition_progress=progress,
+                    *work, transition_policy=check_settings["resolved_policy"],
+                    transition_progress=progress,
                     transition_cancelled=lambda:
                         self._diagnostic_cancel_requested or
                         generation != self._diagnostic_generation))
@@ -2033,21 +2045,23 @@ class SliceSession(param.Parameterized):
     def _compute_bounded_diagnostics(
             self, config, resolution, max_tiles, max_components,
             required_domain, *, transition_progress=None,
-            transition_cancelled=None):
+            transition_cancelled=None, transition_policy=None):
         grid = self._diagnostic_fast_grid(config, resolution)
         refined = self.viewer.model.slice.refine_tile_coverage(grid, max_tiles=max_tiles)
         report = self.viewer.model.slice.diagnostic_components(
             refined, max_components=max_components, required_domain=required_domain)
         transitions = self._compute_transition_diagnostics(
             config, max_components, progress=transition_progress,
-            cancelled=transition_cancelled)
+            cancelled=transition_cancelled, policy=transition_policy)
         return refined, report, resolution, transitions
 
     def _compute_transition_diagnostics(
-            self, config, max_components, *, progress=None, cancelled=None):
+            self, config, max_components, *, progress=None, cancelled=None,
+            policy=None):
         """Run a coarse screen followed by bounded component-local pages."""
         plane = config.plane
-        policy = self._transition_diagnostic_policy(config)
+        policy = (dict(policy) if policy is not None else
+                  self._transition_diagnostic_policy(config))
         policy["max_components"] = min(
             policy["max_components"], max(1, int(max_components)))
         ray_count = policy["ray_count"]
@@ -2176,6 +2190,11 @@ class SliceSession(param.Parameterized):
             batch_limit = min(profile_batches, advanced_batches)
         max_components = min(int(self.diagnostic_max_components),
                              int(selected["max_findings"]))
+        occurrence_discovery = (
+            "exhaustive"
+            if self.diagnostic_occurrence_discovery ==
+                "Exhaustive discovery (experimental)"
+            else "sampled")
         return {
             "ray_count": min(derived_rays, int(selected["ray_cap"]),
                              int(self.diagnostic_transition_rays)),
@@ -2192,6 +2211,9 @@ class SliceSession(param.Parameterized):
             "max_curves_per_tile": min(
                 int(selected["curves"]),
                 int(self.diagnostic_max_curves_per_tile)),
+            "occurrence_discovery": occurrence_discovery,
+            "max_exhaustive_occurrence_hits": int(
+                self.diagnostic_max_exhaustive_occurrence_hits),
             "critical_scratch_bytes": min(
                 int(selected["critical_scratch_bytes"]),
                 int(self.diagnostic_critical_scratch_bytes)),
@@ -2243,6 +2265,10 @@ class SliceSession(param.Parameterized):
             max_critical_boundary_evidence=policy["local_max_findings"],
             max_curve_pairs=policy["max_curve_pairs"],
             max_critical_sector_witnesses=policy["max_sector_witnesses"],
+            occurrence_discovery=policy.get(
+                "occurrence_discovery", "sampled"),
+            max_exhaustive_occurrence_hits=policy.get(
+                "max_exhaustive_occurrence_hits", 256),
             critical_tile_padding=0.05 * min(span, tile_span),
             critical_probe_radius=5e-4 * span,
         )
