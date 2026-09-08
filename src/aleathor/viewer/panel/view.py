@@ -301,15 +301,15 @@ const setSizing = (fullscreenActive) => {
   // converts visible to auto when the other axis remains hidden.
   rail.styles = fullscreenActive ? {'overflow': 'visible', 'max-height': 'none'} : {}
   const fixed = display_layout.data.mode[0] === 'fixed'
-  const normalSizing = !fullscreenActive && fixed ? 'fixed' : 'scale_width'
+  const normalSizing = fixed ? 'fixed' : 'scale_width'
   const models = [[figure, plot_pane], normalSizing]
   for (const model of models[0]) {
     if (model != null && model.sizing_mode !== models[1])
       model.sizing_mode = models[1]
   }
   {
-    const normalWidth = !fullscreenActive && fixed ? display_layout.data.width[0] : null
-    const normalHeight = !fullscreenActive && fixed ? display_layout.data.height[0] : null
+    const normalWidth = fixed ? display_layout.data.width[0] : null
+    const normalHeight = fixed ? display_layout.data.height[0] : null
     figure.width = null
     plot_pane.width = null
     figure.height = null

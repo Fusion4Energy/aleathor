@@ -2678,7 +2678,7 @@ def test_fullscreen_callback_switches_only_its_viewer_sizing_chain(simple_model)
     assert "stretch_both" not in callback.code
     assert "main.align_items = alignment" in callback.code
     assert "rail.styles = fullscreenActive ? {'overflow': 'visible', 'max-height': 'none'} : {}" in callback.code
-    assert "!fullscreenActive && fixed ? 'fixed' : 'scale_width'" in callback.code
+    assert "const normalSizing = fixed ? 'fixed' : 'scale_width'" in callback.code
     assert "main.styles = fullscreenActive ? {'flex': '0 0 auto', 'max-height': 'none'} : {}" in callback.code
     assert "display_layout.data.width[0]" in callback.code
     assert "display_layout.data.height[0]" in callback.code
