@@ -55,15 +55,13 @@
   flex: 1 1 480px; min-width: 0; overflow-y: auto; overflow-x: auto; align-items: center;
 }
 .aleathor-issue-navigator {
-  flex: 0 1 340px; min-width: 280px;
+  width: 100%; min-width: 280px;
   padding: 10px 12px; box-sizing: border-box;
   border: 1px solid var(--aleathor-border); border-radius: 6px;
   background: var(--aleathor-surface-background); align-items: stretch;
 }
 .aleathor-issue-navigator p { margin: 0; }
-.aleathor-plot-investigation > :first-child {
-  flex: 1 1 720px; min-width: 320px;
-}
+.aleathor-plot-investigation { align-items: center; min-width: 0; }
 /* Full-width analyst workspace between the plot and persistent feedback. */
 .aleathor-issues-workspace {
   margin-top: 8px; min-width: 0; overflow: hidden;
