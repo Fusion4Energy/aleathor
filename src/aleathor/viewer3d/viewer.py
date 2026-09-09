@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from math import isfinite, pi, sqrt, tan
 from typing import Optional, Tuple
 
@@ -32,6 +33,11 @@ class Viewer3D:
         edges: bool = False,
         aa_samples: int = 1,
         clip_planes: Tuple[ClipPlane, ...] = (),
+        clip_mode: str = "and",
+        material_filter_mode: str = "all",
+        material_ids: Tuple[int, ...] = (),
+        cell_filter_mode: str = "all",
+        cell_ids: Tuple[int, ...] = (),
     ):
         self.model = model
         self.color_mapper = model_color_mapper(model)
@@ -48,14 +54,22 @@ class Viewer3D:
             edges=edges,
             aa_samples=aa_samples,
             clip_planes=_clip_planes(clip_planes),
+            clip_mode=clip_mode,
+            material_filter_mode=material_filter_mode,
+            material_ids=tuple(material_ids),
+            cell_filter_mode=cell_filter_mode,
+            cell_ids=tuple(cell_ids),
         )
         self._component = None
         self.last_result = None
+        self._last_state = None
 
     def render(self):
         """Synchronously render the current camera and appearance state."""
-        self.last_result = self.model.render_3d(**self.state.render_kwargs())
-        return self.last_result
+        result = self.model.render_3d(**self.state.render_kwargs())
+        self.last_result = result
+        self._last_state = deepcopy(self.state)
+        return result
 
     def inspect_pixel(self, x: int, y: int) -> dict:
         """Describe the rendered hit at image pixel ``(x, y)``.
@@ -85,13 +99,16 @@ class Viewer3D:
         point = None
         direction = None
         if cell_id >= 0 and isfinite(depth) and depth < 1e29:
-            if self.state.eye is None or self.state.target is None:
+            frame_state = self._last_state
+            if (frame_state is None or frame_state.eye is None or
+                    frame_state.target is None):
                 raise RuntimeError(
                     "pixel inspection requires an explicit or fitted camera")
-            direction = self._pixel_direction(x, y, width, height)
+            direction = self._pixel_direction(
+                x, y, width, height, state=frame_state)
             point = tuple(
                 float(origin) + depth * component
-                for origin, component in zip(self.state.eye, direction))
+                for origin, component in zip(frame_state.eye, direction))
         hit = {
             "pixel": (x, y),
             "rgb": tuple(int(component) for component in rgb[y, x]),
@@ -101,7 +118,14 @@ class Viewer3D:
             "point": point,
             "normal": normal,
         }
-        hit.update(self._inspect_path(point, direction, depth))
+        ownership = self._inspect_path(point, direction, depth)
+        if (ownership.get("cell") is not None and
+                ownership["cell"]["id"] != cell_id):
+            ownership = {
+                "cell": None, "path": [], "overlaps": [],
+                "lattices": [], "ownership_ambiguous": True,
+            }
+        hit.update(ownership)
         return hit
 
     def _inspect_path(self, point, direction, depth) -> dict:
@@ -124,11 +148,12 @@ class Viewer3D:
         return info
 
     def _pixel_direction(self, x: int, y: int,
-                         width: int, height: int) -> Vector3:
+                         width: int, height: int, *, state=None) -> Vector3:
         """Return the native renderer's perspective ray direction."""
-        eye = _vector(self.state.eye, "eye")
-        target = _vector(self.state.target, "target")
-        up = _vector(self.state.up, "up")
+        state = self.state if state is None else state
+        eye = _vector(state.eye, "eye")
+        target = _vector(state.target, "target")
+        up = _vector(state.up, "up")
 
         def normalized(vector):
             length = sqrt(sum(component * component for component in vector))
@@ -149,7 +174,7 @@ class Viewer3D:
             right = cross(forward, fallback_up)
         right = normalized(right)
         true_up = normalized(cross(right, forward))
-        half_height = tan(float(self.state.fov) * pi / 360.0)
+        half_height = tan(float(state.fov) * pi / 360.0)
         half_width = half_height * width / height
         u = (2.0 * (x + 0.5) / width - 1.0) * half_width
         v = (1.0 - 2.0 * (y + 0.5) / height) * half_height
@@ -185,6 +210,25 @@ class Viewer3D:
     def set_clip_planes(self, clip_planes: Tuple[ClipPlane, ...]):
         """Replace the presentation-only clipping planes and render."""
         self.state.clip_planes = _clip_planes(clip_planes)
+        return self.refresh()
+
+    def set_filters(self, *, material_mode=None, material_ids=None,
+                    cell_mode=None, cell_ids=None):
+        """Set any supplied cell/material filters and render."""
+        if material_mode is not None:
+            self.state.material_filter_mode = material_mode
+        if material_ids is not None:
+            self.state.material_ids = tuple(material_ids)
+        if cell_mode is not None:
+            self.state.cell_filter_mode = cell_mode
+        if cell_ids is not None:
+            self.state.cell_ids = tuple(cell_ids)
+        return self.refresh()
+
+    def clear_filters(self):
+        """Disable cell and material filters and render."""
+        self.state.material_filter_mode = "all"
+        self.state.cell_filter_mode = "all"
         return self.refresh()
 
     def clear_clip_planes(self):
@@ -234,6 +278,11 @@ def viewer3d(
     edges: bool = False,
     aa_samples: int = 1,
     clip_planes: Tuple[ClipPlane, ...] = (),
+    clip_mode: str = "and",
+    material_filter_mode: str = "all",
+    material_ids: Tuple[int, ...] = (),
+    cell_filter_mode: str = "all",
+    cell_ids: Tuple[int, ...] = (),
 ) -> Viewer3D:
     """Create a lightweight Panel-ready 3D viewer for ``model``."""
     return Viewer3D(
@@ -249,6 +298,11 @@ def viewer3d(
         edges=edges,
         aa_samples=aa_samples,
         clip_planes=clip_planes,
+        clip_mode=clip_mode,
+        material_filter_mode=material_filter_mode,
+        material_ids=material_ids,
+        cell_filter_mode=cell_filter_mode,
+        cell_ids=cell_ids,
     )
 
 

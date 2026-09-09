@@ -9,6 +9,111 @@ import pytest
 from types import SimpleNamespace
 
 
+
+def _two_sphere_render_model():
+    import aleathor as ath
+
+    model = ath.Model("filtered 3D")
+    front = ath.Sphere(-2, 0, 0, 1)
+    back = ath.Sphere(2, 0, 0, 1)
+    model.add_cell(region=-front, material=1, density=1.0)
+    model.add_cell(region=-back, material=2, density=2.0)
+    return model
+
+
+def test_native_3d_cell_and_material_filters_reveal_geometry_behind():
+    model = _two_sphere_render_model()
+    camera = dict(width=9, height=9, eye=(-7, 0, 0), target=(0, 0, 0),
+                  up=(0, 0, 1), auxiliary=True)
+    unfiltered = model.render_3d(**camera)
+    assert unfiltered["cell_ids"][4, 4] == 1
+    assert unfiltered["material_ids"][4, 4] == 1
+
+    hidden_cell = model.render_3d(
+        **camera, cell_filter_mode="exclude", cell_ids=(1,))
+    assert hidden_cell["cell_ids"][4, 4] == 2
+    assert hidden_cell["material_ids"][4, 4] == 2
+
+    only_back_material = model.render_3d(
+        **camera, material_filter_mode="include", material_ids=(2,))
+    np.testing.assert_array_equal(
+        only_back_material["cell_ids"], hidden_cell["cell_ids"])
+    hidden_with_shadows = model.render_3d(
+        **camera, shadows=True, cell_filter_mode="exclude", cell_ids=(1,))
+    np.testing.assert_array_equal(
+        hidden_with_shadows["rgb"][4, 4], hidden_cell["rgb"][4, 4])
+    hidden_aa = model.render_3d(
+        **camera, aa_samples=2,
+        cell_filter_mode="exclude", cell_ids=(1,))
+    assert hidden_aa["cell_ids"][4, 4] == 2
+
+    empty = model.render_3d(
+        **camera, cell_filter_mode="include", cell_ids=())
+    assert not (empty["cell_ids"] >= 0).any()
+    with pytest.raises(ValueError, match="material_filter_mode"):
+        model.render_3d(**camera, material_filter_mode="some")
+    with pytest.raises(TypeError, match="integers"):
+        model.render_3d(**camera, cell_filter_mode="include", cell_ids=(True,))
+    with pytest.raises(TypeError, match="integers"):
+        model.render_3d(**camera, material_filter_mode="include",
+                        material_ids=("1",))
+
+
+def test_native_3d_or_clipping_retains_union_and_default_is_and():
+    import aleathor as ath
+
+    model = ath.Model("OR clipping")
+    model.add_cell(region=-ath.Sphere(0, 0, 0, 3), material=1, density=1)
+    camera = dict(width=9, height=9, eye=(-7, 0, 0), target=(0, 0, 0),
+                  up=(0, 0, 1), auxiliary=True)
+    clips = ((1, 0, 0, -1), (-1, 0, 0, -1))  # x >= 1 OR x <= -1
+    default_and = model.render_3d(**camera, clips=clips)
+    explicit_and = model.render_3d(**camera, clips=clips, clip_mode="and")
+    union = model.render_3d(**camera, clips=clips, clip_mode="or")
+    np.testing.assert_array_equal(default_and["rgb"], explicit_and["rgb"])
+    assert default_and["cell_ids"][4, 4] == -1
+    assert union["cell_ids"][4, 4] == 1
+    assert union["depth"][4, 4] == pytest.approx(4.0, abs=1e-4)
+
+    no_planes_or = model.render_3d(**camera, clips=(), clip_mode="or")
+    no_planes_and = model.render_3d(**camera)
+    np.testing.assert_array_equal(no_planes_or["rgb"], no_planes_and["rgb"])
+    with pytest.raises(ValueError, match="clip_mode"):
+        model.render_3d(**camera, clip_mode="xor")
+
+
+def test_viewer3d_state_normalizes_filters_and_clip_mode():
+    from aleathor.viewer3d import Viewer3DState
+
+    kwargs = Viewer3DState(
+        clip_mode="OR", material_filter_mode="include",
+        material_ids=(7, 2, 7), cell_filter_mode="exclude",
+        cell_ids=(10, 3)).render_kwargs()
+    assert kwargs["clip_mode"] == "or"
+    assert kwargs["material_ids"] == (2, 7)
+    assert kwargs["cell_ids"] == (3, 10)
+    with pytest.raises(ValueError, match="clip_mode"):
+        Viewer3DState(clip_mode="xor").render_kwargs()
+    with pytest.raises(ValueError, match="integers"):
+        Viewer3DState(cell_ids=(True,)).render_kwargs()
+
+
+def test_failed_viewer3d_render_preserves_frame_camera_for_inspection():
+    import aleathor as ath
+
+    model = _two_sphere_render_model()
+    viewer = ath.viewer3d(
+        model, width=9, height=9, eye=(-7, 0, 0), target=(0, 0, 0))
+    viewer.render()
+    original = viewer.inspect_pixel(4, 4)["point"]
+    viewer.state.eye = (-70, 0, 0)
+    viewer.state.clip_mode = "invalid"
+    with pytest.raises(ValueError):
+        viewer.render()
+    assert viewer.inspect_pixel(4, 4)["point"] == original
+
+
+
 def _hierarchical_cells(material=1):
     return [
         SimpleNamespace(
@@ -30,7 +135,8 @@ def test_viewer3d_public_signature_lists_supported_options():
     expected = [
         "model", "width", "height", "eye", "target", "up",
         "fov", "background", "shadows", "edges", "aa_samples",
-        "clip_planes",
+        "clip_planes", "clip_mode", "material_filter_mode", "material_ids",
+        "cell_filter_mode", "cell_ids",
     ]
 
     assert list(inspect.signature(ath.viewer3d).parameters) == expected
@@ -81,8 +187,8 @@ def test_viewer3d_renders_through_native_model_api():
     assert hit["cell_id"] == 12
     assert hit["material_id"] == 1
     assert hit["point"] is not None
-    assert [cell["id"] for cell in hit["path"]] == [10, 42]
-    assert hit["cell"]["universe"] == 7
+    assert hit["path"] == []
+    assert hit["ownership_ambiguous"] is True
     with pytest.raises(ValueError, match="outside"):
         viewer.inspect_pixel(32, 5)
 
@@ -307,6 +413,24 @@ def test_panel3d_viewer_loads_extension_and_uses_image_pane(monkeypatch):
     component._flip_clip()
     component._apply_widgets()
     assert viewer.state.render_kwargs()["clips"] == ((0.0, 0.0, -1.0, 3.0),)
+    component._add_clip()
+    component.clip_enabled.value = True
+    component.clip_axis.value = "+X"
+    component.clip_point_x.value = 2.0
+    component.clip_mode.value = "or"
+    component.material_filter_mode.value = "exclude"
+    component.material_ids.value = "3, 7 3"
+    component.cell_filter_mode.value = "include"
+    component.cell_ids.value = "42"
+    component._apply_widgets()
+    filtered = viewer.state.render_kwargs()
+    assert filtered["clip_mode"] == "or"
+    assert len(filtered["clips"]) == 2
+    assert filtered["material_ids"] == (3, 7)
+    assert filtered["cell_ids"] == (42,)
+    component._remove_clip()
+    component._apply_widgets()
+    assert len(viewer.state.render_kwargs()["clips"]) == 1
     assert component.image.width == 20
     assert component.image.height == 10
     assert component.image.margin == IMAGE_MARGIN == 12

@@ -183,9 +183,15 @@ view = ath.viewer3d(model, clip_planes=(clip,))
 view.show()
 ```
 
-Up to 16 clip planes may be supplied; their retained half-spaces are
-intersected. The Panel viewer currently provides a compact editor for the
-first plane, including axis presets and retained-side flipping.
+Up to 16 clip planes may be supplied. Use `clip_mode="and"` to retain their
+intersection (the default), or `clip_mode="or"` to retain their union. The
+Panel viewer can add, remove and edit all configured planes.
+
+Material and resolved-cell visibility filters are available programmatically
+and in the Panel viewer. For example,
+`material_filter_mode="exclude", material_ids=(2, 7)` hides those materials;
+`cell_filter_mode="include", cell_ids=(10, 20)` shows only those resolved
+cells. Hidden geometry does not cast shadows.
 
 The 3D viewer displays frames from the native exact-CSG ray renderer directly
 in a Panel image pane; it does not use a Bokeh plot or tessellate the geometry.
