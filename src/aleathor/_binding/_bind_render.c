@@ -112,6 +112,83 @@ static int render_python_color_id_compare(const void* left, const void* right) {
     return (a->id > b->id) - (a->id < b->id);
 }
 
+static int render_python_int_compare(const void* left, const void* right) {
+    const int a = *(const int*)left;
+    const int b = *(const int*)right;
+    return (a > b) - (a < b);
+}
+
+static int render_parse_filter_mode(
+        const char* value, const char* name, render_filter_mode_t* out) {
+    if (strcmp(value, "all") == 0) *out = RENDER_FILTER_ALL;
+    else if (strcmp(value, "include") == 0) *out = RENDER_FILTER_INCLUDE;
+    else if (strcmp(value, "exclude") == 0) *out = RENDER_FILTER_EXCLUDE;
+    else {
+        PyErr_Format(PyExc_ValueError,
+                     "%s must be 'all', 'include', or 'exclude'", name);
+        return -1;
+    }
+    return 0;
+}
+
+static int render_parse_id_filter(
+        PyObject* object, const char* name, render_id_filter_t* filter) {
+    if (!object || object == Py_None) return 0;
+    PyObject* values = PySequence_Fast(object, "filter IDs must be a sequence");
+    if (!values) return -1;
+    const Py_ssize_t count = PySequence_Fast_GET_SIZE(values);
+    if (count > 0 && (size_t)count > SIZE_MAX / sizeof(int)) {
+        Py_DECREF(values);
+        PyErr_NoMemory();
+        return -1;
+    }
+    int* ids = count ? malloc((size_t)count * sizeof(int)) : NULL;
+    if (count && !ids) {
+        Py_DECREF(values);
+        return PyErr_NoMemory(), -1;
+    }
+    for (Py_ssize_t i = 0; i < count; i++) {
+        PyObject* item = PySequence_Fast_GET_ITEM(values, i);
+        if (!PyLong_CheckExact(item)) {
+            free(ids);
+            Py_DECREF(values);
+            PyErr_Format(PyExc_TypeError, "%s must contain only integers", name);
+            return -1;
+        }
+        long id = PyLong_AsLong(item);
+        if (id < INT_MIN || id > INT_MAX || PyErr_Occurred()) {
+            free(ids);
+            Py_DECREF(values);
+            if (!PyErr_Occurred())
+                PyErr_Format(PyExc_OverflowError, "%s ID is outside C int range", name);
+            return -1;
+        }
+        ids[i] = (int)id;
+    }
+    Py_DECREF(values);
+    if (count > 1)
+        qsort(ids, (size_t)count, sizeof(int), render_python_int_compare);
+    size_t unique = 0;
+    for (Py_ssize_t i = 0; i < count; i++)
+        if (unique == 0 || ids[i] != ids[unique - 1])
+            ids[unique++] = ids[i];
+    filter->ids = ids;
+    filter->count = unique;
+    return 0;
+}
+
+static int render_parse_clip_mode(const char* value, render_clip_mode_t* out) {
+    if (strcmp(value, "and") == 0) *out = RENDER_CLIP_AND;
+    else if (strcmp(value, "or") == 0) *out = RENDER_CLIP_OR;
+    else {
+        PyErr_SetString(PyExc_ValueError, "clip_mode must be 'and' or 'or'");
+        return -1;
+    }
+    return 0;
+}
+
+
+
 static int render_parse_custom_colors(PyObject* object, render_config_t* config) {
     if (!object || object == Py_None) return 0;
     PyObject* entries = PySequence_Fast(
@@ -203,20 +280,26 @@ static PyObject* AleaTHORSystem_render_3d(AleaTHORSystemObject* self,
     double xray_density_scale = 0.1;
     const char* color_by = "material";
     const char* mode = "solid";
+    const char* clip_mode = "and";
+    const char* material_filter_mode = "all";
+    const char* cell_filter_mode = "all";
     PyObject *eye = NULL, *target = NULL, *up = NULL, *background = NULL;
     PyObject *custom_colors = NULL, *clips = NULL;
+    PyObject *material_ids = NULL, *cell_ids = NULL;
     static char* kwlist[] = {
         "width", "height", "eye", "target", "up", "fov", "ortho_height",
         "color_by", "mode", "background", "shadows", "edges", "aa_samples",
         "auxiliary", "xray_density_scale", "custom_colors",
-        "clips", NULL
+        "clips", "clip_mode", "material_filter_mode", "material_ids",
+        "cell_filter_mode", "cell_ids", NULL
     };
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|iiOOOddssOppipdOO", kwlist,
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "|iiOOOddssOppipdOOssOsO", kwlist,
                                      &width, &height, &eye, &target, &up, &fov,
                                      &ortho_height, &color_by, &mode, &background,
                                      &shadows, &edges, &aa_samples,
                                      &auxiliary, &xray_density_scale, &custom_colors,
-                                     &clips))
+                                     &clips, &clip_mode, &material_filter_mode,
+                                     &material_ids, &cell_filter_mode, &cell_ids))
         return NULL;
     if (!self->sys) {
         PyErr_SetString(PyExc_RuntimeError, "System not initialized");
@@ -246,6 +329,16 @@ static PyObject* AleaTHORSystem_render_3d(AleaTHORSystemObject* self,
     config.aux_output = auxiliary;
     config.xray_density_scale = (float)xray_density_scale;
     if (render_parse_clips(clips, &config) != 0)
+        goto failed_config;
+    if (render_parse_clip_mode(clip_mode, &config.clip_mode) != 0 ||
+        render_parse_filter_mode(material_filter_mode, "material_filter_mode",
+                                 &config.material_filter.mode) != 0 ||
+        render_parse_filter_mode(cell_filter_mode, "cell_filter_mode",
+                                 &config.cell_filter.mode) != 0 ||
+        render_parse_id_filter(material_ids, "material_ids",
+                               &config.material_filter) != 0 ||
+        render_parse_id_filter(cell_ids, "cell_ids",
+                               &config.cell_filter) != 0)
         goto failed_config;
     if (render_parse_custom_colors(custom_colors, &config) != 0)
         goto failed_config;

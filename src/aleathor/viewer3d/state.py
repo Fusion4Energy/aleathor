@@ -76,6 +76,25 @@ def _clip_planes(values: Iterable[ClipPlane]) -> Tuple[ClipPlane, ...]:
     return result
 
 
+def _choice(value, name: str, choices) -> str:
+    result = str(value).lower()
+    if result not in choices:
+        expected = ", ".join(repr(choice) for choice in choices)
+        raise ValueError(f"{name} must be one of {expected}")
+    return result
+
+
+def _filter_ids(values, name: str) -> Tuple[int, ...]:
+    try:
+        result = tuple(values)
+    except TypeError as error:
+        raise ValueError(f"{name} must be an iterable of integers") from error
+    if any(isinstance(value, bool) or not isinstance(value, int)
+           for value in result):
+        raise ValueError(f"{name} must contain only integers")
+    return tuple(sorted(set(result)))
+
+
 @dataclass
 class Viewer3DState:
     """Mutable configuration passed to :meth:`Model.render_3d`."""
@@ -93,6 +112,11 @@ class Viewer3DState:
     edges: bool = False
     aa_samples: int = 1
     clip_planes: Tuple[ClipPlane, ...] = ()
+    clip_mode: str = "and"
+    material_filter_mode: str = "all"
+    material_ids: Tuple[int, ...] = ()
+    cell_filter_mode: str = "all"
+    cell_ids: Tuple[int, ...] = ()
 
     def render_kwargs(self):
         """Return validated keyword arguments for the native renderer."""
@@ -121,6 +145,16 @@ class Viewer3DState:
             # The first viewer uses this only to derive the visible-material
             # legend. It is intentionally not part of the public signature.
             "auxiliary": True,
+            "clip_mode": _choice(
+                self.clip_mode, "clip_mode", ("and", "or")),
+            "material_filter_mode": _choice(
+                self.material_filter_mode, "material_filter_mode",
+                ("all", "include", "exclude")),
+            "material_ids": _filter_ids(self.material_ids, "material_ids"),
+            "cell_filter_mode": _choice(
+                self.cell_filter_mode, "cell_filter_mode",
+                ("all", "include", "exclude")),
+            "cell_ids": _filter_ids(self.cell_ids, "cell_ids"),
         }
         if self.eye is not None:
             kwargs["eye"] = _vector(self.eye, "eye")

@@ -672,10 +672,13 @@ static PyMethodDef AleaTHORSystem_methods[] = {
      "render_3d(width=800, height=600, eye=None, target=None, up=None, fov=45,\n"
      "          ortho_height=0, color_by='material', mode='solid', background=None,\n"
      "          shadows=True, edges=False, aa_samples=1,\n"
-     "          auxiliary=False, clips=None) -> {'rgb': ndarray, ...}\n\n"
+     "          auxiliary=False, clips=None, clip_mode='and',\n"
+     "          material_filter_mode='all', material_ids=None,\n"
+     "          cell_filter_mode='all', cell_ids=None) -> {'rgb': ndarray, ...}\n\n"
      "Render the CSG model with libalea's native CPU ray renderer. Set auxiliary\n"
      "to also return depth, cell_ids, material_ids, and world-space normals.\n"
-     "clips contains (nx, ny, nz, d) planes retaining n.x + d >= 0."},
+     "clips contains (nx, ny, nz, d) retained half-spaces combined by clip_mode.\n"
+     "Cell and material filters also remove hidden geometry from shadows."},
 
     /* Slice curves API (for matplotlib) */
     {"get_slice_curves_z", (PyCFunction)AleaTHORSystem_get_slice_curves_z, METH_VARARGS | METH_KEYWORDS,

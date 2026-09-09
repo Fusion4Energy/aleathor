@@ -5512,9 +5512,12 @@ class Model:
         value always contains an ``(height, width, 3)`` uint8 ``rgb`` image.
         Set ``auxiliary=True`` to also obtain depth, cell-ID, material-ID, and
         world-space normal arrays. ``clips`` accepts up to 16 native
-        ``(nx, ny, nz, d)`` planes and retains their intersected
-        ``nx*x + ny*y + nz*z + d >= 0`` half-spaces. The higher-level 3D
-        viewer accepts point/normal :class:`aleathor.ClipPlane` objects.
+        ``(nx, ny, nz, d)`` planes and retains their half-spaces. ``clip_mode``
+        combines them with ``"and"`` (default) or ``"or"``. Material and cell
+        filters use ``material_filter_mode`` / ``material_ids`` and
+        ``cell_filter_mode`` / ``cell_ids``; modes are ``"all"``, ``"include"``
+        or ``"exclude"``. Hidden geometry is also excluded from shadows. The
+        higher-level viewer accepts point/normal :class:`aleathor.ClipPlane`.
         """
         self._ensure_query_caches()
         if "custom_colors" not in kwargs:

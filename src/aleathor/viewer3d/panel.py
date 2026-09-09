@@ -119,7 +119,35 @@ class Panel3DViewer(pn.viewable.Viewer):
         self.aa_samples = pn.widgets.IntInput(
             label="AA samples", value=state.aa_samples, start=1, end=8,
             width=CONTROL_WIDTH)
-        clip = state.clip_planes[0] if state.clip_planes else ClipPlane(enabled=False)
+        self.material_filter_mode = pn.widgets.Select(
+            label="Materials", options={
+                "Show all": "all", "Only selected": "include",
+                "Hide selected": "exclude"},
+            value=state.material_filter_mode, width=CONTROL_WIDTH)
+        self.material_ids = pn.widgets.TextInput(
+            label="Material IDs", value=", ".join(map(str, state.material_ids)),
+            placeholder="e.g. 1, 7, 12", width=CONTROL_WIDTH)
+        self.cell_filter_mode = pn.widgets.Select(
+            label="Cells", options={
+                "Show all": "all", "Only selected": "include",
+                "Hide selected": "exclude"},
+            value=state.cell_filter_mode, width=CONTROL_WIDTH)
+        self.cell_ids = pn.widgets.TextInput(
+            label="Cell IDs", value=", ".join(map(str, state.cell_ids)),
+            placeholder="e.g. 10, 42", width=CONTROL_WIDTH)
+        self.clear_filters_button = pn.widgets.Button(
+            label="Clear filters", width=CONTROL_WIDTH)
+        self._clip_planes = list(
+            state.clip_planes or (ClipPlane(enabled=False),))
+        self.clip_mode = pn.widgets.Select(
+            label="Retained region", options={
+                "Keep intersection (AND)": "and",
+                "Keep union (OR)": "or"},
+            value=state.clip_mode, width=CONTROL_WIDTH)
+        self.clip_selector = pn.widgets.Select(
+            label="Clip plane", options=self._clip_options(),
+            value=0, width=CONTROL_WIDTH)
+        clip = self._clip_planes[0]
         nx, ny, nz, _d = clip.coefficients
         self.clip_enabled = pn.widgets.Checkbox(
             label="Enable clip plane", value=bool(clip.enabled),
@@ -136,6 +164,9 @@ class Panel3DViewer(pn.viewable.Viewer):
             _vector_controls("Retained-side normal", (nx, ny, nz))
         self.flip_clip_button = pn.widgets.Button(
             label="Flip retained side", width=CONTROL_WIDTH)
+        self.add_clip_button = pn.widgets.Button(label="Add plane")
+        self.add_clip_button.disabled = len(self._clip_planes) >= 16
+        self.remove_clip_button = pn.widgets.Button(label="Remove plane")
         self.render_button = pn.widgets.Button(label="Render", color="primary")
         self.fit_button = pn.widgets.Button(label="Fit model")
         self.rendering = pn.indicators.LoadingSpinner(
@@ -157,16 +188,34 @@ class Panel3DViewer(pn.viewable.Viewer):
         self.render_button.on_click(self._render)
         self.fit_button.on_click(self._fit)
         self.flip_clip_button.on_click(self._flip_clip)
+        self.add_clip_button.on_click(self._add_clip)
+        self.remove_clip_button.on_click(self._remove_clip)
+        self.clear_filters_button.on_click(self._clear_filters)
+        self._clip_selector_watcher = self.clip_selector.param.watch(
+            self._select_clip, "value")
         self._clip_axis_watcher = self.clip_axis.param.watch(
             self._set_clip_axis, "value")
         clip_controls = pn.Column(
-            "### Clipping", self.clip_enabled, self.clip_axis,
+            "### Clipping", self.clip_mode, self.clip_selector,
+            pn.Row(self.add_clip_button, self.remove_clip_button),
+            self.clip_enabled, self.clip_axis,
             self.clip_point_controls, self.clip_normal_controls,
-            self.flip_clip_button, margin=0)
+            self.flip_clip_button,
+            pn.pane.Markdown(
+                "AND keeps points inside every enabled plane; OR keeps points "
+                "inside at least one.", margin=(4, 0)), margin=0)
+        filter_controls = pn.Column(
+            "### Visibility filters", self.material_filter_mode,
+            self.material_ids, self.cell_filter_mode, self.cell_ids,
+            self.clear_filters_button,
+            pn.pane.Markdown(
+                "Lists use resolved IDs. Hidden cells do not cast shadows.",
+                margin=(4, 0)), margin=0)
         self.sidebar = pn.WidgetBox(
             "### 3D viewer", self.width, self.height,
             self.eye_controls, self.target_controls, self.up_controls,
             self.fov, self.aa_samples,
+            filter_controls,
             clip_controls,
             pn.Row(self.fit_button, self.render_button),
             self.rendering,
@@ -204,11 +253,75 @@ class Panel3DViewer(pn.viewable.Viewer):
         state.up = self._vector_value("up")
         state.fov = float(self.fov.value)
         state.aa_samples = int(self.aa_samples.value)
-        retained = tuple(state.clip_planes[1:])
-        state.clip_planes = (ClipPlane(
+        self._store_clip(int(self.clip_selector.value))
+        state.clip_planes = tuple(self._clip_planes)
+        state.clip_mode = str(self.clip_mode.value)
+        state.material_filter_mode = str(self.material_filter_mode.value)
+        state.material_ids = self._parse_ids(
+            self.material_ids.value, "Material IDs")
+        state.cell_filter_mode = str(self.cell_filter_mode.value)
+        state.cell_ids = self._parse_ids(self.cell_ids.value, "Cell IDs")
+
+    @staticmethod
+    def _parse_ids(text, label):
+        tokens = str(text).replace(",", " ").split()
+        try:
+            values = tuple(sorted({int(token) for token in tokens}))
+        except ValueError as error:
+            raise ValueError(f"{label} must be comma- or space-separated integers") from error
+        return values
+
+    def _clip_options(self):
+        return {f"Plane {index + 1}": index
+                for index in range(len(self._clip_planes))}
+
+    def _store_clip(self, index):
+        if not 0 <= index < len(self._clip_planes):
+            return
+        self._clip_planes[index] = ClipPlane(
             point=self._vector_value("clip_point"),
             normal=self._vector_value("clip_normal"),
-            enabled=bool(self.clip_enabled.value)),) + retained
+            enabled=bool(self.clip_enabled.value))
+
+    def _load_clip(self, index):
+        clip = self._clip_planes[index]
+        nx, ny, nz, _ = clip.coefficients
+        self.clip_enabled.value = clip.enabled
+        self._set_vector("clip_point", clip.point)
+        self._set_vector("clip_normal", (nx, ny, nz))
+        self.clip_axis.value = _clip_axis_label((nx, ny, nz))
+
+    def _select_clip(self, event):
+        if event.old is not None:
+            self._store_clip(int(event.old))
+        self._load_clip(int(event.new))
+
+    def _add_clip(self, _event=None):
+        if len(self._clip_planes) >= 16:
+            self.status.object = "**Clipping:** at most 16 planes are supported."
+            return
+        self._store_clip(int(self.clip_selector.value))
+        self._clip_planes.append(ClipPlane())
+        self.add_clip_button.disabled = len(self._clip_planes) >= 16
+        self.clip_selector.options = self._clip_options()
+        self.clip_selector.value = len(self._clip_planes) - 1
+
+    def _remove_clip(self, _event=None):
+        index = int(self.clip_selector.value)
+        if len(self._clip_planes) == 1:
+            self._clip_planes[0] = ClipPlane(enabled=False)
+            self._load_clip(0)
+            return
+        self._clip_planes.pop(index)
+        self.add_clip_button.disabled = False
+        self.clip_selector.options = self._clip_options()
+        self.clip_selector.value = min(index, len(self._clip_planes) - 1)
+
+    def _clear_filters(self, _event=None):
+        self.material_filter_mode.value = "all"
+        self.cell_filter_mode.value = "all"
+        self.material_ids.value = ""
+        self.cell_ids.value = ""
 
     def _vector_value(self, name):
         return tuple(float(getattr(self, f"{name}_{axis}").value)
@@ -238,8 +351,8 @@ class Panel3DViewer(pn.viewable.Viewer):
         self._set_rendering(True)
         try:
             self._apply_widgets()
-            self.set_result(self.viewer.render())
             self.status.object = ""
+            self.set_result(self.viewer.render())
         except Exception as error:
             self.status.object = f"**Render failed:** {error}"
         finally:
@@ -273,6 +386,10 @@ class Panel3DViewer(pn.viewable.Viewer):
         self.image.image_height = self.image.height = int(height)
         self.inspection.object = "Click the image to inspect a rendered point."
         self._update_legend(result)
+        cell_ids = result.get("cell_ids")
+        if cell_ids is not None and not (cell_ids >= 0).any():
+            self.status.object = (
+                "No visible geometry. Filters or clipping may hide the model.")
 
     def _inspect_click(self, _event=None) -> None:
         if self._closed:
@@ -327,6 +444,7 @@ class Panel3DViewer(pn.viewable.Viewer):
         self._closed = True
         self.image.param.unwatch(self._image_watcher)
         self.clip_axis.param.unwatch(self._clip_axis_watcher)
+        self.clip_selector.param.unwatch(self._clip_selector_watcher)
         self.image.image_data = ""
         if self.context is not None:
             self.context.close()
