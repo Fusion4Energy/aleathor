@@ -71,7 +71,7 @@ sudo apt update
 sudo apt install python3 python3-pip python3-venv build-essential
 python3 -m venv .venv
 . .venv/bin/activate
-python -m pip install --upgrade pip setuptools wheel
+python -m pip install --upgrade pip "setuptools>=77" wheel
 python -m pip install -e .
 ```
 
@@ -94,7 +94,7 @@ xcode-select --install
 brew install python
 python3 -m venv .venv
 . .venv/bin/activate
-python -m pip install --upgrade pip setuptools wheel
+python -m pip install --upgrade pip "setuptools>=77" wheel
 python -m pip install -e .
 ```
 
@@ -116,7 +116,7 @@ Visual Studio), the C++ x64 toolset, and the Windows SDK. Then run:
 ```powershell
 py -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip setuptools wheel
+python -m pip install --upgrade pip "setuptools>=77" wheel
 python -m pip install -e .
 ```
 
