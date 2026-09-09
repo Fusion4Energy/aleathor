@@ -98,3 +98,22 @@ PYTHONPATH=src python benchmarks/benchmark_mcnp_lost_particles.py \
 
 Build AleaTHOR with `USE_OPENMP=1` before comparing multiple workers. As with
 the rendering benchmark, compare timings only on the same machine and build.
+
+## Ray-slice scheduling comparison
+
+`benchmark_ray_slice.py` measures warmed compact ray slices on a supplied model.
+It sets the requested worker count before loading either native backend and
+checks every returned array for repeatability. Use `--output static.json` with
+an older build, then `--baseline static.json` with the candidate build to check
+matching arrays and report time ratios:
+
+```bash
+python benchmarks/benchmark_ray_slice.py MODEL.i --workers 4 --rays 64 256 1024 --output static.json
+python benchmarks/benchmark_ray_slice.py MODEL.i --workers 4 --rays 64 256 1024 --baseline static.json
+```
+
+Select the builds through their Python environments or `PYTHONPATH`. The script
+does not change production scheduling. Repeat for 1, 2 and 4 workers and several
+slice positions (`--axis`, `--position`, `--bounds`). Use `--include-paths` to
+exercise full-path retention. Model loading and output hashing are not timed.
+For small differences, alternate build order and control background activity.
