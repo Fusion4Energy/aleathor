@@ -43,7 +43,7 @@ jobs:
         shell: pwsh
         run: |
           conda create -y -n aleathor-build -c conda-forge `
-            python=${{ matrix.python-version }} pip setuptools wheel python-build `
+            python=${{ matrix.python-version }} pip 'setuptools>=77' wheel python-build `
             numpy matplotlib panel bokeh jupyter_bokeh ipykernel pytest `
             clang_win-64 llvm-openmp jom
 

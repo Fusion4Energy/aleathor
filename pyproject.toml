@@ -4,6 +4,7 @@ version = "0.2.0"
 description = "Python library for debugging Constructive Solid Geometry (CSG) models for MCNP and OpenMC"
 readme = "README.md"
 license = "EUPL-1.2"
+license-files = ["LICENSES/EUPL-1.2.txt"]
 requires-python = ">=3.10"
 dependencies = [
     "matplotlib>=3.5",
@@ -48,7 +49,7 @@ dev = [
 ]
 
 [build-system]
-requires = ["setuptools>=68", "wheel", "numpy>=1.20"]
+requires = ["setuptools>=77", "wheel", "numpy>=1.20"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]

@@ -120,7 +120,7 @@ Create an environment and install:
 ```bash
 python3 -m venv .venv
 . .venv/bin/activate
-python -m pip install --upgrade pip setuptools wheel
+python -m pip install --upgrade pip "setuptools>=77" wheel
 python -m pip install -e .
 ```
 
@@ -169,7 +169,7 @@ With Homebrew Python:
 brew install python
 python3 -m venv .venv
 . .venv/bin/activate
-python -m pip install --upgrade pip setuptools wheel
+python -m pip install --upgrade pip "setuptools>=77" wheel
 python -m pip install -e .
 ```
 
@@ -225,7 +225,7 @@ Then from PowerShell:
 ```powershell
 py -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip setuptools wheel
+python -m pip install --upgrade pip "setuptools>=77" wheel
 python -m pip install -e .
 ```
 
@@ -263,7 +263,7 @@ If you prefer to create the environment manually, install the conda compiler
 packages available for your channel. With conda-forge, this is typically:
 
 ```bat
-conda create -n aleathor-build -c conda-forge python=3.12 pip setuptools wheel numpy matplotlib pytest clang_win-64 llvm-openmp jom
+conda create -n aleathor-build -c conda-forge python=3.12 pip "setuptools>=77" wheel numpy matplotlib pytest clang_win-64 llvm-openmp jom
 conda activate aleathor-build
 ```
 
