@@ -8,6 +8,65 @@ import pytest
 import numpy as np
 
 
+@pytest.mark.parametrize("n_rays", [1, 3, 17, 32])
+def test_ray_batch_matches_individual_rows_with_full_paths(simple_model, n_rays):
+    """Scheduling must not reorder rays, segments, owners or full paths."""
+    from dataclasses import fields
+    import aleathor as ath
+
+    plane = ath.SlicePlane.from_axis("z", 0.0)
+    bounds = (-12.0, 12.0, -n_rays / 2, n_rays / 2)
+    batch = ath.trace_ray_slice(
+        simple_model, plane, bounds, n_rays=n_rays, include_paths=True)
+    rows = [
+        ath.trace_ray_slice(
+            simple_model, plane, (bounds[0], bounds[1], v - 0.5, v + 0.5),
+            n_rays=1, include_paths=True)
+        for v in batch.row_v_centers
+    ]
+    for field in fields(batch):
+        actual = getattr(batch, field.name)
+        if not isinstance(actual, np.ndarray):
+            continue
+        parts = [getattr(row, field.name) for row in rows]
+        if field.name in ("row_offsets", "segment_path_offsets"):
+            expected = np.concatenate(([0], np.cumsum(
+                np.concatenate([np.diff(part) for part in parts]))))
+        else:
+            expected = np.concatenate(parts)
+        if np.issubdtype(actual.dtype, np.floating):
+            np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-12,
+                                       err_msg=field.name)
+        else:
+            np.testing.assert_array_equal(actual, expected, err_msg=field.name)
+
+
+@pytest.mark.parametrize("limit, message", [
+    ("max_segments", "segment limit"),
+    ("max_path_entries", "path"),
+    ("max_output_bytes", "output"),
+])
+def test_ray_batch_recovers_after_budget_failure(simple_model, limit, message):
+    """A failed dynamic batch must leave the next batch usable."""
+    from dataclasses import fields
+    import aleathor as ath
+
+    plane = ath.SlicePlane.from_axis("z", 0.0)
+    kwargs = dict(n_rays=32, include_paths=True)
+    bounds = (-12.0, 12.0, -8.0, 8.0)
+    expected = ath.trace_ray_slice(simple_model, plane, bounds, **kwargs)
+    for _ in range(3):
+        with pytest.raises(RuntimeError, match=message):
+            ath.trace_ray_slice(simple_model, plane, bounds,
+                                **kwargs, **{limit: 1})
+        actual = ath.trace_ray_slice(simple_model, plane, bounds, **kwargs)
+        for field in fields(expected):
+            array = getattr(expected, field.name)
+            if isinstance(array, np.ndarray):
+                np.testing.assert_array_equal(
+                    getattr(actual, field.name), array, err_msg=field.name)
+
+
 def test_compact_ray_slice_returns_csr_intervals(simple_model):
     import aleathor as ath
 
