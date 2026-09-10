@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from base64 import b64encode
 from io import BytesIO
+from math import hypot, sqrt
 from uuid import uuid4
 
 import panel as pn
@@ -29,14 +30,115 @@ SIDEBAR_WIDTH = 270
 CONTROL_WIDTH = 238
 IMAGE_MARGIN = 12
 
+_AXIS_COLORS = {
+    "x": "#d64545",
+    "y": "#35a853",
+    "z": "#377bd1",
+}
 
-def _png_buffer(rgb) -> BytesIO:
+
+def _camera_orientation(state):
+    """Project the world axes into a compact 100x100 screen-space marker."""
+    if state.eye is None or state.target is None:
+        return {axis: (50.0, 50.0) for axis in "xyz"}
+
+    def normalized(vector):
+        length = sqrt(sum(component * component for component in vector))
+        return tuple(component / length for component in vector)
+
+    def cross(left, right):
+        return (
+            left[1] * right[2] - left[2] * right[1],
+            left[2] * right[0] - left[0] * right[2],
+            left[0] * right[1] - left[1] * right[0],
+        )
+
+    forward = normalized(tuple(
+        target - eye for eye, target in zip(state.eye, state.target)))
+    right = cross(forward, state.up)
+    if sqrt(sum(component * component for component in right)) < 1e-10:
+        fallback_up = ((1.0, 0.0, 0.0)
+                       if abs(forward[1]) > 0.9 else (0.0, 1.0, 0.0))
+        right = cross(forward, fallback_up)
+    right = normalized(right)
+    true_up = normalized(cross(right, forward))
+    result = {}
+    for index, axis in enumerate("xyz"):
+        screen_x = right[index]
+        screen_y = -true_up[index]
+        result[axis] = (50.0 + 35.0 * screen_x, 50.0 + 35.0 * screen_y)
+    return result
+
+
+def _orientation_parameters(orientation):
+    return {
+        f"axis_{axis}_{coordinate}": orientation[axis][index]
+        for axis in "xyz"
+        for index, coordinate in enumerate(("x", "y"))
+    }
+
+
+def _rendered_orientation(viewer):
+    """Return the orientation belonging to the viewer's last rendered frame."""
+    state = getattr(viewer, "_last_state", None) or viewer.state
+    return _camera_orientation(state)
+
+
+def _png_buffer(rgb, orientation=None) -> BytesIO:
     from matplotlib.image import imsave
 
+    if orientation is not None:
+        rgb = _draw_orientation_marker(rgb, orientation)
     output = BytesIO()
     imsave(output, rgb, format="png")
     output.seek(0)
     return output
+
+
+def _draw_orientation_marker(rgb, orientation):
+    """Return a copy with the same orientation triad used by the browser UI."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    image = Image.fromarray(rgb).convert("RGBA")
+    width, height = image.size
+    marker_size = min(104, int(min(width, height) * 0.22))
+    if marker_size < 20:
+        return image.convert("RGB")
+    left, top = width - marker_size - 8, height - marker_size - 8
+    scale = marker_size / 100.0
+    overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    center = (left + 50 * scale, top + 50 * scale)
+    radius = 42 * scale
+    draw.ellipse(
+        (center[0] - radius, center[1] - radius,
+         center[0] + radius, center[1] + radius),
+        fill=(248, 249, 250, 190), outline=(70, 70, 70, 150),
+        width=max(1, round(scale)))
+    try:
+        font = ImageFont.truetype(
+            "DejaVuSans-Bold.ttf", max(9, round(12 * scale)))
+    except OSError:
+        font = ImageFont.load_default()
+    line_width = max(2, round(3 * scale))
+    point_radius = max(2, round(3 * scale))
+    for axis in "xyz":
+        end_x, end_y = orientation[axis]
+        end = (left + end_x * scale, top + end_y * scale)
+        color = _AXIS_COLORS[axis]
+        draw.line((center, end), fill=color, width=line_width)
+        draw.ellipse(
+            (end[0] - point_radius, end[1] - point_radius,
+             end[0] + point_radius, end[1] + point_radius), fill=color)
+        dx, dy = end_x - 50.0, end_y - 50.0
+        if hypot(dx, dy) < 5.0:
+            dx, dy = {"x": (8, 4), "y": (-11, 4), "z": (4, -9)}[axis]
+        label = (end[0] + (3 if dx >= 0 else -10) * scale,
+                 end[1] + (-12 if dy <= 0 else 3) * scale)
+        draw.text(label, axis.upper(), fill=color, font=font,
+                  stroke_width=max(1, round(scale)), stroke_fill="white")
+    image.alpha_composite(overlay)
+    return image.convert("RGB")
 
 
 def _png_data_uri(rgb) -> str:
@@ -74,12 +176,34 @@ class InspectablePNG(pn.reactive.ReactiveHTML):
     click_x = param.Integer(default=-1)
     click_y = param.Integer(default=-1)
     clicks = param.Integer(default=0)
+    axis_x_x = param.Number(default=50.0)
+    axis_x_y = param.Number(default=50.0)
+    axis_y_x = param.Number(default=50.0)
+    axis_y_y = param.Number(default=50.0)
+    axis_z_x = param.Number(default=50.0)
+    axis_z_y = param.Number(default=50.0)
 
     _template = """
-    <img id="image" src="${image_data}" width="${image_width}"
-         height="${image_height}" draggable="false"
-         style="display:block;cursor:crosshair"
-         onclick="${script('inspect')}"></img>
+    <div id="frame" style="position:relative;display:inline-block;line-height:0">
+      <img id="image" src="${image_data}" width="${image_width}"
+           height="${image_height}" draggable="false"
+           style="display:block;cursor:crosshair"
+           onclick="${script('inspect')}"></img>
+      <svg id="orientation" viewBox="0 0 100 100"
+           aria-label="World-axis orientation"
+           style="position:absolute;right:8px;bottom:8px;width:min(22%,104px);height:auto;pointer-events:none">
+        <circle cx="50" cy="50" r="42" fill="#f8f9fac0" stroke="#46464696"/>
+        <line id="axis-x-line" x1="50" y1="50" x2="${axis_x_x}" y2="${axis_x_y}" stroke="#d64545" stroke-width="3"/>
+        <line id="axis-y-line" x1="50" y1="50" x2="${axis_y_x}" y2="${axis_y_y}" stroke="#35a853" stroke-width="3"/>
+        <line id="axis-z-line" x1="50" y1="50" x2="${axis_z_x}" y2="${axis_z_y}" stroke="#377bd1" stroke-width="3"/>
+        <circle id="axis-x-tip" cx="${axis_x_x}" cy="${axis_x_y}" r="3" fill="#d64545"/>
+        <circle id="axis-y-tip" cx="${axis_y_x}" cy="${axis_y_y}" r="3" fill="#35a853"/>
+        <circle id="axis-z-tip" cx="${axis_z_x}" cy="${axis_z_y}" r="3" fill="#377bd1"/>
+        <text id="axis-x-label" x="${axis_x_x}" y="${axis_x_y}" dx="4" dy="-4" fill="#d64545" stroke="white" stroke-width="2" paint-order="stroke" font-size="13" font-weight="bold">X</text>
+        <text id="axis-y-label" x="${axis_y_x}" y="${axis_y_y}" dx="4" dy="-4" fill="#35a853" stroke="white" stroke-width="2" paint-order="stroke" font-size="13" font-weight="bold">Y</text>
+        <text id="axis-z-label" x="${axis_z_x}" y="${axis_z_y}" dx="4" dy="-4" fill="#377bd1" stroke="white" stroke-width="2" paint-order="stroke" font-size="13" font-weight="bold">Z</text>
+      </svg>
+    </div>
     """
     _scripts = {
         "inspect": """
@@ -174,10 +298,17 @@ class Panel3DViewer(pn.viewable.Viewer):
         self.rendering = pn.indicators.LoadingSpinner(
             value=False, size=22, width=22, height=22)
         self.status = pn.pane.Markdown("")
+        self._result = result
+        self._orientation = _rendered_orientation(viewer)
         self.image = InspectablePNG(
             image_data=_png_data_uri(result["rgb"]),
             image_width=state.width, image_height=state.height,
-            width=state.width, height=state.height, margin=IMAGE_MARGIN)
+            width=state.width, height=state.height, margin=IMAGE_MARGIN,
+            **_orientation_parameters(self._orientation))
+        self.export_button = pn.widgets.FileDownload(
+            callback=self._download_current_png,
+            filename="aleathor-3d.png", label="Save PNG",
+            color="primary", width=CONTROL_WIDTH)
         self.inspection = pn.pane.Markdown(
             "Click the image to inspect a rendered point.",
             sizing_mode="stretch_width")
@@ -220,6 +351,7 @@ class Panel3DViewer(pn.viewable.Viewer):
             filter_controls,
             clip_controls,
             pn.Row(self.fit_button, self.render_button),
+            self.export_button,
             self.rendering,
             self.status, width=SIDEBAR_WIDTH, min_width=SIDEBAR_WIDTH,
             max_width=SIDEBAR_WIDTH, sizing_mode="fixed")
@@ -387,15 +519,24 @@ class Panel3DViewer(pn.viewable.Viewer):
         if self._closed:
             return
         height, width = result["rgb"].shape[:2]
+        self._result = result
         self.image.image_data = _png_data_uri(result["rgb"])
         self.image.image_width = self.image.width = int(width)
         self.image.image_height = self.image.height = int(height)
+        self._orientation = _rendered_orientation(self.viewer)
+        self.image.param.update(**_orientation_parameters(self._orientation))
         self.inspection.object = "Click the image to inspect a rendered point."
         self._update_legend(result)
         cell_ids = result.get("cell_ids")
         if cell_ids is not None and not (cell_ids >= 0).any():
             self.status.object = (
                 "No visible geometry. Filters or clipping may hide the model.")
+
+    def _download_current_png(self):
+        """Build a browser download from the frame currently shown."""
+        if self._result is None:
+            raise RuntimeError("render the viewer before exporting a PNG")
+        return _png_buffer(self._result["rgb"], self._orientation)
 
     def _inspect_click(self, _event=None) -> None:
         if self._closed:

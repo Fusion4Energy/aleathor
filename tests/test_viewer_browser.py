@@ -431,6 +431,18 @@ def test_panel_inputs_contain_shortcuts_after_dom_attachment(tmp_path, simple_mo
         page.on("pageerror", lambda error: errors.append(str(error)))
         page.goto(filename.as_uri())
         page.locator("input").first.wait_for()
+        if viewer_kind == "3d":
+            marker = page.locator(
+                '.first-viewer svg[aria-label="World-axis orientation"]')
+            assert marker.count() == 1
+            image_box = page.locator(".first-viewer img").first.bounding_box()
+            marker_box = marker.bounding_box()
+            assert (image_box["x"] + image_box["width"] -
+                    marker_box["x"] - marker_box["width"]) == pytest.approx(
+                        8, abs=2)
+            assert (image_box["y"] + image_box["height"] -
+                    marker_box["y"] - marker_box["height"]) == pytest.approx(
+                        8, abs=2)
         page.wait_for_function("""() => {
           const find = root => [...root.querySelectorAll('*')].flatMap(el =>
             [el, ...(el.shadowRoot ? find(el.shadowRoot) : [])]);

@@ -210,7 +210,9 @@ cells. Hidden geometry does not cast shadows.
 The 3D viewer displays frames from the native exact-CSG ray renderer directly
 in a Panel image pane; it does not use a Bokeh plot or tessellate the geometry.
 Use the camera fields and **Fit model** / **Render** controls to update the
-view. The same facade can be used without a UI through `view.render()`.
+view. The lower-right world-axis marker follows the rendered camera, and
+**Save PNG** downloads the displayed frame with that marker. The same facade
+can be used without a UI through `view.render()`.
 
 Get raw slice data:
 
