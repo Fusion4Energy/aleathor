@@ -129,6 +129,27 @@ def _child_command(args, worker):
     return command
 
 
+def _run_child(args, worker):
+    completed = subprocess.run(
+        _child_command(args, worker), capture_output=True, text=True)
+    if completed.returncode:
+        details = completed.stderr.strip() or completed.stdout.strip()
+        if not details:
+            details = "child process produced no diagnostic output"
+        raise RuntimeError(
+            "viewer benchmark child failed for workers={}:\n{}".format(
+                worker, details))
+    try:
+        return json.loads(completed.stdout)
+    except json.JSONDecodeError as exc:
+        details = completed.stdout.strip() or "<empty stdout>"
+        if completed.stderr.strip():
+            details += "\nstderr:\n" + completed.stderr.strip()
+        raise RuntimeError(
+            "viewer benchmark child returned invalid JSON for workers={}: "
+            "{}\n{}".format(worker, exc, details)) from exc
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", type=Path)
@@ -145,6 +166,8 @@ def main():
     args = parser.parse_args()
     if args.bounds[0] >= args.bounds[1] or args.bounds[2] >= args.bounds[3]:
         parser.error("bounds must be ordered as u0 u1 v0 v1")
+    if args.model and not args.model.is_file():
+        parser.error("model file does not exist: {}".format(args.model))
 
     if args.child_worker:
         print(json.dumps(_child_result(args)))
@@ -152,10 +175,10 @@ def main():
 
     runs = []
     for worker in args.workers:
-        completed = subprocess.run(
-            _child_command(args, worker), check=True,
-            capture_output=True, text=True)
-        runs.append(json.loads(completed.stdout))
+        try:
+            runs.append(_run_child(args, worker))
+        except RuntimeError as exc:
+            parser.exit(1, "error: {}\n".format(exc))
     report = {
         "schema": "aleathor.viewer-pipeline-benchmark/v1",
         "python": sys.version.split()[0],
