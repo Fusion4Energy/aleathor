@@ -391,7 +391,8 @@ def test_arbitrary_axes_format_offsets_after_pan_and_zoom(simple_model, tmp_path
 
 @pytest.mark.skipif(os.environ.get("ALEATHOR_BROWSER_TESTS") != "1",
                     reason="opt-in browser integration test")
-def test_panel_inputs_contain_shortcuts_after_dom_attachment(tmp_path):
+@pytest.mark.parametrize("viewer_kind", ["probe", "3d"])
+def test_panel_inputs_contain_shortcuts_after_dom_attachment(tmp_path, simple_model, viewer_kind):
     playwright = pytest.importorskip("playwright.sync_api")
     import panel as pn
     from bokeh.resources import INLINE
@@ -399,6 +400,17 @@ def test_panel_inputs_contain_shortcuts_after_dom_attachment(tmp_path):
 
     pn.extension()
     def viewer(name):
+        if viewer_kind == "3d":
+            from aleathor.viewer3d import Viewer3D
+            from aleathor.viewer3d.panel import Panel3DViewer
+
+            model_viewer = Viewer3D(
+                simple_model, width=8, height=8,
+                eye=(10, 0, 0), target=(0, 0, 0))
+            component = Panel3DViewer(model_viewer, model_viewer.render())
+            layout = component.__panel__()
+            layout.css_classes = [*layout.css_classes, name]
+            return layout
         return pn.Column(
             pn.widgets.IntInput(label=name, value=0),
             BrowserCapabilityProbe(root_selector=f".{name}"),
@@ -439,7 +451,7 @@ def test_panel_inputs_contain_shortcuts_after_dom_attachment(tmp_path):
           // Model a host that handles shortcuts during capture, before input
           // bubbling listeners. The target is retargeted across shadow roots.
           document.addEventListener('keydown', event => {
-            if (/^[1-6]$/.test(event.key) &&
+            if (/^[1-6my]$/.test(event.key) &&
                 !event.target.closest('[data-lm-suppress-shortcuts]')) {
               window.shortcutCalls++;
               event.preventDefault();
@@ -450,13 +462,18 @@ def test_panel_inputs_contain_shortcuts_after_dom_attachment(tmp_path):
           document.body.append(outside);
         }""")
         for selector in (".first-viewer input", ".second-viewer input"):
-            field = page.locator(selector)
+            field = page.locator(selector).first
             field.fill("")
             field.press_sequentially("123456")
             assert field.input_value() == "123456"
             field.press("Enter")
             field.press("ArrowUp")
             assert field.input_value() == "123457"
+        if viewer_kind == "3d":
+            field = page.locator('.first-viewer').get_by_placeholder("e.g. 1, 7, 12")
+            field.fill("")
+            field.press_sequentially("my123")
+            assert field.input_value() == "my123"
         assert page.evaluate("window.shortcutCalls") == 0
         assert not page.locator(".jp-Cell").get_attribute("data-lm-suppress-shortcuts")
         page.locator("#outside-viewer").press("2")

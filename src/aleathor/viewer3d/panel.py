@@ -13,11 +13,13 @@ from __future__ import annotations
 
 from base64 import b64encode
 from io import BytesIO
+from uuid import uuid4
 
 import panel as pn
 import param
 
 from aleathor.viewer.panel.presentation import selection_text
+from aleathor.viewer.panel.context import FrontendContext
 
 from .legend import material_legend_html, visible_material_ids
 from .state import ClipPlane
@@ -99,7 +101,7 @@ class Panel3DViewer(pn.viewable.Viewer):
     def __init__(self, viewer, result=None, context=None, **params):
         super().__init__(**params)
         self.viewer = viewer
-        self.context = context
+        self.context = context if context is not None else FrontendContext()
         self._closed = False
         state = viewer.state
 
@@ -224,9 +226,13 @@ class Panel3DViewer(pn.viewable.Viewer):
         self.viewport = pn.Column(
             self.image, self.inspection, self.legend_title, self.legend,
             sizing_mode="stretch_width", min_width=0)
+        self._root_class = f"aleathor-3d-{uuid4().hex}"
+        self._capability_probe = self.context.attach(f".{self._root_class}")
+        if self._capability_probe is not None:
+            self.sidebar.append(self._capability_probe)
         self._layout = pn.Row(
             self.sidebar, self.viewport,
-            sizing_mode="stretch_width")
+            sizing_mode="stretch_width", css_classes=[self._root_class])
 
     @classmethod
     def from_viewer(cls, viewer):
