@@ -6,6 +6,7 @@
 
 import numpy as np
 import pytest
+from io import BytesIO
 from types import SimpleNamespace
 
 
@@ -376,6 +377,8 @@ def test_panel3d_viewer_loads_extension_and_uses_image_pane(monkeypatch):
     from aleathor.viewer3d.panel import InspectablePNG
 
     assert isinstance(component.image, InspectablePNG)
+    assert isinstance(component.export_button, pn.widgets.FileDownload)
+    assert component.export_button.filename == "aleathor-3d.png"
     assert isinstance(component.eye_x, pn.widgets.FloatInput)
     assert isinstance(component.target_y, pn.widgets.FloatInput)
     assert isinstance(component.up_z, pn.widgets.FloatInput)
@@ -434,6 +437,9 @@ def test_panel3d_viewer_loads_extension_and_uses_image_pane(monkeypatch):
     assert component.image.width == 20
     assert component.image.height == 10
     assert component.image.margin == IMAGE_MARGIN == 12
+    exported = component._download_current_png()
+    assert isinstance(exported, BytesIO)
+    assert exported.read(8) == b"\x89PNG\r\n\x1a\n"
     assert component.legend_title.object == "**Visible materials (1)**"
     assert "M3" in component.legend.object
     component.image.click_x = 2
@@ -472,6 +478,27 @@ def test_panel3d_viewer_loads_extension_and_uses_image_pane(monkeypatch):
     assert component.__panel__().get_root() is not None
     assert viewer.show() is component
     viewer.close()
+
+
+def test_3d_orientation_marker_follows_camera_and_is_exported():
+    from PIL import Image
+    from aleathor.viewer3d.panel import _camera_orientation, _png_buffer
+
+    state = SimpleNamespace(
+        eye=(0.0, -10.0, 0.0), target=(0.0, 0.0, 0.0),
+        up=(0.0, 0.0, 1.0))
+    orientation = _camera_orientation(state)
+    assert orientation["x"] == pytest.approx((85.0, 50.0))
+    assert orientation["y"] == pytest.approx((50.0, 50.0))
+    assert orientation["z"] == pytest.approx((50.0, 15.0))
+
+    white = np.full((480, 640, 3), 255, dtype=np.uint8)
+    output = Image.open(_png_buffer(white, orientation)).convert("RGB")
+    assert output.size == (640, 480)
+    # The lower-right marker changes the exported image while the upper-left
+    # scene pixels remain untouched.
+    assert output.getpixel((0, 0)) == (255, 255, 255)
+    assert np.any(np.asarray(output)[360:, 520:] != 255)
 
 
 def test_panel3d_viewer_selects_live_notebook_comms():
