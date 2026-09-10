@@ -275,6 +275,12 @@ class SliceSession(param.Parameterized):
         self._render_generation = 0
         self._render_cancel_requested = False
         self._render_running = False
+        self._active_render_config = None
+        self._active_render_kind = None
+        self._pending_navigation = None
+        self._result_repositions_view = True
+        self._browser_navigation_token = ""
+        self._result_navigation_token = ""
         self._arrangement_checkpoint_armed = False
         self._arrangement_autosave_error = None
         self._automatic_checkpoint_filename = None
@@ -308,6 +314,7 @@ class SliceSession(param.Parameterized):
         if self._closed:
             return
         self._closed = True
+        self._pending_navigation = None
         self.cancel_bounded_diagnostics(silent=True)
         if self._render_running:
             self._render_cancel_requested = True
@@ -757,6 +764,7 @@ class SliceSession(param.Parameterized):
         """Invalidate trust in rendered/diagnostic evidence after an edit."""
         if self._closed:
             return
+        self._pending_navigation = None
         self._diagnostic_generation += 1
         self._diagnostic_cancel_requested = True
         was_running = self.diagnostic_running or self._render_running
@@ -989,6 +997,36 @@ class SliceSession(param.Parameterized):
             return
         self._apply_synchronously(plane=plane, record_history=record_history)
 
+    def note_browser_navigation(self, token: str) -> None:
+        """Retain the latest browser gesture identity observed by Python."""
+        self._browser_navigation_token = str(token or "")
+
+    def navigate(self, bounds: Bounds, *, record_history: bool = True,
+                 browser_token: str = "") -> None:
+        """Render the latest interactive viewport without dropping busy input."""
+        if browser_token:
+            self.note_browser_navigation(browser_token)
+        base = self._active_render_config or self.committed_config
+        viewport = Viewport2D.from_bounds(base.plane, bounds)
+        config = replace(
+            base, viewport=viewport, bounds=viewport.bounds_for(base.plane))
+        self.center_x, self.center_y, self.center_z = viewport.center
+        self.extent_u, self.extent_v = viewport.extent
+        if self._diagnostic_dispatcher is None:
+            config.apply_to(self.viewer)
+            self._apply_synchronously(
+                plane=False, record_history=record_history)
+            return
+        if self.is_rendering or self._render_running:
+            self._pending_navigation = (
+                config, record_history, self._browser_navigation_token)
+            self.status_text = "Rendering… latest view queued."
+            return
+        self._start_config_render(
+            config, plane=False, record_history=record_history,
+            kind="navigation",
+            navigation_token=self._browser_navigation_token)
+
     def _apply_synchronously(self, *, plane: bool, record_history: bool) -> None:
         """Retain the direct path for programmatic, non-document sessions."""
         previous_config = self.committed_config
@@ -1031,7 +1069,9 @@ class SliceSession(param.Parameterized):
                 # Keep the visible draft fields consistent with the projected
                 # center that was actually committed and rendered.
                 self.center_x, self.center_y, self.center_z = config.viewport.center
-            self._apply_filter()
+            self._apply_filter(
+                reposition_view=plane,
+                navigation_token=self._browser_navigation_token)
             self.status_text = status_text(raw_result)
             if record_history:
                 self._record_history()
@@ -1047,17 +1087,32 @@ class SliceSession(param.Parameterized):
         """Render a draft off-thread so Panel can deliver a Stop click."""
         if self.is_rendering or self._closed:
             return
-        previous = (
-            self.committed_config, self._applied_filter,
-            self._raw_result, self.render_result)
         try:
-            render_geometry_revision = self._current_geometry_revision()
             config = self.draft_config()
             if not plane:
                 viewport = self.viewport.projected_to(self.viewer.plane)
                 config = replace(
                     config, plane=self.viewer.plane, viewport=viewport,
                     bounds=viewport.bounds_for(self.viewer.plane))
+        except (RuntimeError, TypeError, ValueError) as exc:
+            self.committed_config.apply_to(self.viewer)
+            self.status_text = "Render failed: {}".format(exc)
+            return
+
+        self._start_config_render(
+            config, plane=plane, record_history=record_history, kind="apply")
+
+    def _start_config_render(
+            self, config, *, plane, record_history, kind,
+            navigation_token=None) -> None:
+        """Start one captured configuration on the sole render worker slot."""
+        if self.is_rendering or self._closed:
+            return
+        previous = (
+            self.committed_config, self._applied_filter,
+            self._raw_result, self.render_result)
+        render_geometry_revision = self._current_geometry_revision()
+        try:
             config.apply_to(self.viewer)
         except (RuntimeError, TypeError, ValueError) as exc:
             previous[0].apply_to(self.viewer)
@@ -1068,9 +1123,13 @@ class SliceSession(param.Parameterized):
         generation = self._render_generation
         self._render_cancel_requested = False
         self._render_running = True
+        self._active_render_config = config
+        self._active_render_kind = kind
         self.is_rendering = True
         self.status_text = "Rendering…"
         dispatcher = self._diagnostic_dispatcher
+        if navigation_token is None:
+            navigation_token = self._browser_navigation_token
 
         def worker():
             try:
@@ -1081,23 +1140,29 @@ class SliceSession(param.Parameterized):
                 payload = ("failed", _worker_failure_text(exc))
             dispatcher(lambda: self._finish_apply(
                 generation, payload, previous, config,
-                render_geometry_revision, plane, record_history))
+                render_geometry_revision, plane, record_history, kind,
+                navigation_token))
 
         Thread(target=worker, name="aleathor-slice-render", daemon=True).start()
 
     def _finish_apply(self, generation, payload, previous, config,
-                      render_geometry_revision, plane, record_history) -> None:
+                      render_geometry_revision, plane, record_history,
+                      kind="apply", navigation_token="") -> None:
         """Publish or roll back one worker render on the document thread."""
         if self._closed or generation != self._render_generation:
             return
         self._render_running = False
         self.is_rendering = False
+        self._active_render_config = None
+        self._active_render_kind = None
         state, value = payload
         cancelled = self._render_cancel_requested or state == "cancelled"
         self._render_cancel_requested = False
         if (state == "completed" and not cancelled and
                 render_geometry_revision != self._current_geometry_revision()):
             state, value = "failed", "geometry changed while the slice was rendering"
+        if not cancelled and self._resume_pending_navigation():
+            return
         if state != "completed" or cancelled:
             previous_config, previous_filter, previous_raw, previous_result = previous
             previous_config.apply_to(self.viewer)
@@ -1119,7 +1184,9 @@ class SliceSession(param.Parameterized):
         self._applied_filter = config.filter
         if plane:
             self.center_x, self.center_y, self.center_z = config.viewport.center
-        self._apply_filter()
+        self._apply_filter(
+            reposition_view=plane and kind != "navigation",
+            navigation_token=navigation_token)
         self.status_text = status_text(raw_result)
         if record_history:
             self._record_history()
@@ -1127,6 +1194,18 @@ class SliceSession(param.Parameterized):
         self.render_display(getattr(self, "_display_pixel_size", None))
         self._resume_pending_diagnostic_focus()
         self._resume_arrangement_after_render()
+
+    def _resume_pending_navigation(self) -> bool:
+        """Start the most recent queued viewport after the active worker exits."""
+        if (self._closed or self.is_rendering or self._render_running or
+                self._pending_navigation is None):
+            return False
+        config, record_history, navigation_token = self._pending_navigation
+        self._pending_navigation = None
+        self._start_config_render(
+            config, plane=False, record_history=record_history,
+            kind="navigation", navigation_token=navigation_token)
+        return True
 
     def refresh(self) -> None:
         """Re-render the committed view without applying draft control edits."""
@@ -1170,6 +1249,8 @@ class SliceSession(param.Parameterized):
         generation = self._render_generation
         self._render_cancel_requested = False
         self._render_running = True
+        self._active_render_config = self.committed_config
+        self._active_render_kind = "display"
         self.is_rendering = True
         self.status_text = "Rendering display resolution…"
 
@@ -1200,6 +1281,8 @@ class SliceSession(param.Parameterized):
         generation = self._render_generation
         self._render_cancel_requested = False
         self._render_running = True
+        self._active_render_config = self.committed_config
+        self._active_render_kind = "refresh"
         self.is_rendering = True
         self.status_text = "Rendering…"
         dispatcher = self._diagnostic_dispatcher
@@ -1222,12 +1305,16 @@ class SliceSession(param.Parameterized):
             return
         self._render_running = False
         self.is_rendering = False
+        self._active_render_config = None
+        self._active_render_kind = None
         state, value = payload
         cancelled = self._render_cancel_requested or state == "cancelled"
         self._render_cancel_requested = False
         if (state == "completed" and not cancelled and
                 render_geometry_revision != self._current_geometry_revision()):
             state, value = "failed", "geometry changed while the slice was rendering"
+        if not cancelled and self._resume_pending_navigation():
+            return
         if cancelled:
             self._display_pixel_size = None
             self.status_text = "Render cancelled."
@@ -1321,6 +1408,8 @@ class SliceSession(param.Parameterized):
         generation = self._render_generation
         self._render_cancel_requested = False
         self._render_running = True
+        self._active_render_config = config
+        self._active_render_kind = "surface_labels"
         self.is_rendering = True
         self.status_text = "Producing surface labels…"
         dispatcher = self._diagnostic_dispatcher
@@ -1352,12 +1441,16 @@ class SliceSession(param.Parameterized):
             return
         self._render_running = False
         self.is_rendering = False
+        self._active_render_config = None
+        self._active_render_kind = None
         state, value = payload
         cancelled = self._render_cancel_requested or state == "cancelled"
         self._render_cancel_requested = False
         if (state == "completed" and not cancelled and
                 geometry_revision != self._current_geometry_revision()):
             state, value = "failed", "geometry changed while labels were produced"
+        if not cancelled and self._resume_pending_navigation():
+            return
         if state != "completed" or cancelled:
             previous_config.apply_to(self.viewer)
             self.committed_config = previous_config
@@ -1724,6 +1817,8 @@ class SliceSession(param.Parameterized):
             self._restore_active_diagnostic_projection()
             self.status_text = "Full-view arrangement verification failed: {}".format(
                 value)
+            if self._resume_pending_navigation():
+                return
             self._resume_pending_diagnostic_focus()
             return
         if state == "cancelled" or value is None:
@@ -1734,6 +1829,8 @@ class SliceSession(param.Parameterized):
             self._arrangement_run = None
             self._restore_active_diagnostic_projection()
             self.status_text = "Paused by you · completed evidence was retained."
+            if self._resume_pending_navigation():
+                return
             self._resume_pending_diagnostic_focus()
             return
 
@@ -1755,6 +1852,8 @@ class SliceSession(param.Parameterized):
             self.status_text = (
                 "Paused by you · progress retained with {} region(s) queued."
                 .format(value.get("verification_tiles_queued", 0)))
+            if self._resume_pending_navigation():
+                return
             self._resume_pending_diagnostic_focus()
             return
 
@@ -1766,6 +1865,8 @@ class SliceSession(param.Parameterized):
             check.execution_stop_reason = value.get("verification_stop_reason")
             self._arrangement_run = None
             self._publish_arrangement_diagnostics(value)
+            if self._resume_pending_navigation():
+                return
             self._resume_pending_diagnostic_focus()
             return
 
@@ -1780,6 +1881,8 @@ class SliceSession(param.Parameterized):
             self.status_text = (
                 "Verification stopped because the last batch made no progress; "
                 "completed evidence was retained.")
+            if self._resume_pending_navigation():
+                return
             self._resume_pending_diagnostic_focus()
             return
 
@@ -1794,9 +1897,15 @@ class SliceSession(param.Parameterized):
                 "Stopped at the saved configured run limit with {} region(s) "
                 "queued. Continue when ready.".format(
                     value.get("verification_tiles_queued", 0)))
+            if self._resume_pending_navigation():
+                return
             self._resume_pending_diagnostic_focus()
             return
 
+        if self._pending_navigation is not None:
+            run["waiting_for_render"] = True
+            if self._resume_pending_navigation():
+                return
         self._resume_pending_diagnostic_focus()
         if self._render_running or self.is_rendering:
             run["waiting_for_render"] = True
@@ -1824,6 +1933,7 @@ class SliceSession(param.Parameterized):
         """Request cancellation of whichever long-running action owns the UI."""
         if not self.is_rendering:
             return
+        self._pending_navigation = None
         if self.diagnostic_running:
             self.cancel_bounded_diagnostics()
             return
@@ -1889,6 +1999,8 @@ class SliceSession(param.Parameterized):
         else:
             self._restore_active_diagnostic_projection()
             self.status_text = "Bounded diagnostics failed: {}".format(value)
+        if self._resume_pending_navigation():
+            return
         self._resume_pending_diagnostic_focus()
 
     def _finish_arrangement_verification(self, generation, payload) -> None:
@@ -1912,6 +2024,8 @@ class SliceSession(param.Parameterized):
             self._restore_active_diagnostic_projection()
             self.status_text = (
                 "Full-view arrangement verification failed: {}".format(value))
+        if self._resume_pending_navigation():
+            return
         self._resume_pending_diagnostic_focus()
 
     def _finish_deep_scan(self, generation, payload) -> None:
@@ -1932,6 +2046,8 @@ class SliceSession(param.Parameterized):
             self.status_text = "Deep scan cancelled."
         else:
             self.status_text = "Deep scan failed: {}".format(value)
+        if self._resume_pending_navigation():
+            return
         self._resume_pending_diagnostic_focus()
 
     def _diagnostic_work(self):
@@ -3711,7 +3827,7 @@ class SliceSession(param.Parameterized):
         self.committed_config = ViewConfig.from_viewer(
             self.viewer, filter=self._applied_filter)
         self._raw_result = result
-        self._apply_filter()
+        self._apply_filter(reposition_view=True)
         self.status_text = status_text(result)
         self._reconcile_diagnostics_with_view(self.committed_config)
 
@@ -3788,11 +3904,16 @@ class SliceSession(param.Parameterized):
         except (OSError, TypeError, ValueError) as exc:
             self.status_text = "Load JSON configuration failed: {}".format(exc)
 
-    def _apply_filter(self) -> None:
+    def _apply_filter(self, *, reposition_view: bool = False,
+                      navigation_token=None) -> None:
         """Mask a cached final grid for material/universe focus without sampling."""
         if self._raw_result is None:
             return
         try:
+            self._result_repositions_view = bool(reposition_view)
+            self._result_navigation_token = (
+                self._browser_navigation_token
+                if navigation_token is None else str(navigation_token))
             self.render_result = apply_filter(
                 self._raw_result, self._applied_filter,
                 self.viewer.render_service.cache.get(self._raw_result.grid_ref))

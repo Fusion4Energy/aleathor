@@ -239,6 +239,13 @@ configuration and result if rendering fails. `load_draft()` changes editable
 controls only; reset, history, named views, and JSON loading all commit through
 the same apply path.
 
+Interactive navigation has a separate latest-intent path. One immutable
+viewport configuration may render while one replaceable navigation request is
+pending; repeated range events replace that pending request instead of starting
+concurrent native work or being dropped. An obsolete successful render is not
+committed or added to history when a newer viewport is waiting. Stop, geometry
+invalidation, and component closure clear pending navigation.
+
 `SliceViewer` owns zero or one `PanelSliceViewer`; calling `show()` replaces and
 closes the previous component. `PanelSliceViewer` owns its session, watcher
 disposal, context, and composition. `BokehSlicePlot` owns Bokeh sources and
@@ -260,6 +267,14 @@ data ranges, and equal-unit rendering. In normal document flow both use
 width; the height follows the slice aspect ratio in either case. Element
 fullscreen switches only that viewer's sizing chain to `stretch_both` and
 restores the normal responsive or fixed mode on exit.
+
+The browser owns live ranges while a pan, box zoom, or debounced wheel gesture
+is active. Each gesture creates a browser token before movement can race a
+worker completion; Python echoes the token observed when an explicit view
+render starts. A completed command may reset ranges only when its token still
+matches the browser's current gesture context. Display-resolution, label, and
+same-extent image publications update pixels and metadata without requesting a
+range reset.
 
 When an interactive Bokeh range is retained across an inner-frame resize, a
 browser-local callback preserves its center and data-units-per-pixel scale

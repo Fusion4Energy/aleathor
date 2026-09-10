@@ -2533,8 +2533,7 @@ def test_bokeh_plot_range_and_tap_events_call_session_once():
     calls = []
     session = SimpleNamespace(
         viewer=SimpleNamespace(selections=[]),
-        set_viewport_draft=lambda bounds, **kwargs: calls.append(("viewport", bounds, kwargs)),
-        apply=lambda **kwargs: calls.append(("apply", kwargs)),
+        navigate=lambda bounds, **kwargs: calls.append(("navigate", bounds, kwargs)),
         inspect=lambda u, v: calls.append(("inspect", u, v)),
     )
     plot = BokehSlicePlot(session)
@@ -2544,8 +2543,7 @@ def test_bokeh_plot_range_and_tap_events_call_session_once():
     plot._tap(SimpleNamespace(x=5.0, y=6.0))
 
     assert calls == [
-        ("viewport", (1.0, 2.0, 3.0, 4.0), {}),
-        ("apply", {"plane": False}),
+        ("navigate", (1.0, 2.0, 3.0, 4.0), {}),
         ("inspect", 5.0, 6.0),
     ]
     assert plot.selection.data == {"x": [5.0], "y": [6.0]}
@@ -2969,6 +2967,95 @@ def test_async_render_memory_error_clears_busy_state_and_restores_view(
     assert session.committed_config == previous_config
     assert session.render_result is previous_result
     assert session.status_text == "Render failed: MemoryError"
+
+
+def test_navigation_coalesces_to_latest_view_while_rendering(
+        simple_model, monkeypatch):
+    from queue import Queue
+    from threading import Event
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    viewer = SliceViewer(simple_model, pixel_size=(8, 8))
+    session = SliceSession(viewer)
+    session.apply(record_history=False)
+    initial = session.committed_config
+    callbacks = Queue()
+    first_started = Event()
+    release_first = Event()
+    rendered_bounds = []
+    original_render = viewer.render
+    session.set_diagnostic_dispatcher(callbacks.put)
+
+    def controlled_render():
+        rendered_bounds.append(tuple(viewer.state.bounds))
+        if len(rendered_bounds) == 1:
+            first_started.set()
+            assert release_first.wait(timeout=10.0)
+        return original_render()
+
+    monkeypatch.setattr(viewer, "render", controlled_render)
+    first = (-8.0, 12.0, -10.0, 10.0)
+    intermediate = (-5.0, 15.0, -8.0, 12.0)
+    latest = (-4.0, 16.0, -7.0, 13.0)
+
+    session.navigate(first)
+    assert first_started.wait(timeout=2.0)
+    session.navigate(intermediate)
+    session.navigate(latest)
+
+    assert session.bounds == latest
+    assert session._pending_navigation[0].bounds == latest
+    release_first.set()
+    callbacks.get(timeout=2.0)()  # Discard first and launch latest.
+    callbacks.get(timeout=2.0)()  # Publish latest.
+
+    assert rendered_bounds == [first, latest]
+    assert session.committed_config.bounds == latest
+    assert session.render_result.extent == latest
+    assert session._pending_navigation is None
+    assert session.is_rendering is False
+    assert session._render_running is False
+    assert session.history == [initial, session.committed_config]
+
+
+def test_stop_discards_pending_navigation(simple_model, monkeypatch):
+    from queue import Queue
+    from threading import Event
+    from types import SimpleNamespace
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    viewer = SliceViewer(simple_model, pixel_size=(8, 8))
+    session = SliceSession(viewer)
+    session.apply(record_history=False)
+    callbacks = Queue()
+    started = Event()
+    interrupted = Event()
+    session.set_diagnostic_dispatcher(callbacks.put)
+
+    def interrupted_render():
+        started.set()
+        assert interrupted.wait(timeout=10.0)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(viewer, "render", interrupted_render)
+    viewer.model = SimpleNamespace(
+        geometry_revision=0, _ensure_sys=lambda: None,
+        _sys=SimpleNamespace(request_interrupt=interrupted.set))
+
+    session.navigate((-8.0, 12.0, -10.0, 10.0))
+    assert started.wait(timeout=2.0)
+    session.navigate((-4.0, 16.0, -7.0, 13.0))
+    session.cancel_current_action()
+    callbacks.get(timeout=2.0)()
+
+    assert session._pending_navigation is None
+    assert session.is_rendering is False
+    assert session._render_running is False
+    assert session.status_text == "Render cancelled."
 
 
 def test_stop_interrupts_surface_label_production(
@@ -3775,6 +3862,49 @@ def test_display_resize_coalesces_while_worker_is_busy(simple_model):
     assert session.render_result.stats.resolution == (24, 24)
     assert not session.is_rendering
     assert session.history == history
+
+
+def test_navigation_supersedes_a_running_display_resolution_render(
+        simple_model, monkeypatch):
+    from queue import Queue
+    from threading import Event
+
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    viewer = SliceViewer(simple_model, pixel_size=(8, 8))
+    session = SliceSession(viewer)
+    session.apply(record_history=False)
+    callbacks = Queue()
+    display_started = Event()
+    release_display = Event()
+    original_display_render = viewer.render_service.render
+    session.set_diagnostic_dispatcher(callbacks.put)
+
+    def held_display_render(request):
+        display_started.set()
+        assert release_display.wait(timeout=10.0)
+        return original_display_render(request)
+
+    monkeypatch.setattr(
+        viewer.render_service, "render", held_display_render)
+    latest = (-4.0, 16.0, -7.0, 13.0)
+    session.render_display((24, 24))
+    assert display_started.wait(timeout=2.0)
+    session.navigate(latest, browser_token="plot:7")
+
+    assert session._pending_navigation[0].bounds == latest
+    release_display.set()
+    callbacks.get(timeout=2.0)()  # Discard display result and launch navigation.
+    callbacks.get(timeout=2.0)()  # Publish navigation.
+    callbacks.get(timeout=2.0)()  # Publish its remembered display resolution.
+
+    assert session.committed_config.bounds == latest
+    assert session.render_result.extent == latest
+    assert session.render_result.stats.resolution == (24, 24)
+    assert session._result_navigation_token == "plot:7"
+    assert session._pending_navigation is None
+    assert not session.is_rendering
 
 
 def test_ray_display_resize_uses_effective_sampling_resolution(simple_model):

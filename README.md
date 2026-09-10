@@ -136,7 +136,9 @@ Fullscreen uses the available width and scrolls vertically, keeping the plot's
 aspect ratio and placing selection, legend, and diagnostics below the viewer.
 It preserves the committed center/extent and resamples at the settled canvas
 resolution (including display pixel density), without editing view history or
-the configured sampling fields. The previous image stays visible while rendering.
+the configured sampling fields. The previous image stays visible while rendering;
+rapid pan and zoom input is coalesced so the latest completed gesture is rendered
+after any work already in flight.
 Exiting fullscreen restores the selected normal display width mode.
 
 The 2D viewer's **Geometry issues** workspace retains checks while navigating
