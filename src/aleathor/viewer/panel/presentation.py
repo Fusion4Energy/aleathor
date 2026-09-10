@@ -687,7 +687,10 @@ def selected_cell_overlay_data(result, grid, finding):
 
 
 def contour_data(result):
-    segments = result.contour_segments or []
+    segments = result.contour_segments
+    if hasattr(segments, "as_column_data"):
+        return segments.as_column_data()
+    segments = segments or []
     return {
         "x0": [start[0] for start, _end in segments],
         "y0": [start[1] for start, _end in segments],

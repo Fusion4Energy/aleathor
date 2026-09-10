@@ -74,8 +74,12 @@ def export_png(render_service, config: ViewConfig, *, filename: str,
         axes.set_facecolor(background)
         axes.imshow(image, origin="lower", extent=bounds, interpolation="nearest", aspect="equal")
         if result.contour_mode == "vector" and result.contour_segments:
+            segments = result.contour_segments
+            line_array = (segments.as_line_array()
+                          if hasattr(segments, "as_line_array")
+                          else np.asarray(segments))
             axes.add_collection(LineCollection(
-                np.asarray(result.contour_segments) - (center_u, center_v),
+                line_array - (center_u, center_v),
                 colors=foreground, linewidths=0.6, zorder=2))
         axes.set_xlim(bounds[:2])
         axes.set_ylim(bounds[2:])

@@ -335,9 +335,57 @@ def test_grid_contour_segments_detect_boundaries():
         "cell_ids": [1, 2, 1, 2], "material_ids": [1, 1, 1, 1],
     }
 
-    assert _grid_contour_segments(grid, "cell") == [
-        ((1.0, 0.0), (1.0, 2.0))]
-    assert _grid_contour_segments(grid, "material") == []
+    cell_segments = _grid_contour_segments(grid, "cell")
+    material_segments = _grid_contour_segments(grid, "material")
+
+    assert list(cell_segments) == [((1.0, 0.0), (1.0, 2.0))]
+    assert len(material_segments) == 0
+    assert all(column.flags.c_contiguous and not column.flags.writeable
+               for column in cell_segments.as_column_data().values())
+
+
+def test_vectorized_contour_runs_preserve_orientation_and_order():
+    import numpy as np
+
+    from aleathor.viewer.render import _boundary_masks_to_segments
+
+    horizontal = np.array([
+        [True, True, False, True],
+        [False, True, True, False],
+    ])
+    vertical = np.array([
+        [True, False, True],
+        [True, True, False],
+        [False, True, True],
+    ])
+
+    segments = _boundary_masks_to_segments(
+        horizontal, vertical, 0.0, 4.0, 0.0, 3.0)
+
+    assert list(segments) == [
+        ((0.0, 1.0), (2.0, 1.0)),
+        ((3.0, 1.0), (4.0, 1.0)),
+        ((1.0, 2.0), (3.0, 2.0)),
+        ((1.0, 0.0), (1.0, 2.0)),
+        ((2.0, 1.0), (2.0, 3.0)),
+        ((3.0, 0.0), (3.0, 1.0)),
+        ((3.0, 2.0), (3.0, 3.0)),
+    ]
+
+
+def test_contour_columns_own_public_inputs_and_support_indexing():
+    import numpy as np
+
+    from aleathor.viewer import ContourSegments
+
+    source = np.array([1.0, 2.0])
+    segments = ContourSegments(source, source, source + 1.0, source + 2.0)
+    source[:] = 99.0
+
+    assert segments[0] == ((1.0, 1.0), (2.0, 3.0))
+    assert segments[:1] == [((1.0, 1.0), (2.0, 3.0))]
+    assert all(not column.flags.writeable
+               for column in segments.as_column_data().values())
 
 
 def test_surface_label_layout_clusters_explicit_coincident_participants():

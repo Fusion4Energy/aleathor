@@ -276,6 +276,13 @@ matches the browser's current gesture context. Display-resolution, label, and
 same-extent image publications update pixels and metadata without requesting a
 range reset.
 
+Vector contours are retained as four owned, read-only float64 columns. Run
+starts and stops are found across complete boundary masks with NumPy, preserving
+horizontal-then-vertical segment order without constructing per-segment Python
+tuples. The plot publishes those contiguous columns directly through Bokeh's
+binary ndarray path; compatibility iteration and PNG export materialize line
+pairs only when a caller actually needs them.
+
 When an interactive Bokeh range is retained across an inner-frame resize, a
 browser-local callback preserves its center and data-units-per-pixel scale
 while expanding or contracting both ranges together. Bokeh's normal

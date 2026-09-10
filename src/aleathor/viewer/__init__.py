@@ -13,7 +13,7 @@ from __future__ import annotations
 from .state import ViewerState
 from .plane import SlicePlane
 from .viewport import Viewport2D
-from .render import RenderRequest, RenderResult, SliceRenderService
+from .render import ContourSegments, RenderRequest, RenderResult, SliceRenderService
 from .selection import SelectionSet, SelectedPoint
 from .ray_slice import RaySliceResult, RaySliceValidationResult, trace_ray_slice, validate_ray_slice
 from .viewer import SliceViewer, viewer
@@ -31,6 +31,7 @@ __all__ = [
     "ViewerState",
     "SlicePlane",
     "Viewport2D",
+    "ContourSegments",
     "RenderRequest",
     "RenderResult",
     "SelectionSet",
