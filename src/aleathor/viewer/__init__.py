@@ -12,8 +12,9 @@ from __future__ import annotations
 
 from .state import ViewerState
 from .plane import SlicePlane
+from .profiling import ViewerPerformanceEvent, ViewerPerformanceProfiler
 from .viewport import Viewport2D
-from .render import RenderRequest, RenderResult, SliceRenderService
+from .render import ContourSegments, RenderRequest, RenderResult, SliceRenderService
 from .selection import SelectionSet, SelectedPoint
 from .ray_slice import RaySliceResult, RaySliceValidationResult, trace_ray_slice, validate_ray_slice
 from .viewer import SliceViewer, viewer
@@ -30,7 +31,10 @@ def lost_particle_report_view(report, *, model=None, location_extent=100.0,
 __all__ = [
     "ViewerState",
     "SlicePlane",
+    "ViewerPerformanceEvent",
+    "ViewerPerformanceProfiler",
     "Viewport2D",
+    "ContourSegments",
     "RenderRequest",
     "RenderResult",
     "SelectionSet",

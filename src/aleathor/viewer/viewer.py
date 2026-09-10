@@ -12,6 +12,7 @@ from .config import ViewConfig
 from ..colors import model_color_mapper
 from .inspection import InspectionService
 from .plane import SlicePlane
+from .profiling import ViewerPerformanceProfiler
 from .render import SliceRenderService
 from .selection import SelectionSet, SelectedPoint
 from .state import ViewerState
@@ -84,8 +85,10 @@ class SliceViewer:
             label_font_size=label_font_size,
         )
         self.color_mapper = model_color_mapper(model)
+        self.performance_profiler = ViewerPerformanceProfiler()
         self.render_service = SliceRenderService(
-            model, color_mapper=self.color_mapper)
+            model, color_mapper=self.color_mapper,
+            profiler=self.performance_profiler)
         self.inspection_service = InspectionService(model)
         self._request_id = 0
         self._plane = plane
@@ -114,6 +117,20 @@ class SliceViewer:
         if self._component is not None:
             self._component.close()
             self._component = None
+
+    def enable_performance_profiling(
+            self, *, max_events: int = 2048, clear: bool = True) -> None:
+        """Record bounded render, publication, and browser-paint timings."""
+        self.performance_profiler.enable(
+            max_events=max_events, clear=clear)
+
+    def disable_performance_profiling(self) -> None:
+        """Stop recording while retaining the current timing report."""
+        self.performance_profiler.disable()
+
+    def performance_profile(self, *, clear: bool = False):
+        """Return a JSON-safe timing report for this viewer."""
+        return self.performance_profiler.report(clear=clear)
 
     def build_render_request(self, pixel_size: Optional[Tuple[int, int]] = None):
         """Capture the current viewer state in an immutable render request."""

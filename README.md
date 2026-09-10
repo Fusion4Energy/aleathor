@@ -141,6 +141,21 @@ rapid pan and zoom input is coalesced so the latest completed gesture is rendere
 after any work already in flight.
 Exiting fullscreen restores the selected normal display width mode.
 
+To diagnose interaction latency, enable the bounded viewer profiler before
+displaying the component:
+
+```python
+view.enable_performance_profiling()
+view.show()
+# Pan or zoom, then inspect or save this JSON-safe dictionary.
+profile = view.performance_profile()
+```
+
+The report separates native sampling, coloring, contours and labels from queue
+waiting, document dispatch, Python frontend preparation, and browser paint.
+`browser_interaction` is measured entirely with the browser clock from gesture
+start through the painted matching result. Profiling is disabled by default.
+
 The 2D viewer's **Geometry issues** workspace retains checks while navigating
 between slices. Finding focus and context actions resample the requested local
 bounds, and local verification creates a linked child check without redefining

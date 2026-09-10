@@ -6,9 +6,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import InitVar, dataclass
 from time import perf_counter
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 
 import numpy as np
 
@@ -48,10 +48,73 @@ class RenderStats:
     cells_sampled: int
     sample_s: float = 0.0
     color_s: float = 0.0
+    cache_s: float = 0.0
     contours_s: float = 0.0
     labels_s: float = 0.0
     contour_segments: int = 0
     contour_mode: str = "none"
+
+
+ContourSegment = Tuple[Tuple[float, float], Tuple[float, float]]
+
+
+@dataclass(frozen=True, eq=False)
+class ContourSegments:
+    """Vector contours stored as binary-serializable coordinate columns."""
+
+    x0: np.ndarray
+    y0: np.ndarray
+    x1: np.ndarray
+    y1: np.ndarray
+    _copy: InitVar[bool] = True
+
+    def __post_init__(self, _copy: bool) -> None:
+        columns = []
+        for value in (self.x0, self.y0, self.x1, self.y1):
+            # Public construction copies because publication may outlive its
+            # caller. Internal extraction transfers newly allocated buffers.
+            column = np.array(
+                value, dtype=np.float64, copy=_copy, order="C").reshape(-1)
+            column.setflags(write=False)
+            columns.append(column)
+        if len({column.size for column in columns}) != 1:
+            raise ValueError("contour coordinate columns must have equal lengths")
+        for name, column in zip(("x0", "y0", "x1", "y1"), columns):
+            object.__setattr__(self, name, column)
+
+    @classmethod
+    def empty(cls) -> "ContourSegments":
+        """Return an empty set with the same column representation."""
+        empty = np.empty(0, dtype=np.float64)
+        return cls(empty, empty, empty, empty, _copy=False)
+
+    def __len__(self) -> int:
+        return int(self.x0.size)
+
+    def __iter__(self) -> Iterator[ContourSegment]:
+        """Retain the previous iterable segment interface for callers."""
+        for index in range(len(self)):
+            yield ((float(self.x0[index]), float(self.y0[index])),
+                   (float(self.x1[index]), float(self.y1[index])))
+
+    def __getitem__(self, index):
+        """Support the indexing behavior of the former segment list."""
+        if isinstance(index, slice):
+            return [self[item] for item in range(len(self))[index]]
+        return ((float(self.x0[index]), float(self.y0[index])),
+                (float(self.x1[index]), float(self.y1[index])))
+
+    def as_line_array(self) -> np.ndarray:
+        """Return the Matplotlib-compatible ``(segments, 2, 2)`` form."""
+        lines = np.empty((len(self), 2, 2), dtype=np.float64)
+        lines[:, 0, 0], lines[:, 0, 1] = self.x0, self.y0
+        lines[:, 1, 0], lines[:, 1, 1] = self.x1, self.y1
+        return lines
+
+    def as_column_data(self) -> Dict[str, np.ndarray]:
+        """Expose the owned contiguous columns directly to Bokeh."""
+        return {"x0": self.x0, "y0": self.y0,
+                "x1": self.x1, "y1": self.y1}
 
 
 @dataclass
@@ -63,7 +126,7 @@ class RenderResult:
     stats: RenderStats
     color_by: str = "material"
     grid_ref: Optional[str] = None
-    contour_segments: Optional[List[Tuple[Tuple[float, float], Tuple[float, float]]]] = None
+    contour_segments: Optional[Union[ContourSegments, List[ContourSegment]]] = None
     labels: Optional[List[Dict[str, Any]]] = None
     contour_mode: str = "none"
     validation_intervals: Optional[List[Tuple[float, float, float, float]]] = None
@@ -74,39 +137,42 @@ class SliceRenderService:
     """Render 2D model slices into RGBA images."""
 
     def __init__(self, model, cache: Optional[GridCache] = None,
-                 color_mapper: Optional[ColorMapper] = None):
+                 color_mapper: Optional[ColorMapper] = None, profiler=None):
         self.model = model
         self.cache = cache or GridCache()
         self.color_mapper = color_mapper or model_color_mapper(model)
+        self.profiler = profiler
 
     def render(self, request: RenderRequest) -> RenderResult:
         started = perf_counter()
         resolution = effective_sample_resolution(request)
-        phase_started = perf_counter()
+        sample_started = perf_counter()
         grid, validation_intervals = self._sample_grid(request, resolution)
-        sample_s = perf_counter() - phase_started
+        sample_s = perf_counter() - sample_started
         sampled_resolution = _grid_resolution(grid, resolution)
-        phase_started = perf_counter()
+        color_started = perf_counter()
         image, legend = self.color_mapper.map_grid(
             self.model, grid, color_by=request.color_by)
-        color_s = perf_counter() - phase_started
+        color_s = perf_counter() - color_started
+        cache_started = perf_counter()
         grid_ref = self.cache.put(grid)
+        cache_s = perf_counter() - cache_started
         contour_segments = []
         contour_mode = "none"
-        phase_started = perf_counter()
+        contours_started = perf_counter()
         if request.show_contours:
             contour_segments, contour_mode = _render_contours(
                 image, grid, _normalized_line_by(request.line_by, request.color_by),
                 self.model, request.contour_mode)
-        contours_s = perf_counter() - phase_started
-        phase_started = perf_counter()
+        contours_s = perf_counter() - contours_started
+        labels_started = perf_counter()
         labels = _grid_labels(
             self.model, grid, request.label_by, request.label_min_pixels,
             request.show_surface_labels and request.show_contours,
             _surface_label_boundary_by(request.line_by, request.color_by),
             request.surface_label_method)
-        labels_s = perf_counter() - phase_started
-        return RenderResult(
+        labels_s = perf_counter() - labels_started
+        result = RenderResult(
             request_id=request.request_id,
             image_rgba=image,
             extent=request.bounds,
@@ -115,8 +181,7 @@ class SliceRenderService:
                 elapsed_s=perf_counter() - started,
                 resolution=sampled_resolution,
                 cells_sampled=sampled_resolution[0] * sampled_resolution[1],
-                sample_s=sample_s,
-                color_s=color_s,
+                sample_s=sample_s, color_s=color_s, cache_s=cache_s,
                 contours_s=contours_s,
                 labels_s=labels_s,
                 contour_segments=len(contour_segments),
@@ -130,6 +195,24 @@ class SliceRenderService:
             validation_intervals=validation_intervals,
             label_font_size=max(1, int(request.label_font_size)),
         )
+        profiler = self.profiler
+        if profiler is not None and profiler.enabled:
+            details = {
+                "resolution": list(sampled_resolution),
+                "cells_sampled": sampled_resolution[0] * sampled_resolution[1],
+            }
+            for phase, duration, timestamp in (
+                    ("sample", sample_s, sample_started),
+                    ("color", color_s, color_started),
+                    ("cache", cache_s, cache_started),
+                    ("contours", contours_s, contours_started),
+                    ("labels", labels_s, labels_started),
+                    ("render_total", result.stats.elapsed_s, started)):
+                profiler.record(
+                    phase, duration, request_id=request.request_id,
+                    operation="render", details=details,
+                    timestamp_s=timestamp)
+        return result
 
     def _sample_grid(
         self,
@@ -317,7 +400,7 @@ def _boundary_masks_to_segments(
     horizontal: np.ndarray,
     vertical: np.ndarray,
     h_min: float, h_max: float, v_min: float, v_max: float,
-) -> List[Tuple[Tuple[float, float], Tuple[float, float]]]:
+) -> ContourSegments:
     """Convert boundary masks to compact, geometry-equivalent line runs.
 
     A sampled contour commonly contains hundreds of adjacent pixel edges on
@@ -330,46 +413,61 @@ def _boundary_masks_to_segments(
     n_horiz = horizontal.shape[1] if horizontal.ndim == 2 else vertical.shape[1] + 1
     dx = (h_max - h_min) / n_horiz
     dy = (v_max - v_min) / n_vert
-    segments: List[Tuple[Tuple[float, float], Tuple[float, float]]] = []
+    # Treat rows as independent sequences. Transposing the vertical mask makes
+    # columns the leading dimension and preserves the former deterministic
+    # ordering: all horizontal runs, then vertical runs ordered by column.
+    h_rows, h_starts, h_stops = _mask_run_indices(horizontal)
+    v_columns, v_starts, v_stops = _mask_run_indices(vertical.T)
+    horizontal_count = h_starts.size
+    count = horizontal_count + v_starts.size
+    if count == 0:
+        return ContourSegments.empty()
 
-    # Horizontal runs between vertically adjacent cells.
-    for row, mask in enumerate(horizontal):
-        y = v_min + (row + 1) * dy
-        for start, stop in _true_runs(mask):
-            segments.append((
-                (h_min + start * dx, y),
-                (h_min + stop * dx, y),
-            ))
+    x0 = np.empty(count, dtype=np.float64)
+    y0 = np.empty(count, dtype=np.float64)
+    x1 = np.empty(count, dtype=np.float64)
+    y1 = np.empty(count, dtype=np.float64)
 
-    # Vertical runs between horizontally adjacent cells.  Iterating columns
-    # allows consecutive edges in Y to become one segment.
-    for column, mask in enumerate(vertical.T):
-        x = h_min + (column + 1) * dx
-        for start, stop in _true_runs(mask):
-            segments.append((
-                (x, v_min + start * dy),
-                (x, v_min + stop * dy),
-            ))
+    x0[:horizontal_count] = h_min + h_starts * dx
+    x1[:horizontal_count] = h_min + h_stops * dx
+    y0[:horizontal_count] = y1[:horizontal_count] = (
+        v_min + (h_rows + 1) * dy)
 
-    return segments
+    x0[horizontal_count:] = x1[horizontal_count:] = (
+        h_min + (v_columns + 1) * dx)
+    y0[horizontal_count:] = v_min + v_starts * dy
+    y1[horizontal_count:] = v_min + v_stops * dy
+    # These buffers were allocated for this result and have no other owner.
+    return ContourSegments(x0, y0, x1, y1, _copy=False)
 
 
-def _true_runs(mask: np.ndarray) -> List[Tuple[int, int]]:
-    """Return half-open ranges covering consecutive true values in a row."""
-    values = np.asarray(mask, dtype=bool).reshape(-1)
-    if not values.size:
-        return []
-    padded = np.concatenate(([False], values, [False]))
-    transitions = np.flatnonzero(padded[1:] != padded[:-1])
-    return [(int(start), int(stop))
-            for start, stop in transitions.reshape(-1, 2)]
+def _mask_run_indices(mask: np.ndarray) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return row, start and exclusive-stop indices for all true runs."""
+    values = np.asarray(mask, dtype=bool)
+    if values.ndim != 2:
+        raise ValueError("boundary masks must be two-dimensional")
+    if not values.size or not np.any(values):
+        empty = np.empty(0, dtype=np.intp)
+        return empty, empty, empty
+
+    starts = values.copy()
+    starts[:, 1:] &= ~values[:, :-1]
+    rows, start_indices = np.nonzero(starts)
+    del starts
+
+    stops = values.copy()
+    stops[:, :-1] &= ~values[:, 1:]
+    stop_rows, stop_indices = np.nonzero(stops)
+    if not np.array_equal(rows, stop_rows):
+        raise RuntimeError("contour run boundary mismatch")
+    return rows, start_indices, stop_indices + 1
 
 
 def _grid_contour_segments(
     grid: Dict[str, Any],
     color_by: str,
     model=None,
-) -> List[Tuple[Tuple[float, float], Tuple[float, float]]]:
+) -> ContourSegments:
     """Return vector contour segments for a sampled grid."""
     _, _, h_min, h_max, v_min, v_max = _grid_geometry(grid)
     horizontal, vertical = _grid_boundary_masks(grid, color_by, model)
@@ -392,7 +490,7 @@ def _composite_raster_contours(
 def _render_contours(
     image: np.ndarray, grid: Dict[str, Any], color_by: str, model,
     mode: str,
-) -> Tuple[List[Tuple[Tuple[float, float], Tuple[float, float]]], str]:
+) -> Tuple[Union[ContourSegments, List[ContourSegment]], str]:
     """Render contours as vectors unless raster output is explicitly requested.
 
     The former automatic 10,000-edge cutoff embedded one-pixel contour marks
