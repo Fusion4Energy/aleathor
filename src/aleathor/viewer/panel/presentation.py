@@ -665,14 +665,12 @@ def _rgba_image_data(array, extent):
 
 def selected_cell_overlay_data(result, grid, finding):
     """Highlight the source cell and all retained after-side owners."""
-    if result is None:
+    if result is None or grid is None or finding is None:
         return {"image": [], "x": [], "y": [], "dw": [], "dh": []}
     array = np.zeros_like(result.image_rgba, dtype=np.uint8)
-    if grid is None or finding is None:
-        return _rgba_image_data(array, result.extent)
     cell_ids = np.asarray(grid.get("cell_ids", ()))
     if cell_ids.size != array.shape[0] * array.shape[1]:
-        return _rgba_image_data(array, result.extent)
+        return {"image": [], "x": [], "y": [], "dw": [], "dh": []}
     cell_ids = cell_ids.reshape(array.shape[:2])
     current = finding.get("current_cell_id")
     after = finding.get("after_cell_id")

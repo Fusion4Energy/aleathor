@@ -260,6 +260,69 @@ def test_picked_center_refits_interactively_frozen_ranges(simple_model, tmp_path
 
 @pytest.mark.skipif(os.environ.get("ALEATHOR_BROWSER_TESTS") != "1",
                     reason="opt-in browser integration test")
+def test_viewer_profiler_records_browser_paint_on_one_clock(simple_model, tmp_path):
+    playwright = pytest.importorskip("playwright.sync_api")
+    from bokeh.resources import INLINE
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.plot import BokehSlicePlot
+    from aleathor.viewer.panel.session import SliceSession
+
+    viewer = SliceViewer(simple_model, pixel_size=(8, 8))
+    viewer.enable_performance_profiling()
+    session = SliceSession(viewer)
+    session.apply(record_history=False)
+    plot = BokehSlicePlot(session)
+    pane = plot.show()
+    plot.figure.name = "profile-plot"
+    plot.source.name = "profile-image"
+    plot.navigation_state.name = "profile-navigation"
+    plot.publication_state.name = "profile-publication"
+    plot.browser_timing.name = "profile-browser"
+    filename = tmp_path / "profile.html"
+    pane.save(filename, resources=INLINE)
+    chrome = os.environ.get("ALEATHOR_CHROME") or shutil.which("google-chrome")
+    try:
+        with playwright.sync_playwright() as p:
+            browser = p.chromium.launch(executable_path=chrome, headless=True,
+                                        args=["--no-sandbox"])
+            page = browser.new_page()
+            errors = []
+            page.on("pageerror", lambda error: errors.append(str(error)))
+            page.goto(filename.as_uri())
+            page.wait_for_function("""() => window.Bokeh?.documents[0]
+                ?.get_model_by_name('profile-plot')?.inner_width > 0""")
+            page.evaluate("""() => {
+                const doc = Bokeh.documents[0]
+                const plot = doc.get_model_by_name('profile-plot')
+                const navigation = doc.get_model_by_name('profile-navigation')
+                const publication = doc.get_model_by_name('profile-publication')
+                const image = doc.get_model_by_name('profile-image')
+                const token = `${plot.id}:11`
+                plot._aleathor_navigation_revision = 11
+                plot._aleathor_navigation_started_ms = performance.now() - 25
+                navigation.data = {token: [token]}
+                publication.data = {
+                    sequence: [1], request_id: [41], image_bytes: [256],
+                    navigation_token: [token], operation: ['navigation'],
+                }
+                image.data = {...image.data}
+            }""")
+            page.wait_for_function("""() => Bokeh.documents[0]
+                .get_model_by_name('profile-browser').data.request_id[0] === 41""")
+            timing = page.evaluate("""() => Bokeh.documents[0]
+                .get_model_by_name('profile-browser').data""")
+            assert timing["paint_ms"][0] >= 0
+            assert timing["interaction_ms"][0] >= 25
+            assert timing["operation"] == ["navigation"]
+            assert not errors
+            browser.close()
+    finally:
+        plot.close()
+        session.close()
+
+
+@pytest.mark.skipif(os.environ.get("ALEATHOR_BROWSER_TESTS") != "1",
+                    reason="opt-in browser integration test")
 def test_arbitrary_axes_format_offsets_after_pan_and_zoom(simple_model, tmp_path):
     playwright = pytest.importorskip("playwright.sync_api")
     from bokeh.resources import INLINE

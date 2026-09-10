@@ -283,6 +283,16 @@ tuples. The plot publishes those contiguous columns directly through Bokeh's
 binary ndarray path; compatibility iteration and PNG export materialize line
 pairs only when a caller actually needs them.
 
+`ViewerPerformanceProfiler` is an opt-in bounded recorder shared by the facade,
+render service, session, and plot adapter. Render requests retain their request
+IDs through sampling and publication. Python durations use `perf_counter`;
+browser paint and gesture-to-paint durations use `performance.now` and are
+reported without subtracting timestamps across the two clocks. The normal path
+does not publish browser timing packets while profiling is disabled. Some
+Python spans deliberately nest (for example frontend preparation can run while
+a session publication notifies subscribers), so phase durations are not meant
+to be added blindly.
+
 When an interactive Bokeh range is retained across an inner-frame resize, a
 browser-local callback preserves its center and data-units-per-pixel scale
 while expanding or contracting both ranges together. Bokeh's normal

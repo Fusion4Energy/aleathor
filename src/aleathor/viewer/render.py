@@ -48,6 +48,7 @@ class RenderStats:
     cells_sampled: int
     sample_s: float = 0.0
     color_s: float = 0.0
+    cache_s: float = 0.0
     contours_s: float = 0.0
     labels_s: float = 0.0
     contour_segments: int = 0
@@ -136,39 +137,42 @@ class SliceRenderService:
     """Render 2D model slices into RGBA images."""
 
     def __init__(self, model, cache: Optional[GridCache] = None,
-                 color_mapper: Optional[ColorMapper] = None):
+                 color_mapper: Optional[ColorMapper] = None, profiler=None):
         self.model = model
         self.cache = cache or GridCache()
         self.color_mapper = color_mapper or model_color_mapper(model)
+        self.profiler = profiler
 
     def render(self, request: RenderRequest) -> RenderResult:
         started = perf_counter()
         resolution = effective_sample_resolution(request)
-        phase_started = perf_counter()
+        sample_started = perf_counter()
         grid, validation_intervals = self._sample_grid(request, resolution)
-        sample_s = perf_counter() - phase_started
+        sample_s = perf_counter() - sample_started
         sampled_resolution = _grid_resolution(grid, resolution)
-        phase_started = perf_counter()
+        color_started = perf_counter()
         image, legend = self.color_mapper.map_grid(
             self.model, grid, color_by=request.color_by)
-        color_s = perf_counter() - phase_started
+        color_s = perf_counter() - color_started
+        cache_started = perf_counter()
         grid_ref = self.cache.put(grid)
+        cache_s = perf_counter() - cache_started
         contour_segments = []
         contour_mode = "none"
-        phase_started = perf_counter()
+        contours_started = perf_counter()
         if request.show_contours:
             contour_segments, contour_mode = _render_contours(
                 image, grid, _normalized_line_by(request.line_by, request.color_by),
                 self.model, request.contour_mode)
-        contours_s = perf_counter() - phase_started
-        phase_started = perf_counter()
+        contours_s = perf_counter() - contours_started
+        labels_started = perf_counter()
         labels = _grid_labels(
             self.model, grid, request.label_by, request.label_min_pixels,
             request.show_surface_labels and request.show_contours,
             _surface_label_boundary_by(request.line_by, request.color_by),
             request.surface_label_method)
-        labels_s = perf_counter() - phase_started
-        return RenderResult(
+        labels_s = perf_counter() - labels_started
+        result = RenderResult(
             request_id=request.request_id,
             image_rgba=image,
             extent=request.bounds,
@@ -177,8 +181,7 @@ class SliceRenderService:
                 elapsed_s=perf_counter() - started,
                 resolution=sampled_resolution,
                 cells_sampled=sampled_resolution[0] * sampled_resolution[1],
-                sample_s=sample_s,
-                color_s=color_s,
+                sample_s=sample_s, color_s=color_s, cache_s=cache_s,
                 contours_s=contours_s,
                 labels_s=labels_s,
                 contour_segments=len(contour_segments),
@@ -192,6 +195,24 @@ class SliceRenderService:
             validation_intervals=validation_intervals,
             label_font_size=max(1, int(request.label_font_size)),
         )
+        profiler = self.profiler
+        if profiler is not None and profiler.enabled:
+            details = {
+                "resolution": list(sampled_resolution),
+                "cells_sampled": sampled_resolution[0] * sampled_resolution[1],
+            }
+            for phase, duration, timestamp in (
+                    ("sample", sample_s, sample_started),
+                    ("color", color_s, color_started),
+                    ("cache", cache_s, cache_started),
+                    ("contours", contours_s, contours_started),
+                    ("labels", labels_s, labels_started),
+                    ("render_total", result.stats.elapsed_s, started)):
+                profiler.record(
+                    phase, duration, request_id=request.request_id,
+                    operation="render", details=details,
+                    timestamp_s=timestamp)
+        return result
 
     def _sample_grid(
         self,

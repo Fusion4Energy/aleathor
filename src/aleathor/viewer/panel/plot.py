@@ -15,6 +15,8 @@ registered here must be detached in ``close()``.
 
 from __future__ import annotations
 
+from time import perf_counter
+
 from .geometry import data_aspect
 from .presentation import (arrangement_completion_data, axis_labels,
                            contour_data, critical_finding_data,
@@ -47,6 +49,8 @@ class BokehSlicePlot:
         self.external_points = None
         self.display_layout = None
         self.navigation_state = None
+        self.publication_state = None
+        self.browser_timing = None
         self.image_renderer = self.contour_renderer = self.validation_renderer = None
         self.diagnostic_renderer = self.provisional_renderer = None
         self.diagnostic_boundary_halo_renderer = None
@@ -63,6 +67,7 @@ class BokehSlicePlot:
         self._ranges_updating = False
         self._event_callbacks = []
         self._js_event_callbacks = []
+        self._publication_callback = None
         self._resize_callback = None
         self._tick_callback = None
         self._tick_callback_properties = []
@@ -118,6 +123,13 @@ return Number(offset.toPrecision(12)).toString();
         self.display_request.on_change("data", self._display_size_changed)
         self.navigation_state = ColumnDataSource(data={"token": [""]})
         self.navigation_state.on_change("data", self._navigation_state_changed)
+        self.publication_state = ColumnDataSource(data={
+            "sequence": [0], "request_id": [0], "image_bytes": [0],
+            "navigation_token": [""], "operation": ["initial"]})
+        self.browser_timing = ColumnDataSource(data={
+            "sequence": [], "request_id": [], "receive_ms": [],
+            "paint_ms": [], "interaction_ms": [], "operation": []})
+        self.browser_timing.on_change("data", self._browser_timing_changed)
         self.source = ColumnDataSource(image_data(result))
         self.contours = ColumnDataSource(contour_data(result))
         self.validation = ColumnDataSource(validation_data(result))
@@ -363,6 +375,7 @@ return Number(offset.toPrecision(12)).toString();
             "plot": self.figure,
             "navigation_state": self.navigation_state}, code="""
 plot._aleathor_gesture_active = true
+plot._aleathor_navigation_started_ms = performance.now()
 plot._aleathor_navigation_revision =
   (plot._aleathor_navigation_revision ?? 0) + 1
 plot.x_range.have_updated_interactively = true
@@ -382,6 +395,7 @@ plot._aleathor_gesture_active = false
 if (!plot._aleathor_wheel_active) {
   plot._aleathor_wheel_active = true
   plot._aleathor_gesture_active = true
+  plot._aleathor_navigation_started_ms = performance.now()
   plot._aleathor_navigation_revision =
     (plot._aleathor_navigation_revision ?? 0) + 1
   plot.x_range.have_updated_interactively = true
@@ -404,6 +418,37 @@ plot._aleathor_wheel_timer = setTimeout(() => {
             (PanEnd.event_name, gesture_end),
             (MouseWheel.event_name, wheel_start),
         ]
+        publication_callback = CustomJS(args={
+            "plot": self.figure,
+            "navigation_state": self.navigation_state,
+            "publication_state": self.publication_state,
+            "browser_timing": self.browser_timing}, code="""
+const received = performance.now()
+setTimeout(() => {
+  const sequence = publication_state.data.sequence[0]
+  if (!sequence || publication_state._aleathor_last_sequence === sequence)
+    return
+  publication_state._aleathor_last_sequence = sequence
+  const requestId = publication_state.data.request_id[0]
+  const operation = publication_state.data.operation[0]
+  const publicationToken = publication_state.data.navigation_token[0]
+  const browserToken = navigation_state.data.token[0]
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    const painted = performance.now()
+    const interactionMs = publicationToken === browserToken &&
+      Number.isFinite(plot._aleathor_navigation_started_ms)
+      ? painted - plot._aleathor_navigation_started_ms : NaN
+    browser_timing.data = {
+      sequence: [sequence], request_id: [requestId],
+      receive_ms: [received], paint_ms: [painted - received],
+      interaction_ms: [interactionMs], operation: [operation],
+    }
+  }))
+}, 0)
+""")
+        self.source.js_on_change("data", publication_callback)
+        self.publication_state.js_on_change("data", publication_callback)
+        self._publication_callback = publication_callback
         # Panel owns the available box and Bokeh owns the frame inside it.  Be
         # explicit about both sides of the normal-flow contract: Panel's
         # wrapper needs its own flex constraints rather than inheriting them
@@ -742,14 +787,61 @@ state.frame = requestAnimationFrame(() => {
         if tokens:
             self.session.note_browser_navigation(tokens[0])
 
-    def apply_result(self, result, *, reset_view=None, navigation_token=None):
+    def _browser_timing_changed(self, _attr, _old, data):
+        if self._closed or not data.get("request_id"):
+            return
+        profiler = getattr(self.session, "performance_profiler", None)
+        if profiler is None:
+            return
+        profiler.record(
+            "browser_paint", float(data["paint_ms"][0]) / 1000.0,
+            request_id=int(data["request_id"][0]),
+            operation=str(data["operation"][0]),
+            details={
+                "browser_receive_ms": float(data["receive_ms"][0]),
+                "publication_sequence": int(data["sequence"][0]),
+            })
+        interaction_ms = float(data["interaction_ms"][0])
+        if interaction_ms == interaction_ms:
+            profiler.record(
+                "browser_interaction", interaction_ms / 1000.0,
+                request_id=int(data["request_id"][0]),
+                operation=str(data["operation"][0]),
+                details={
+                    "browser_clock": "performance.now",
+                    "publication_sequence": int(data["sequence"][0]),
+                })
+
+    def apply_result(self, result, *, reset_view=None, navigation_token=None,
+                     operation=None):
         if self._closed or result is None or self.source is None:
             return
-        self._deliver(lambda: self._apply_result(
-            result, reset_view=reset_view,
-            navigation_token=navigation_token))
+        def apply():
+            resolved_operation = operation
+            if resolved_operation is None:
+                resolved_operation = getattr(
+                    self.session, "_result_operation", "publication")
+            profiler = getattr(self.session, "performance_profiler", None)
+            if profiler is None or not profiler.enabled:
+                self._apply_result(
+                    result, reset_view=reset_view,
+                    navigation_token=navigation_token,
+                    operation=resolved_operation)
+                return
+            with profiler.measure(
+                    "python_frontend_prepare",
+                    request_id=int(getattr(result, "request_id", 0)),
+                    operation=resolved_operation,
+                    details={"image_bytes": int(result.image_rgba.nbytes)}):
+                self._apply_result(
+                    result, reset_view=reset_view,
+                    navigation_token=navigation_token,
+                    operation=resolved_operation)
 
-    def _apply_result(self, result, *, reset_view, navigation_token):
+        self._deliver(apply)
+
+    def _apply_result(self, result, *, reset_view, navigation_token,
+                      operation):
         previous_extent = None
         if self.display_layout is not None:
             previous_extent = tuple(
@@ -760,6 +852,8 @@ state.frame = requestAnimationFrame(() => {
         if navigation_token is None:
             navigation_token = getattr(
                 self.session, "_result_navigation_token", "")
+        if operation is None:
+            operation = getattr(self.session, "_result_operation", "publication")
         self.source.data, self.contours.data = image_data(result), contour_data(result)
         self.validation.data = validation_data(result)
         labels = label_data(result)
@@ -805,6 +899,16 @@ state.frame = requestAnimationFrame(() => {
         # ordinary responsive resizing remains presentation-only.
         self._sync_coordinate_axes()
         self.apply_selected_evidence()
+        if (self.publication_state is not None and
+                getattr(self.session, "performance_profiler", None) is not None and
+                self.session.performance_profiler.enabled):
+            sequence = int(self.publication_state.data["sequence"][0]) + 1
+            self.publication_state.data = {
+                "sequence": [sequence],
+                "request_id": [int(getattr(result, "request_id", 0))],
+                "image_bytes": [int(result.image_rgba.nbytes)],
+                "navigation_token": [str(navigation_token or "")],
+                "operation": [str(operation)]}
 
     def apply_diagnostics(self, report, grid, deep_report=None, deep_grid=None,
                           transition_report=None, finding_filter="All"):
@@ -1106,6 +1210,12 @@ state.frame = requestAnimationFrame(() => {
                     "data", self._navigation_state_changed)
             except ValueError:
                 pass
+        if self.browser_timing is not None:
+            try:
+                self.browser_timing.remove_on_change(
+                    "data", self._browser_timing_changed)
+            except ValueError:
+                pass
         if self.figure is not None:
             callbacks_by_event = getattr(self.figure, "event_callbacks", {})
             for event_name, callback in self._event_callbacks:
@@ -1118,6 +1228,13 @@ state.frame = requestAnimationFrame(() => {
                 callbacks = callbacks_by_js_event.get(event_name, ())
                 if callback in callbacks:
                     callbacks.remove(callback)
+            if self._publication_callback is not None:
+                for source in (self.source, self.publication_state):
+                    callbacks = getattr(
+                        source, "js_property_callbacks", {}).get(
+                            "change:data", ())
+                    if self._publication_callback in callbacks:
+                        callbacks.remove(self._publication_callback)
             if self._resize_callback is not None:
                 callbacks_by_property = getattr(self.figure, "js_property_callbacks", {})
                 for property_name in ("change:inner_width", "change:inner_height",
@@ -1142,6 +1259,7 @@ state.frame = requestAnimationFrame(() => {
                         callbacks.remove(self._tick_callback)
         self._event_callbacks.clear()
         self._js_event_callbacks.clear()
+        self._publication_callback = None
         self._resize_callback = None
         self._tick_callback = None
         self._tick_callback_properties.clear()

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from .state import ViewerState
 from .plane import SlicePlane
+from .profiling import ViewerPerformanceEvent, ViewerPerformanceProfiler
 from .viewport import Viewport2D
 from .render import ContourSegments, RenderRequest, RenderResult, SliceRenderService
 from .selection import SelectionSet, SelectedPoint
@@ -30,6 +31,8 @@ def lost_particle_report_view(report, *, model=None, location_extent=100.0,
 __all__ = [
     "ViewerState",
     "SlicePlane",
+    "ViewerPerformanceEvent",
+    "ViewerPerformanceProfiler",
     "Viewport2D",
     "ContourSegments",
     "RenderRequest",

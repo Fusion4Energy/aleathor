@@ -158,3 +158,27 @@ does not change production scheduling. Repeat for 1, 2 and 4 workers and several
 slice positions (`--axis`, `--position`, `--bounds`). Use `--include-paths` to
 exercise full-path retention. Model loading and output hashing are not timed.
 For small differences, alternate build order and control background activity.
+
+## Viewer pipeline scaling
+
+Use `benchmark_viewer_pipeline.py` to separate native scaling from serial Python
+publication work. Every worker count runs in a fresh process so OpenMP or
+TinyPar reads the requested limit before initializing its pool:
+
+```bash
+python benchmarks/benchmark_viewer_pipeline.py \
+  --workers 1 2 4 8 --resolution 1000 --repeats 5
+```
+
+On HPC, supply the actual model and worker counts:
+
+```bash
+python benchmarks/benchmark_viewer_pipeline.py --model MODEL.i \
+  --workers 8 56 --resolution 1000 --repeats 5 \
+  --output /tmp/viewer-pipeline.json
+```
+
+`pipeline` includes rendering and Python/Bokeh source preparation.
+`precomputed_publication` reuses the last result and estimates the local serial
+floor. Network transfer and browser paint require the live profiler described in
+the main README; they are deliberately not inferred from subprocess timings.

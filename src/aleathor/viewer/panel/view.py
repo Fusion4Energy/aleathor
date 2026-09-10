@@ -417,7 +417,8 @@ if (root && !root.dataset.aleathorFullscreenListener) {
         self.plot.apply_result(
             event.new,
             reset_view=bool(self.vm._result_repositions_view),
-            navigation_token=self.vm._result_navigation_token)
+            navigation_token=self.vm._result_navigation_token,
+            operation=self.vm._result_operation)
         self._legend_page = 0
         if self.legend_search is not None and self.legend_search.value:
             self.legend_search.value = ""

@@ -255,6 +255,7 @@ class SliceSession(param.Parameterized):
     def __init__(self, viewer, **params):
         super().__init__(**params)
         self.viewer = viewer
+        self.performance_profiler = viewer.performance_profiler
         depths = _model_universe_depths(viewer.model)
         self.param.universe_depth.objects = list(depths)
         if viewer.state.universe_depth not in depths:
@@ -281,6 +282,7 @@ class SliceSession(param.Parameterized):
         self._result_repositions_view = True
         self._browser_navigation_token = ""
         self._result_navigation_token = ""
+        self._result_operation = "initial"
         self._arrangement_checkpoint_armed = False
         self._arrangement_autosave_error = None
         self._automatic_checkpoint_filename = None
@@ -1004,6 +1006,8 @@ class SliceSession(param.Parameterized):
     def navigate(self, bounds: Bounds, *, record_history: bool = True,
                  browser_token: str = "") -> None:
         """Render the latest interactive viewport without dropping busy input."""
+        submitted_at = (perf_counter()
+                        if self.performance_profiler.enabled else None)
         if browser_token:
             self.note_browser_navigation(browser_token)
         base = self._active_render_config or self.committed_config
@@ -1019,13 +1023,15 @@ class SliceSession(param.Parameterized):
             return
         if self.is_rendering or self._render_running:
             self._pending_navigation = (
-                config, record_history, self._browser_navigation_token)
+                config, record_history, self._browser_navigation_token,
+                submitted_at)
             self.status_text = "Rendering… latest view queued."
             return
         self._start_config_render(
             config, plane=False, record_history=record_history,
             kind="navigation",
-            navigation_token=self._browser_navigation_token)
+            navigation_token=self._browser_navigation_token,
+            submitted_at=submitted_at)
 
     def _apply_synchronously(self, *, plane: bool, record_history: bool) -> None:
         """Retain the direct path for programmatic, non-document sessions."""
@@ -1071,7 +1077,8 @@ class SliceSession(param.Parameterized):
                 self.center_x, self.center_y, self.center_z = config.viewport.center
             self._apply_filter(
                 reposition_view=plane,
-                navigation_token=self._browser_navigation_token)
+                navigation_token=self._browser_navigation_token,
+                operation="apply")
             self.status_text = status_text(raw_result)
             if record_history:
                 self._record_history()
@@ -1104,7 +1111,7 @@ class SliceSession(param.Parameterized):
 
     def _start_config_render(
             self, config, *, plane, record_history, kind,
-            navigation_token=None) -> None:
+            navigation_token=None, submitted_at=None) -> None:
         """Start one captured configuration on the sole render worker slot."""
         if self.is_rendering or self._closed:
             return
@@ -1130,24 +1137,38 @@ class SliceSession(param.Parameterized):
         dispatcher = self._diagnostic_dispatcher
         if navigation_token is None:
             navigation_token = self._browser_navigation_token
+        scheduled_at = (perf_counter()
+                        if self.performance_profiler.enabled else None)
+        if submitted_at is not None and scheduled_at is not None:
+            self.performance_profiler.record(
+                "queue_wait", scheduled_at - submitted_at,
+                operation=kind)
 
         def worker():
+            if scheduled_at is not None:
+                worker_started = perf_counter()
+                self.performance_profiler.record(
+                    "worker_start_delay", worker_started - scheduled_at,
+                    operation=kind)
             try:
                 payload = ("completed", self.viewer.render())
             except KeyboardInterrupt:
                 payload = ("cancelled", None)
             except Exception as exc:
                 payload = ("failed", _worker_failure_text(exc))
+            completed_at = (perf_counter()
+                            if scheduled_at is not None else None)
             dispatcher(lambda: self._finish_apply(
                 generation, payload, previous, config,
                 render_geometry_revision, plane, record_history, kind,
-                navigation_token))
+                navigation_token, completed_at))
 
         Thread(target=worker, name="aleathor-slice-render", daemon=True).start()
 
     def _finish_apply(self, generation, payload, previous, config,
                       render_geometry_revision, plane, record_history,
-                      kind="apply", navigation_token="") -> None:
+                      kind="apply", navigation_token="",
+                      worker_completed_at=None) -> None:
         """Publish or roll back one worker render on the document thread."""
         if self._closed or generation != self._render_generation:
             return
@@ -1156,6 +1177,11 @@ class SliceSession(param.Parameterized):
         self._active_render_config = None
         self._active_render_kind = None
         state, value = payload
+        request_id = int(getattr(value, "request_id", 0))
+        if worker_completed_at is not None:
+            self.performance_profiler.record(
+                "document_dispatch", perf_counter() - worker_completed_at,
+                request_id=request_id, operation=kind)
         cancelled = self._render_cancel_requested or state == "cancelled"
         self._render_cancel_requested = False
         if (state == "completed" and not cancelled and
@@ -1178,19 +1204,21 @@ class SliceSession(param.Parameterized):
             return
 
         raw_result = value
-        self._raw_result = raw_result
-        self._render_geometry_revision = self._current_geometry_revision()
-        self.committed_config = config
-        self._applied_filter = config.filter
-        if plane:
-            self.center_x, self.center_y, self.center_z = config.viewport.center
-        self._apply_filter(
-            reposition_view=plane and kind != "navigation",
-            navigation_token=navigation_token)
-        self.status_text = status_text(raw_result)
-        if record_history:
-            self._record_history()
-        self._reconcile_diagnostics_with_view(config)
+        with self.performance_profiler.measure(
+                "session_publish", request_id=request_id, operation=kind):
+            self._raw_result = raw_result
+            self._render_geometry_revision = self._current_geometry_revision()
+            self.committed_config = config
+            self._applied_filter = config.filter
+            if plane:
+                self.center_x, self.center_y, self.center_z = config.viewport.center
+            self._apply_filter(
+                reposition_view=plane and kind != "navigation",
+                navigation_token=navigation_token, operation=kind)
+            self.status_text = status_text(raw_result)
+            if record_history:
+                self._record_history()
+            self._reconcile_diagnostics_with_view(config)
         self.render_display(getattr(self, "_display_pixel_size", None))
         self._resume_pending_diagnostic_focus()
         self._resume_arrangement_after_render()
@@ -1200,11 +1228,13 @@ class SliceSession(param.Parameterized):
         if (self._closed or self.is_rendering or self._render_running or
                 self._pending_navigation is None):
             return False
-        config, record_history, navigation_token = self._pending_navigation
+        config, record_history, navigation_token, submitted_at = \
+            self._pending_navigation
         self._pending_navigation = None
         self._start_config_render(
             config, plane=False, record_history=record_history,
-            kind="navigation", navigation_token=navigation_token)
+            kind="navigation", navigation_token=navigation_token,
+            submitted_at=submitted_at)
         return True
 
     def refresh(self) -> None:
@@ -1253,15 +1283,25 @@ class SliceSession(param.Parameterized):
         self._active_render_kind = "display"
         self.is_rendering = True
         self.status_text = "Rendering display resolution…"
+        scheduled_at = (perf_counter()
+                        if self.performance_profiler.enabled else None)
 
         def worker():
+            if scheduled_at is not None:
+                worker_started = perf_counter()
+                self.performance_profiler.record(
+                    "worker_start_delay", worker_started - scheduled_at,
+                    request_id=request.request_id, operation="display")
             try:
                 payload = ("completed", self.viewer.render_service.render(request))
             except KeyboardInterrupt:
                 payload = ("cancelled", None)
             except Exception as exc:
                 payload = ("failed", _worker_failure_text(exc))
-            finish = lambda: self._finish_refresh(generation, payload, revision)
+            completed_at = (perf_counter()
+                            if scheduled_at is not None else None)
+            finish = lambda: self._finish_refresh(
+                generation, payload, revision, "display", completed_at)
             if self._diagnostic_dispatcher is None:
                 finish()
             else:
@@ -1286,21 +1326,32 @@ class SliceSession(param.Parameterized):
         self.is_rendering = True
         self.status_text = "Rendering…"
         dispatcher = self._diagnostic_dispatcher
+        scheduled_at = (perf_counter()
+                        if self.performance_profiler.enabled else None)
 
         def worker():
+            if scheduled_at is not None:
+                worker_started = perf_counter()
+                self.performance_profiler.record(
+                    "worker_start_delay", worker_started - scheduled_at,
+                    operation="refresh")
             try:
                 payload = ("completed", self.viewer.render())
             except KeyboardInterrupt:
                 payload = ("cancelled", None)
             except Exception as exc:
                 payload = ("failed", _worker_failure_text(exc))
+            completed_at = (perf_counter()
+                            if scheduled_at is not None else None)
             dispatcher(lambda: self._finish_refresh(
-                generation, payload, render_geometry_revision))
+                generation, payload, render_geometry_revision,
+                "refresh", completed_at))
 
         Thread(target=worker, name="aleathor-slice-refresh", daemon=True).start()
 
     def _finish_refresh(self, generation, payload,
-                        render_geometry_revision) -> None:
+                        render_geometry_revision, operation="refresh",
+                        worker_completed_at=None) -> None:
         if self._closed or generation != self._render_generation:
             return
         self._render_running = False
@@ -1308,6 +1359,11 @@ class SliceSession(param.Parameterized):
         self._active_render_config = None
         self._active_render_kind = None
         state, value = payload
+        request_id = int(getattr(value, "request_id", 0))
+        if worker_completed_at is not None:
+            self.performance_profiler.record(
+                "document_dispatch", perf_counter() - worker_completed_at,
+                request_id=request_id, operation=operation)
         cancelled = self._render_cancel_requested or state == "cancelled"
         self._render_cancel_requested = False
         if (state == "completed" and not cancelled and
@@ -1322,10 +1378,13 @@ class SliceSession(param.Parameterized):
             self._display_pixel_size = None
             self.status_text = "Render failed: {}".format(value)
         else:
-            self._raw_result = value
-            self._render_geometry_revision = self._current_geometry_revision()
-            self._apply_filter()
-            self.status_text = status_text(self._raw_result)
+            with self.performance_profiler.measure(
+                    "session_publish", request_id=request_id,
+                    operation=operation):
+                self._raw_result = value
+                self._render_geometry_revision = self._current_geometry_revision()
+                self._apply_filter(operation=operation)
+                self.status_text = status_text(self._raw_result)
             self.render_display(getattr(self, "_display_pixel_size", None))
         self._resume_pending_diagnostic_focus()
         self._resume_arrangement_after_render()
@@ -3905,7 +3964,7 @@ class SliceSession(param.Parameterized):
             self.status_text = "Load JSON configuration failed: {}".format(exc)
 
     def _apply_filter(self, *, reposition_view: bool = False,
-                      navigation_token=None) -> None:
+                      navigation_token=None, operation="presentation") -> None:
         """Mask a cached final grid for material/universe focus without sampling."""
         if self._raw_result is None:
             return
@@ -3914,9 +3973,16 @@ class SliceSession(param.Parameterized):
             self._result_navigation_token = (
                 self._browser_navigation_token
                 if navigation_token is None else str(navigation_token))
-            self.render_result = apply_filter(
-                self._raw_result, self._applied_filter,
-                self.viewer.render_service.cache.get(self._raw_result.grid_ref))
+            self._result_operation = str(operation)
+            request_id = int(getattr(self._raw_result, "request_id", 0))
+            with self.performance_profiler.measure(
+                    "filter", request_id=request_id,
+                    operation=operation):
+                filtered = apply_filter(
+                    self._raw_result, self._applied_filter,
+                    self.viewer.render_service.cache.get(
+                        self._raw_result.grid_ref))
+            self.render_result = filtered
             allowed = self._applied_filter.ids
             if allowed:
                 self.status_text = "Focus filter: {} {} {}.".format(

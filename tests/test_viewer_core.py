@@ -304,6 +304,63 @@ def test_render_service_returns_rgba_image(simple_model, bounds_xy):
     assert result.contour_segments
 
 
+def test_viewer_performance_profiler_is_opt_in_bounded_and_json_safe():
+    import json
+
+    from aleathor.viewer import ViewerPerformanceProfiler
+
+    profiler = ViewerPerformanceProfiler(max_events=2)
+    profiler.record("ignored", 1.0)
+    assert profiler.report()["events"] == []
+
+    profiler.enable()
+    profiler.record("sample", 0.3, request_id=1)
+    profiler.record("sample", 0.1, request_id=2, operation="navigation")
+    profiler.record("paint", 0.2, request_id=2, operation="navigation")
+    report = profiler.report()
+
+    assert [event["phase"] for event in report["events"]] == ["sample", "paint"]
+    assert report["summary"]["sample"]["median_s"] == pytest.approx(0.1)
+    assert report["operations"]["navigation"]["paint"]["count"] == 1
+    assert json.loads(json.dumps(report))["schema"] == report["schema"]
+
+
+def test_render_service_records_phase_timings_when_enabled(
+        simple_model, bounds_xy):
+    from aleathor.viewer import RenderRequest, SlicePlane, SliceRenderService
+    from aleathor.viewer.profiling import ViewerPerformanceProfiler
+
+    profiler = ViewerPerformanceProfiler(enabled=True)
+    service = SliceRenderService(simple_model, profiler=profiler)
+    service.render(RenderRequest(
+        plane=SlicePlane.from_axis("z", 0.0), bounds=bounds_xy,
+        pixel_size=(20, 15), request_id=17))
+
+    report = profiler.report()
+    assert set(report["summary"]) == {
+        "sample", "color", "cache", "contours", "labels", "render_total"}
+    assert {event["request_id"] for event in report["events"]} == {17}
+    timestamps = {
+        event["phase"]: event["timestamp_s"] for event in report["events"]}
+    assert timestamps["render_total"] <= timestamps["sample"]
+    assert timestamps["sample"] <= timestamps["color"] <= timestamps["cache"]
+
+
+def test_slice_viewer_exposes_opt_in_performance_report(simple_model):
+    from aleathor.viewer import SliceViewer
+
+    viewer = SliceViewer(simple_model, pixel_size=(8, 8))
+    viewer.enable_performance_profiling()
+    result = viewer.render()
+    report = viewer.performance_profile()
+    viewer.disable_performance_profiling()
+
+    assert report["summary"]["render_total"]["count"] == 1
+    assert {event["request_id"] for event in report["events"]} == {
+        result.request_id}
+    assert viewer.performance_profiler.enabled is False
+
+
 def test_render_service_can_disable_contours(simple_model, bounds_xy):
     from aleathor.viewer import RenderRequest, SlicePlane, SliceRenderService
 
@@ -1500,6 +1557,25 @@ def test_selected_cell_overlay_uses_cached_cell_ids_without_resampling():
     assert np.all(rgba[ids < 0] == 0)
     assert data["x"] == [-1.0]
     assert data["dh"] == [2.0]
+
+
+def test_selected_cell_overlay_does_not_allocate_without_a_finding(monkeypatch):
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from aleathor.viewer.panel import presentation
+
+    result = SimpleNamespace(
+        image_rgba=np.zeros((100, 100, 4), dtype=np.uint8),
+        extent=(-1.0, 1.0, -1.0, 1.0))
+    monkeypatch.setattr(
+        presentation.np, "zeros_like",
+        lambda *_args, **_kwargs: pytest.fail("unexpected overlay allocation"))
+
+    assert presentation.selected_cell_overlay_data(
+        result, {"cell_ids": []}, None) == {
+            "image": [], "x": [], "y": [], "dw": [], "dh": []}
 
 
 def test_session_exports_compact_grouped_diagnostic_receipt(simple_model, tmp_path):
@@ -3028,6 +3104,7 @@ def test_navigation_coalesces_to_latest_view_while_rendering(
     viewer = SliceViewer(simple_model, pixel_size=(8, 8))
     session = SliceSession(viewer)
     session.apply(record_history=False)
+    viewer.enable_performance_profiling()
     initial = session.committed_config
     callbacks = Queue()
     first_started = Event()
@@ -3066,6 +3143,10 @@ def test_navigation_coalesces_to_latest_view_while_rendering(
     assert session.is_rendering is False
     assert session._render_running is False
     assert session.history == [initial, session.committed_config]
+    profile = viewer.performance_profile()
+    assert {"queue_wait", "worker_start_delay", "document_dispatch",
+            "session_publish"} <= set(profile["summary"])
+    assert "navigation" in profile["operations"]
 
 
 def test_stop_discards_pending_navigation(simple_model, monkeypatch):
