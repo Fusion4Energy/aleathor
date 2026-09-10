@@ -69,6 +69,55 @@ def test_fullscreen_scrolls_without_squeezing_or_overlapping(simple_model, tmp_p
             assert metrics["resolution"]["width"] == [round(metrics["width"] * 2)]
             assert metrics["resolution"]["height"] == [round(metrics["plotHeight"] * 2)]
             assert metrics["width"] / metrics["plotHeight"] == pytest.approx(1, rel=0.08)
+            # Fullscreen reparents Panel's stage in responsive mode; select
+            # the only rendered Bokeh canvas rather than depending on an
+            # ancestor class surviving that browser operation.
+            canvas = page.locator("canvas").first
+            canvas_box = canvas.bounding_box()
+            start_x = canvas_box["x"] + canvas_box["width"] / 2
+            start_y = canvas_box["y"] + canvas_box["height"] / 2
+            page.mouse.move(start_x, start_y)
+            page.mouse.down()
+            page.mouse.move(start_x + 30, start_y + 22, steps=6)
+            before_stale_completion = page.evaluate("""async () => {
+                const plot = Bokeh.documents[0].get_model_by_name('fullscreen-plot');
+                const callback = plot.js_property_callbacks['change:inner_width']
+                    .find(c => c.code.includes('_aleathor_resize_state'));
+                const layout = callback.args.display_layout;
+                const center = () => [
+                    (plot.x_range.start + plot.x_range.end) / 2,
+                    (plot.y_range.start + plot.y_range.end) / 2,
+                ];
+                const before = center();
+                // Simulate an explicit command which began before this drag
+                // and reaches the browser while the mouse is still down.
+                layout.data = {...layout.data,
+                    revision: [layout.data.revision[0] + 1],
+                    navigation_token: [''],
+                    x0: [-10], x1: [10], y0: [-10], y1: [10]};
+                for (let i = 0; i < 8; i++)
+                    await new Promise(resolve => requestAnimationFrame(resolve));
+                return {before, after: center()};
+            }""")
+            assert before_stale_completion["before"] != pytest.approx([0.0, 0.0])
+            assert before_stale_completion["after"] == pytest.approx(
+                before_stale_completion["before"], rel=0.02, abs=0.02)
+            page.mouse.move(start_x + 60, start_y + 45, steps=6)
+            page.mouse.up()
+            page.evaluate(await_layout)
+            panned = page.evaluate("""() => {
+                const plot = Bokeh.documents[0].get_model_by_name('fullscreen-plot');
+                return [(plot.x_range.start + plot.x_range.end) / 2,
+                        (plot.y_range.start + plot.y_range.end) / 2];
+            }""")
+            assert panned != pytest.approx([0.0, 0.0])
+            page.wait_for_timeout(300)
+            settled = page.evaluate("""() => {
+                const plot = Bokeh.documents[0].get_model_by_name('fullscreen-plot');
+                return [(plot.x_range.start + plot.x_range.end) / 2,
+                        (plot.y_range.start + plot.y_range.end) / 2];
+            }""")
+            assert settled == pytest.approx(panned)
             # Standalone HTML has no Python callbacks. Deliver the sizing
             # updates that set_display_width sends through a live notebook,
             # including a width edit after entering fullscreen.

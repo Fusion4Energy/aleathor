@@ -46,6 +46,7 @@ class BokehSlicePlot:
         self.labels = self.surface_labels = self.surface_leaders = self.selection = None
         self.external_points = None
         self.display_layout = None
+        self.navigation_state = None
         self.image_renderer = self.contour_renderer = self.validation_renderer = None
         self.diagnostic_renderer = self.provisional_renderer = None
         self.diagnostic_boundary_halo_renderer = None
@@ -61,6 +62,7 @@ class BokehSlicePlot:
         self._pane = None
         self._ranges_updating = False
         self._event_callbacks = []
+        self._js_event_callbacks = []
         self._resize_callback = None
         self._tick_callback = None
         self._tick_callback_properties = []
@@ -105,7 +107,7 @@ return Number(offset.toPrecision(12)).toString();
 
     def show(self):
         import panel as pn
-        from bokeh.events import RangesUpdate, Tap
+        from bokeh.events import MouseWheel, PanEnd, PanStart, RangesUpdate, Tap
         from bokeh.models import (BoxZoomTool, ColumnDataSource,
                                   CustomJS, DataRange1d, HoverTool, SingleIntervalTicker,
                                   WheelZoomTool)
@@ -114,6 +116,8 @@ return Number(offset.toPrecision(12)).toString();
         result = self.session.render_result
         self.display_request = ColumnDataSource(data={"width": [], "height": []})
         self.display_request.on_change("data", self._display_size_changed)
+        self.navigation_state = ColumnDataSource(data={"token": [""]})
+        self.navigation_state.on_change("data", self._navigation_state_changed)
         self.source = ColumnDataSource(image_data(result))
         self.contours = ColumnDataSource(contour_data(result))
         self.validation = ColumnDataSource(validation_data(result))
@@ -171,6 +175,7 @@ return Number(offset.toPrecision(12)).toString();
         self.display_layout = ColumnDataSource({
             "mode": ["fill"], "width": [initial_width],
             "height": [initial_height], "revision": [0],
+            "navigation_token": [self.session._result_navigation_token],
             "x0": [result.extent[0]], "x1": [result.extent[1]],
             "y0": [result.extent[2]], "y1": [result.extent[3]]})
         x_range = DataRange1d(range_padding=0, only_visible=True)
@@ -354,6 +359,51 @@ return Number(offset.toPrecision(12)).toString();
             (RangesUpdate.event_name, self._ranges_changed),
             (Tap.event_name, self._tap),
         ]
+        gesture_start = CustomJS(args={
+            "plot": self.figure,
+            "navigation_state": self.navigation_state}, code="""
+plot._aleathor_gesture_active = true
+plot._aleathor_navigation_revision =
+  (plot._aleathor_navigation_revision ?? 0) + 1
+plot.x_range.have_updated_interactively = true
+plot.y_range.have_updated_interactively = true
+navigation_state.data = {
+  token: [`${plot.id}:${plot._aleathor_navigation_revision}`],
+}
+""")
+        gesture_end = CustomJS(args={"plot": self.figure}, code="""
+plot._aleathor_gesture_active = false
+""")
+        self.figure.js_on_event(PanStart, gesture_start)
+        self.figure.js_on_event(PanEnd, gesture_end)
+        wheel_start = CustomJS(args={
+            "plot": self.figure,
+            "navigation_state": self.navigation_state}, code="""
+if (!plot._aleathor_wheel_active) {
+  plot._aleathor_wheel_active = true
+  plot._aleathor_gesture_active = true
+  plot._aleathor_navigation_revision =
+    (plot._aleathor_navigation_revision ?? 0) + 1
+  plot.x_range.have_updated_interactively = true
+  plot.y_range.have_updated_interactively = true
+  navigation_state.data = {
+    token: [`${plot.id}:${plot._aleathor_navigation_revision}`],
+  }
+}
+if (plot._aleathor_wheel_timer != null)
+  clearTimeout(plot._aleathor_wheel_timer)
+plot._aleathor_wheel_timer = setTimeout(() => {
+  plot._aleathor_wheel_timer = null
+  plot._aleathor_wheel_active = false
+  plot._aleathor_gesture_active = false
+}, 150)
+""")
+        self.figure.js_on_event(MouseWheel, wheel_start)
+        self._js_event_callbacks = [
+            (PanStart.event_name, gesture_start),
+            (PanEnd.event_name, gesture_end),
+            (MouseWheel.event_name, wheel_start),
+        ]
         # Panel owns the available box and Bokeh owns the frame inside it.  Be
         # explicit about both sides of the normal-flow contract: Panel's
         # wrapper needs its own flex constraints rather than inheriting them
@@ -376,10 +426,11 @@ return Number(offset.toPrecision(12)).toString();
 
         def apply():
             extent = self.session.render_result.extent
-            revision = int(self.display_layout.data["revision"][0]) + 1
             self.display_layout.data = {
                 "mode": ["fixed" if fixed else "fill"],
-                "width": [width], "height": [height], "revision": [revision],
+                "width": [width], "height": [height],
+                "revision": self.display_layout.data["revision"],
+                "navigation_token": self.display_layout.data["navigation_token"],
                 "x0": [extent[0]], "x1": [extent[1]],
                 "y0": [extent[2]], "y1": [extent[3]]}
             sizing_mode = "fixed" if fixed else "scale_width"
@@ -389,8 +440,13 @@ return Number(offset.toPrecision(12)).toString();
             self._pane.width = self._pane.height = None
             self.figure.frame_width = width if fixed else None
             self.figure.frame_height = height if fixed else None
-            self.figure.x_range.start, self.figure.x_range.end = extent[:2]
-            self.figure.y_range.start, self.figure.y_range.end = extent[2:]
+            ranges = (
+                self.figure.x_range.start, self.figure.x_range.end,
+                self.figure.y_range.start, self.figure.y_range.end)
+            if not all(value == value and abs(value) < float("inf")
+                       for value in ranges):
+                self.figure.x_range.start, self.figure.x_range.end = extent[:2]
+                self.figure.y_range.start, self.figure.y_range.end = extent[2:]
 
         self._deliver(apply)
 
@@ -420,6 +476,7 @@ return Number(offset.toPrecision(12)).toString();
             "display_request": self.display_request}, code="""
 const state = plot._aleathor_resize_state ??= {
   width: null, height: null, frame: null, layoutRevision: null,
+  fullscreen: false,
 }
 if (state.frame != null)
   cancelAnimationFrame(state.frame)
@@ -456,6 +513,8 @@ state.frame = requestAnimationFrame(() => {
   const height = plot.inner_height
   const previousWidth = state.width
   const previousHeight = state.height
+  const enteredFullscreen = plot._aleathor_fullscreen && !state.fullscreen
+  state.fullscreen = Boolean(plot._aleathor_fullscreen)
   if (!(Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0))
     return
   state.width = width
@@ -469,9 +528,11 @@ state.frame = requestAnimationFrame(() => {
     const data = display_layout.data
     const bounds = [data.x0[0], data.x1[0], data.y0[0], data.y1[0]]
     const aspect = (bounds[1] - bounds[0]) / (bounds[3] - bounds[2])
-    x.have_updated_interactively = y.have_updated_interactively = true
-    x.setv({start: bounds[0], end: bounds[1]})
-    y.setv({start: bounds[2], end: bounds[3]})
+    if (enteredFullscreen && !plot._aleathor_gesture_active) {
+      x.have_updated_interactively = y.have_updated_interactively = true
+      x.setv({start: bounds[0], end: bounds[1]})
+      y.setv({start: bounds[2], end: bounds[3]})
+    }
     // Correct the outer aspect for axes/toolbars so the inner frame has
     // equal world units without expanding the requested geometry bounds.
     const outerAspect = plot.outer_width / (width / aspect + plot.outer_height - height)
@@ -496,13 +557,24 @@ state.frame = requestAnimationFrame(() => {
       if (display_request.data.width[0] !== w || display_request.data.height[0] !== h)
         display_request.data = {width: [w], height: [h]}
     }, 250)
-    return
-  }
-  if (display_request.data.width.length)
+    if (enteredFullscreen)
+      return
+  } else if (display_request.data.width.length) {
     display_request.data = {width: [], height: []}
+  }
   const layoutRevision = display_layout.data.revision[0]
   if (state.layoutRevision !== layoutRevision) {
     state.layoutRevision = layoutRevision
+    // A gesture which began after the server command owns the ranges. The
+    // completed image may still be adopted at its true extent, but cannot
+    // reposition the mouse interaction underneath the user.
+    if (plot._aleathor_gesture_active)
+      return
+    const commandToken = display_layout.data.navigation_token[0] ?? ''
+    const browserToken = plot._aleathor_navigation_revision == null
+      ? '' : `${plot.id}:${plot._aleathor_navigation_revision}`
+    if (commandToken !== browserToken)
+      return
     const values = [
       display_layout.data.x0[0], display_layout.data.x1[0],
       display_layout.data.y0[0], display_layout.data.y1[0],
@@ -663,12 +735,31 @@ state.frame = requestAnimationFrame(() => {
         size = ((data["width"][0], data["height"][0]) if data.get("width") else None)
         self.session.render_display(size)
 
-    def apply_result(self, result):
+    def _navigation_state_changed(self, _attr, _old, data):
+        if self._closed:
+            return
+        tokens = data.get("token", ())
+        if tokens:
+            self.session.note_browser_navigation(tokens[0])
+
+    def apply_result(self, result, *, reset_view=None, navigation_token=None):
         if self._closed or result is None or self.source is None:
             return
-        self._deliver(lambda: self._apply_result(result))
+        self._deliver(lambda: self._apply_result(
+            result, reset_view=reset_view,
+            navigation_token=navigation_token))
 
-    def _apply_result(self, result):
+    def _apply_result(self, result, *, reset_view, navigation_token):
+        previous_extent = None
+        if self.display_layout is not None:
+            previous_extent = tuple(
+                self.display_layout.data[key][0]
+                for key in ("x0", "x1", "y0", "y1"))
+        if reset_view is None:
+            reset_view = previous_extent != tuple(result.extent)
+        if navigation_token is None:
+            navigation_token = getattr(
+                self.session, "_result_navigation_token", "")
         self.source.data, self.contours.data = image_data(result), contour_data(result)
         self.validation.data = validation_data(result)
         labels = label_data(result)
@@ -698,10 +789,13 @@ state.frame = requestAnimationFrame(() => {
             width = int(self.display_layout.data["width"][0])
             height = self._fixed_display_height(width, aspect_ratio)
             previous_extent = tuple(layout[key][0] for key in ("x0", "x1", "y0", "y1"))
-            if layout["mode"][0] == "fixed" or previous_extent != tuple(result.extent):
+            extent_changed = previous_extent != tuple(result.extent)
+            if layout["mode"][0] == "fixed" or extent_changed or reset_view:
                 self.display_layout.data = {
                     "mode": layout["mode"], "width": [width], "height": [height],
-                    "revision": [int(layout["revision"][0]) + 1],
+                    "revision": [int(layout["revision"][0]) +
+                                 (1 if reset_view else 0)],
+                    "navigation_token": [str(navigation_token)],
                     "x0": [result.extent[0]], "x1": [result.extent[1]],
                     "y0": [result.extent[2]], "y1": [result.extent[3]]}
             if layout["mode"][0] == "fixed":
@@ -987,8 +1081,14 @@ state.frame = requestAnimationFrame(() => {
         # gesture finishes. DataRange fitting and responsive layout updates do
         # not travel through this event, so they stay presentation-only.
         if not self._closed and not self._ranges_updating:
-            self.session.set_viewport_draft((event.x0, event.x1, event.y0, event.y1))
-            self.session.apply(plane=False)
+            tokens = (
+                self.navigation_state.data.get("token", ())
+                if self.navigation_state is not None else ())
+            bounds = (event.x0, event.x1, event.y0, event.y1)
+            if tokens and tokens[0]:
+                self.session.navigate(bounds, browser_token=tokens[0])
+            else:
+                self.session.navigate(bounds)
 
     def close(self) -> None:
         """Detach owned callbacks and release references to the displayed plot."""
@@ -1000,10 +1100,22 @@ state.frame = requestAnimationFrame(() => {
                 self.display_request.remove_on_change("data", self._display_size_changed)
             except ValueError:
                 pass  # Panel standalone export may already have removed it.
+        if self.navigation_state is not None:
+            try:
+                self.navigation_state.remove_on_change(
+                    "data", self._navigation_state_changed)
+            except ValueError:
+                pass
         if self.figure is not None:
             callbacks_by_event = getattr(self.figure, "event_callbacks", {})
             for event_name, callback in self._event_callbacks:
                 callbacks = callbacks_by_event.get(event_name, ())
+                if callback in callbacks:
+                    callbacks.remove(callback)
+            callbacks_by_js_event = getattr(
+                self.figure, "js_event_callbacks", {})
+            for event_name, callback in self._js_event_callbacks:
+                callbacks = callbacks_by_js_event.get(event_name, ())
                 if callback in callbacks:
                     callbacks.remove(callback)
             if self._resize_callback is not None:
@@ -1029,6 +1141,7 @@ state.frame = requestAnimationFrame(() => {
                     if self._tick_callback in callbacks:
                         callbacks.remove(self._tick_callback)
         self._event_callbacks.clear()
+        self._js_event_callbacks.clear()
         self._resize_callback = None
         self._tick_callback = None
         self._tick_callback_properties.clear()
