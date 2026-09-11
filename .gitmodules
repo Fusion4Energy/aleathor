@@ -1,4 +1,4 @@
 [submodule "csrc/libalea"]
 	path = csrc/libalea
 	url = git@github.com:giovanni-mariano/libalea.c.git
-	branch = main
+	branch = openmp
