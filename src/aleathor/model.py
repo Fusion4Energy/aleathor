@@ -16,6 +16,7 @@ import weakref
 
 if TYPE_CHECKING:
     from .geometry import Region
+    from .nucdata import NucMaterial
     from .surfaces import Surface
 
 # Import the C extension
@@ -228,6 +229,110 @@ class Material:
             self, xsdir, reactions, density=density, density_unit=density_unit,
             default_library=default_library, ax=ax, energy_range=energy_range,
             loglog=loglog, save=save, title=title, **kwargs)
+
+    def nuclear(self, xsdir, *, density=None, density_unit=None,
+                default_library=None, library=None, kT=None) -> 'NucMaterial':
+        """Resolve this model material for nuclear-data calculations.
+
+        The material's elements or nuclides, fraction convention, density, and
+        library suffixes are converted into explicit ``Nuclide`` components
+        with number densities in atoms/barn-cm.
+
+        Args:
+            xsdir: An ``XsDir`` or path to an ACE cross-section directory.
+            density: Optional density override. Defaults to this material's
+                stored density.
+            density_unit: ``"g/cm3"`` or ``"atoms/b-cm"``. When omitted, a
+                supplied density is interpreted as g/cm³; a stored density uses
+                its sign convention.
+            default_library: Library suffix such as ``".32c"`` for entries
+                without an explicit suffix.
+            library: Explicit library suffix override for every composition
+                entry. Use this to resolve an imported model against a
+                different evaluation, for example ``library=".32c"``.
+            kT: Optional material temperature in MeV. Each nuclide is resolved
+                to evaluated tables bracketing this temperature and added as a
+                correlated temperature mixture. Extrapolation is rejected.
+
+        Returns:
+            A standalone ``NucMaterial`` ready for cross-section, collision,
+            and neutron-induced photon calculations.
+
+        Example:
+            steel = model.add_material(1, name="Steel", density=7.8)
+            steel.add_element(26, 0.70)
+            steel.add_element(24, 0.18)
+            steel.add_element(28, 0.12)
+            nuclear_steel = steel.nuclear(xsdir, default_library=".32c")
+        """
+        from .nucdata import XsDir, Nuclide, NucMaterial, material_number_densities
+
+        if kT is not None and isinstance(xsdir, str):
+            xsdir = XsDir(xsdir)
+
+        resolved = NucMaterial()
+        selections = []
+        resolution_options = {
+            "density": density,
+            "density_unit": density_unit,
+            "default_library": default_library,
+        }
+        if library is not None:
+            resolution_options["library"] = library
+        components = material_number_densities(
+            self, xsdir, **resolution_options)
+        for nuclide, number_density in components:
+            if kT is None:
+                resolved.add(nuclide, number_density)
+                selections.append({
+                    "zaid": nuclide.zaid,
+                    "number_density": number_density,
+                    "temperature_kT_MeV": nuclide.temperature,
+                })
+                continue
+            bracket = xsdir.find_temperature_bracket(nuclide.zaid, kT)
+            if bracket is None:
+                raise ValueError(
+                    f"no evaluated temperature bracket for {nuclide.zaid} "
+                    f"at kT={kT:g} MeV (temperature extrapolation is disabled)"
+                )
+            lower_entry = bracket["lower"]
+            upper_entry = bracket["upper"]
+            lower = (nuclide if lower_entry["zaid"] == nuclide.zaid
+                     else Nuclide(xsdir, lower_entry["zaid"]))
+            upper = (lower if upper_entry["zaid"] == lower.zaid
+                     else Nuclide(xsdir, upper_entry["zaid"]))
+            resolved.add_temperature_mix(
+                lower, upper, bracket["upper_fraction"], number_density)
+            selections.append({
+                "zaid": nuclide.zaid,
+                "number_density": number_density,
+                "lower_zaid": lower.zaid,
+                "upper_zaid": upper.zaid,
+                "upper_fraction": bracket["upper_fraction"],
+                "requested_kT_MeV": float(kT),
+            })
+        source_density = density if density is not None else self.density
+        resolved_density_unit = density_unit
+        if resolved_density_unit is None:
+            if density is not None:
+                resolved_density_unit = "g/cm3"
+            elif source_density is not None:
+                resolved_density_unit = (
+                    "g/cm3" if source_density > 0.0 else "atoms/b-cm")
+        resolved._provenance = {
+            "source": "material",
+            "material_id": self.id,
+            "material_name": self.name,
+            "density": None if source_density is None else abs(source_density),
+            "density_unit": resolved_density_unit,
+            "density_source": "argument" if density is not None else "material",
+            "default_library": default_library,
+            "library_override": library,
+            "requested_kT_MeV": kT,
+            "components": tuple(selections),
+        }
+        return resolved
 
     def __repr__(self) -> str:
         fields = [f"id={self._id}"]
@@ -4428,7 +4533,8 @@ class Model:
                  name: Optional[str] = None,
                  universe: Union[int, 'Universe'] = 0,
                  fill: Optional[Union[int, Universe]] = None,
-                 importance: Optional[Mapping[str, float]] = None) -> Cell:
+                 importance: Optional[Mapping[str, float]] = None,
+                 temperature: Optional[float] = None) -> Cell:
         """Add a cell to the model.
 
         Pushes the cell to the C backend immediately.
@@ -4446,6 +4552,7 @@ class Model:
                 (or None for no fill).
             importance: Mapping of particle name to MCNP importance, e.g.
                 ``{'neutron': 1.0, 'photon': 0.0}``.
+            temperature: Optional cell temperature in Kelvin.
 
         Returns:
             Cell wrapper for the created cell.
@@ -4454,6 +4561,10 @@ class Model:
             raise ValueError(
                 f"density_unit must be 'g/cm3' or 'atoms/b-cm', got {density_unit!r}"
             )
+        if temperature is not None:
+            temperature = float(temperature)
+            if not math.isfinite(temperature) or temperature <= 0.0:
+                raise ValueError("temperature must be finite and positive")
         # Accept a Universe object or universe ID (like material below).
         fill = _coerce_universe_id(fill)
         if not isinstance(universe, int) and hasattr(universe, 'id'):
@@ -4494,6 +4605,8 @@ class Model:
             density=signed_density,
             universe_id=universe
         )
+        if temperature is not None:
+            self._sys.cell_set_temperature(index, temperature)
 
         # Apply mixture if material is a mixture
         if isinstance(material, int) and material != 0 and self._is_mixture(material):
@@ -4525,7 +4638,7 @@ class Model:
         ``cells`` is a non-empty sequence of dictionaries accepted by
         :meth:`add_cell`.  Each dictionary must supply ``region`` and may
         supply ``cell_id``, ``material``, ``density``, ``density_unit``,
-        ``name``, ``fill``, and ``importance``.  The new cells are all placed
+        ``name``, ``fill``, ``importance``, and ``temperature``. The new cells are all placed
         in ``universe``; they are not wrapped in a separate fill universe.
 
         The union of the incoming regions is subtracted from every existing
@@ -4553,7 +4666,7 @@ class Model:
 
         allowed = {
             "region", "cell_id", "material", "density", "density_unit",
-            "name", "fill", "importance", "universe",
+            "name", "fill", "importance", "temperature", "universe",
         }
         self._ensure_sys()
         existing_ids = {self._sys.get_cell_id(i) for i in range(self._sys.cell_count)}

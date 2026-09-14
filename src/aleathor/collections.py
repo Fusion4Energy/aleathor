@@ -20,6 +20,7 @@ import math
 
 if TYPE_CHECKING:
     from .model import Model, Universe
+    from .nucdata import NucMaterial
 
 try:
     import _alea
@@ -136,6 +137,7 @@ class Cell:
         id: Cell ID (MCNP cell number)
         material: Material ID (0 for void)
         density: Material density
+        temperature: Cell temperature in Kelvin, or None
         universe: Universe this cell belongs to
         fill: Universe ID filling this cell (None if not filled)
         region: Python Region object for Python-built cells; imported cells
@@ -208,6 +210,79 @@ class Cell:
         signed = -current_density if value == "g/cm3" else current_density
         self._model._sys.cell_set_density(self._index, signed)
         self._invalidate_cache()
+
+    @property
+    def temperature(self) -> Optional[float]:
+        """Cell temperature in Kelvin, or ``None`` when it is not set."""
+        return self._get_info().get('temperature')
+
+    @temperature.setter
+    def temperature(self, value: Optional[float]) -> None:
+        self._model._ensure_sys()
+        if value is None:
+            self._model._sys.cell_clear_temperature(self._index)
+        else:
+            value = float(value)
+            if not math.isfinite(value) or value <= 0.0:
+                raise ValueError("temperature must be finite and positive")
+            self._model._sys.cell_set_temperature(self._index, value)
+        self._invalidate_cache()
+
+    @property
+    def has_temperature(self) -> bool:
+        """Whether a cell temperature was explicitly set."""
+        return bool(self._get_info().get('has_temperature', False))
+
+    def nuclear(self, xsdir, *, default_library=None, library=None,
+                kT=None) -> 'NucMaterial':
+        """Resolve this cell's local material for nuclear-data calculations.
+
+        The cell density overrides the reusable material's density. When
+        ``kT`` is omitted, an explicitly set cell temperature is converted
+        from Kelvin to kT in MeV. If the cell has no temperature, the ACE
+        tables selected by the composition/library suffix are used unchanged.
+
+        Args:
+            xsdir: An ``XsDir`` or path to an ACE cross-section directory.
+            default_library: Library suffix for composition entries without
+                an explicit suffix.
+            library: Explicit library suffix override for every nuclide in
+                the material, such as ``".32c"`` when an imported model
+                contains references to another evaluation.
+            kT: Optional explicit temperature override in MeV.
+        """
+        if self.is_void:
+            raise ValueError(f"cell {self.id} is void and has no nuclear material")
+        if self.is_filled:
+            raise ValueError(
+                f"cell {self.id} is filled by a universe and does not define "
+                "one local nuclear material")
+        if self._model._is_mixture(self.material):
+            raise ValueError(
+                f"cell {self.id} uses material mixture {self.material}, which "
+                "cannot yet be resolved as one NucMaterial")
+
+        from .nucdata import BOLTZMANN_MEV_PER_K
+
+        if kT is None and self.temperature is not None:
+            kT = self.temperature * BOLTZMANN_MEV_PER_K
+        material = self._model.get_material(self.material)
+        options = {"default_library": default_library, "kT": kT}
+        if library is not None:
+            options["library"] = library
+        if self.density > 0.0:
+            options.update(density=self.density,
+                           density_unit=self.density_unit)
+        resolved = material.nuclear(xsdir, **options)
+        resolved._provenance.update({
+            "source": "cell",
+            "cell_id": self.id,
+            "cell_density": self.density,
+            "cell_density_unit": self.density_unit,
+            "cell_density_fallback": self.density <= 0.0,
+            "cell_temperature_K": self.temperature,
+        })
+        return resolved
 
     @property
     def universe(self) -> int:
@@ -671,6 +746,10 @@ class Cell:
             fields.append(f"density={density:g}")
             unit = "g/cm3" if info.get('is_mass_density', True) else "atoms/b-cm"
             fields.append(f"density_unit={unit!r}")
+
+        temperature = info.get('temperature')
+        if temperature is not None:
+            fields.append(f"temperature={temperature:g}")
 
         fields.append(f"universe={info['universe_id']}")
 

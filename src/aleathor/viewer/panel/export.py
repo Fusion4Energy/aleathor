@@ -25,7 +25,11 @@ from ..config import ViewConfig
 from .config_io import write_json
 from .filtering import apply_filter
 from .geometry import render_size
-from .presentation import axis_labels
+from .presentation import (analytic_boundary_data, arrangement_completion_data,
+                           axis_labels, critical_finding_data, diagnostic_data,
+                           sampled_boundary_data, selected_cell_overlay_data,
+                           selected_component_outline_data,
+                           selected_critical_evidence_data)
 
 
 @dataclass(frozen=True)
@@ -54,7 +58,8 @@ def png_resolution(config: ViewConfig, *, mode: str, maximum_dimension: int,
 
 
 def export_png(render_service, config: ViewConfig, *, filename: str,
-               resolution: Tuple[int, int], write_metadata: bool) -> PNGExport:
+               resolution: Tuple[int, int], write_metadata: bool,
+               diagnostic_context=None) -> PNGExport:
     """Render a committed configuration and write its PNG and optional metadata."""
     from matplotlib import pyplot as plt
     from matplotlib.collections import LineCollection
@@ -81,6 +86,10 @@ def export_png(render_service, config: ViewConfig, *, filename: str,
             axes.add_collection(LineCollection(
                 line_array - (center_u, center_v),
                 colors=foreground, linewidths=0.6, zorder=2))
+        if diagnostic_context:
+            _draw_diagnostic_overlays(
+                axes, result, render_service, diagnostic_context,
+                offset=(center_u, center_v))
         axes.set_xlim(bounds[:2])
         axes.set_ylim(bounds[2:])
         axes.set_xlabel(axis_labels(config.plane)[0], color=foreground)
@@ -98,9 +107,151 @@ def export_png(render_service, config: ViewConfig, *, filename: str,
         metadata = config.to_dict()
         metadata["export"] = {
             "filename": filename, "resolution": resolution, "background": "White",
+            "diagnostic_layers": bool(diagnostic_context),
+            "diagnostic_check_id": (
+                diagnostic_context.get("check_id") if diagnostic_context else None),
         }
         write_json(metadata_filename, metadata)
     return PNGExport(filename, resolution, metadata_filename)
+
+
+def _draw_diagnostic_overlays(axes, result, render_service, context, *, offset):
+    """Draw retained diagnostic evidence without rerunning a diagnostic check."""
+    from matplotlib.collections import LineCollection
+    from matplotlib.patches import Rectangle
+
+    ox, oy = offset
+
+    def lines(data, *, width_scale=1.0, zorder=5):
+        segments, colors, widths = [], [], []
+        for xs, ys, color, width in zip(
+                data.get("xs", ()), data.get("ys", ()),
+                data.get("color", ()), data.get("width", ())):
+            segments.append([(float(x) - ox, float(y) - oy)
+                             for x, y in zip(xs, ys)])
+            colors.append(color)
+            widths.append(float(width) * width_scale)
+        if segments:
+            axes.add_collection(LineCollection(
+                segments, colors=colors, linewidths=widths,
+                linestyles=":", zorder=zorder))
+
+    def markers(data, *, zorder=6):
+        marker_names = {
+            "triangle": "^", "diamond": "D", "x": "x", "circle": "o"}
+        for x, y, color, marker in zip(
+                data.get("x", ()), data.get("y", ()),
+                data.get("color", ()), data.get("marker", ())):
+            matplotlib_marker = marker_names.get(marker, "o")
+            style = ({"color": color} if matplotlib_marker == "x" else
+                     {"c": [color], "edgecolors": "white"})
+            axes.scatter(
+                [float(x) - ox], [float(y) - oy],
+                marker=matplotlib_marker, s=54, linewidths=1.4,
+                zorder=zorder, **style)
+
+    finding_filter = context.get("finding_filter", "All")
+    transition_report = context.get("transition_report")
+    lines(analytic_boundary_data(
+        transition_report, finding_filter=finding_filter))
+    marker_data = diagnostic_data(
+        context.get("report"), context.get("grid"),
+        deep_report=context.get("deep_report"),
+        deep_grid=context.get("deep_grid"), finding_filter=finding_filter)
+    markers(marker_data["markers"])
+    markers(critical_finding_data(
+        transition_report, finding_filter=finding_filter))
+
+    selected = selected_critical_evidence_data(
+        transition_report, int(context.get("selected_critical_index", -1)),
+        context.get("plane"), display_span=max(
+            abs(result.extent[1] - result.extent[0]),
+            abs(result.extent[3] - result.extent[2])))
+    lines(selected["boundary"], width_scale=1.35, zorder=7)
+
+    if context.get("show_advanced", False):
+        lines(sampled_boundary_data(
+            context.get("report"), context.get("grid"),
+            deep_report=context.get("deep_report"),
+            deep_grid=context.get("deep_grid"), finding_filter=finding_filter),
+            width_scale=0.85, zorder=4)
+    unchecked = marker_data["provisional"] if context.get(
+        "show_unchecked", False) else {}
+    for left, right, bottom, top in zip(
+            unchecked.get("left", ()), unchecked.get("right", ()),
+            unchecked.get("bottom", ()), unchecked.get("top", ())):
+        axes.add_patch(Rectangle(
+            (float(left) - ox, float(bottom) - oy),
+            float(right) - float(left), float(top) - float(bottom),
+            facecolor="#78909c", edgecolor="#546e7a", alpha=0.12,
+            hatch="///", linewidth=0.8, zorder=3))
+    if not context.get("show_advanced", False):
+        return
+    completion = arrangement_completion_data(transition_report)
+    for left, right, bottom, top, color, alpha in zip(
+            completion.get("left", ()), completion.get("right", ()),
+            completion.get("bottom", ()), completion.get("top", ()),
+            completion.get("color", ()), completion.get("alpha", ())):
+        axes.add_patch(Rectangle(
+            (float(left) - ox, float(bottom) - oy),
+            float(right) - float(left), float(top) - float(bottom),
+            facecolor=color, edgecolor=color, alpha=float(alpha),
+            linewidth=0.8, zorder=3))
+
+    for left, right, bottom, top in zip(
+            selected["tile"].get("left", ()), selected["tile"].get("right", ()),
+            selected["tile"].get("bottom", ()), selected["tile"].get("top", ())):
+        axes.add_patch(Rectangle(
+            (float(left) - ox, float(bottom) - oy),
+            float(right) - float(left), float(top) - float(bottom),
+            fill=False, edgecolor="#fb8c00", linestyle="--",
+            linewidth=1.8, zorder=7))
+
+    findings = list((transition_report or {}).get("critical_findings", ()))
+    selected_index = int(context.get("selected_critical_index", -1))
+    finding = (findings[selected_index]
+               if 0 <= selected_index < len(findings) else None)
+    grid = (render_service.cache.get(result.grid_ref)
+            if result.grid_ref is not None else None)
+    cell_overlay = selected_cell_overlay_data(result, grid, finding)
+    if cell_overlay.get("image"):
+        axes.imshow(
+            cell_overlay["image"][0], origin="lower",
+            extent=(result.extent[0] - ox, result.extent[1] - ox,
+                    result.extent[2] - oy, result.extent[3] - oy),
+            interpolation="nearest", aspect="equal", zorder=3)
+    component = selected_component_outline_data(
+        context.get("report"), context.get("grid"),
+        int(context.get("selected_component_index", -1)))
+    for left, right, bottom, top, color in zip(
+            component.get("left", ()), component.get("right", ()),
+            component.get("bottom", ()), component.get("top", ()),
+            component.get("color", ())):
+        axes.add_patch(Rectangle(
+            (float(left) - ox, float(bottom) - oy),
+            float(right) - float(left), float(top) - float(bottom),
+            fill=False, edgecolor=color, linewidth=2.0, zorder=7))
+    for name in ("probe", "direction"):
+        data = selected[name]
+        for x0, y0, x1, y1 in zip(
+                data.get("x0", ()), data.get("y0", ()),
+                data.get("x1", ()), data.get("y1", ())):
+            axes.plot(
+                [float(x0) - ox, float(x1) - ox],
+                [float(y0) - oy, float(y1) - oy],
+                color="#fb8c00", linestyle=":" if name == "direction" else "-",
+                linewidth=1.8, zorder=8)
+    for name, marker, size in (("probe_points", "o", 36),
+                               ("witness", "*", 100)):
+        source = selected[name]
+        colors = source.get("color", ())
+        for index, (x, y) in enumerate(zip(
+                source.get("x", ()), source.get("y", ()))):
+            color = colors[index] if index < len(colors) else "#fb8c00"
+            axes.scatter(
+                [float(x) - ox], [float(y) - oy], color=color,
+                marker=marker, s=size, edgecolors="white",
+                linewidths=1.2, zorder=9)
 
 
 def export_selection_csv(selections, filename: str) -> int:

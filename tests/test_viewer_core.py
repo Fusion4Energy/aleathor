@@ -949,6 +949,51 @@ def test_panel_png_export_uses_explicit_view_config(simple_model, tmp_path):
     assert (tmp_path / "slice.json").exists()
 
 
+def test_panel_png_export_can_include_retained_diagnostic_layers(
+        simple_model, tmp_path, monkeypatch):
+    import json
+
+    from matplotlib.figure import Figure
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.export import export_png
+    from aleathor.viewer.config import ViewConfig
+
+    viewer = SliceViewer(simple_model, pixel_size=(8, 6))
+    config = ViewConfig.from_viewer(viewer)
+    finding = {
+        "category": "transition", "subtype": "non_adjacent_transition",
+        "complete": True, "uv": (0.0, 0.0), "universe_id": 0,
+        "current_cell_id": 1, "after_cell_id": 2,
+        "source_surface_id": 3,
+        "probe_direction": (1.0, 0.0, 0.0), "probe_radius": 0.1,
+        "boundary_pieces": [{
+            "surface_id": 3,
+            "uv_points": ((-0.5, 0.0), (0.5, 0.0)),
+        }],
+    }
+    observed = []
+
+    def inspect_figure(figure, *args, **kwargs):
+        observed.append(len(figure.axes[0].collections))
+
+    monkeypatch.setattr(Figure, "savefig", inspect_figure)
+    filename = tmp_path / "diagnostic.png"
+    export_png(
+        viewer.render_service, config, filename=str(filename),
+        resolution=(16, 12), write_metadata=True,
+        diagnostic_context={
+            "check_id": "check-7", "transition_report": {
+                "critical_findings": [finding]},
+            "selected_critical_index": 0, "selected_component_index": -1,
+            "plane": viewer.plane, "show_advanced": True,
+        })
+
+    metadata = json.loads((tmp_path / "diagnostic.json").read_text())
+    assert observed and observed[0] >= 4
+    assert metadata["export"]["diagnostic_layers"] is True
+    assert metadata["export"]["diagnostic_check_id"] == "check-7"
+
+
 def test_viewer_refresh_updates_active_panel_component(simple_model):
     from aleathor.viewer import SliceViewer
 
@@ -1107,6 +1152,50 @@ def test_panel_diagnostic_boundaries_trace_retained_sampled_components():
     assert set(confirmed["component_index"]) == {0}
 
 
+def test_panel_diagnostic_boundary_types_are_independent_and_group_all_samples():
+    from aleathor.viewer.panel.presentation import (
+        analytic_boundary_data, sampled_boundary_data)
+
+    base = {
+        "category": "transition", "subtype": "non_adjacent_transition",
+        "complete": True, "universe_id": 4, "current_cell_id": 7,
+        "after_cell_id": 8, "source_surface_id": 9,
+        "source_occurrence_key": 21,
+    }
+    first = dict(base, uv=(1.0, 1.5), point_index=0,
+                 boundary_pieces=[{
+                     "surface_id": 9,
+                     "uv_points": ((1.0, 1.5), (2.0, 1.5)),
+                 }])
+    repeated_piece = dict(base, uv=(1.1, 1.5), point_index=1,
+                          boundary_pieces=first["boundary_pieces"])
+    second_piece = dict(base, uv=(2.5, 1.5), point_index=2,
+                        boundary_pieces=[{
+                            "surface_id": 9,
+                            "uv_points": ((2.0, 1.5), (3.0, 1.5)),
+                        }])
+
+    analytic = analytic_boundary_data({
+        "critical_findings": [first, repeated_piece, second_piece]})
+    sampled = sampled_boundary_data(None, None)
+
+    assert sampled["xs"] == []
+    assert analytic["xs"] == [[1.0, 2.0], [2.0, 3.0]]
+    assert analytic["finding_indices"] == [(0, 1, 2), (0, 1, 2)]
+    assert analytic["sample_indices"] == [(0, 1), (2,)]
+    assert all("NULL boundary" in label for label in analytic["label"])
+
+
+def test_panel_diagnostic_display_labels_are_subtype_specific():
+    from aleathor.viewer.panel.presentation import diagnostic_display_label
+
+    assert diagnostic_display_label("non_adjacent_transition") == "NULL"
+    assert diagnostic_display_label("forward_reverse_ray_disagreement") == \
+        "Ray trace inconsistency"
+    assert diagnostic_display_label("unexpected_transition") == \
+        "Unexpected transition"
+
+
 def test_selected_component_outline_uses_retained_pixel_extent_only():
     from aleathor.viewer.panel.presentation import selected_component_outline_data
 
@@ -1188,7 +1277,7 @@ def test_panel_critical_findings_are_boundary_markers_with_exact_details():
     assert "2 exact witnesses" in data["label"][0]
 
     text = critical_finding_text(finding)
-    assert "non adjacent transition" in text
+    assert "NULL" in text
     assert "Universe:** U167" in text
     assert "Transition:** C139259 → C140583" in text
     assert "S140476 / S140476" in text
@@ -1468,6 +1557,25 @@ def test_bokeh_diagnostic_navigator_selection_and_focus_are_presentation_only(
     plot = BokehSlicePlot(session)
     plot.show()
     original_bounds = session.committed_config.bounds
+
+    assert plot.diagnostic_boundary_renderer.visible
+    assert plot.diagnostic_renderer.visible
+    assert plot.critical_diagnostic_renderer.visible
+    assert not plot.sampled_boundary_renderer.visible
+    assert not plot.provisional_renderer.visible
+    assert not plot.arrangement_completion_renderer.visible
+    assert not any(renderer.visible
+                   for renderer in plot.advanced_evidence_renderers)
+    plot.set_all_diagnostics_visible(True)
+    assert plot.sampled_boundary_renderer.visible
+    assert not plot.provisional_renderer.visible
+    assert plot.arrangement_completion_renderer.visible
+    assert all(renderer.visible
+               for renderer in plot.advanced_evidence_renderers)
+    plot.set_all_diagnostics_visible(False)
+    plot.set_unchecked_areas_visible(True)
+    assert plot.provisional_renderer.visible
+    assert not plot.arrangement_completion_renderer.visible
 
     session.select_diagnostic_result("coverage", 0, focus=False)
     plot.sync_diagnostic_selection()
@@ -1750,11 +1858,11 @@ def test_session_rechecks_selected_critical_finding_in_its_local_universe():
     assert confirmation["complete"] is True
     assert "Focused recheck:" in session.diagnostic_detail_text
     assert "Matches retained classification:** yes" in session.diagnostic_detail_text
-    assert "Focused transition check: non_adjacent_transition" in session.status_text
+    assert "Focused transition check: NULL" in session.status_text
     assert check.review_annotations
     assert len(check.followups) == 1
     assert check.followups[0].kind == "witness_recheck"
-    assert "non_adjacent_transition" in check.followups[0].summary
+    assert "NULL" in check.followups[0].summary
     assert "Follow-up history" in session.diagnostic_followup_text
     assert "confirmation" not in retained
 

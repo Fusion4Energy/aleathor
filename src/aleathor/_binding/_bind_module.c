@@ -488,6 +488,7 @@ PyMODINIT_FUNC PyInit__alea(void) {
     if (PyType_Ready(&AleaTHORVoidResultType) < 0) return NULL;
     if (PyType_Ready(&AleaTHORXsDirType) < 0) return NULL;
     if (PyType_Ready(&AleaTHORNuclideType) < 0) return NULL;
+    if (PyType_Ready(&AleaTHORThermalType) < 0) return NULL;
     if (PyType_Ready(&AleaTHORNucMaterialType) < 0) return NULL;
     if (PyType_Ready(&AleaTHORMultigroupType) < 0) return NULL;
 
@@ -521,6 +522,13 @@ PyMODINIT_FUNC PyInit__alea(void) {
     Py_INCREF(&AleaTHORNuclideType);
     if (PyModule_AddObject(m, "Nuclide", (PyObject*)&AleaTHORNuclideType) < 0) {
         Py_DECREF(&AleaTHORNuclideType);
+        Py_DECREF(m);
+        return NULL;
+    }
+
+    Py_INCREF(&AleaTHORThermalType);
+    if (PyModule_AddObject(m, "ThermalScattering", (PyObject*)&AleaTHORThermalType) < 0) {
+        Py_DECREF(&AleaTHORThermalType);
         Py_DECREF(m);
         return NULL;
     }

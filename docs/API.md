@@ -1657,6 +1657,341 @@ region.get_surfaces()        # Set of all referenced surfaces
 
 ---
 
+## Nuclear photon-production responses
+
+The optional nuclear-data workflow uses continuous-energy neutron ACE tables
+with decoded photon-production data:
+
+```python
+import numpy as np
+from aleathor.nucdata import XsDir, Nuclide, NucMaterial
+
+xsdir = XsDir("/path/to/xsdir")
+iron = Nuclide(xsdir, "26056.32c")
+steel = NucMaterial().add(iron, number_density=0.08)
+
+neutron_energies = np.geomspace(1e-3, 20.0, 200)  # MeV
+curve = steel.photon_window_response(
+    neutron_energies,
+    photon_window=(0.9, 1.1),
+    samples_per_channel=4096,
+    seed=17,
+)
+curve.plot()
+```
+
+When the composition already exists as a model `Material`, resolve it directly
+instead of rebuilding the nuclide mixture by hand:
+
+```python
+steel = model.add_material(1, name="Steel", density=7.8)
+steel.add_element(26, 0.70)
+steel.add_element(24, 0.18)
+steel.add_element(28, 0.12)
+steel.weight_fractions = True
+
+nuclear_steel = steel.nuclear(
+    xsdir,
+    default_library=".32c",
+    kT=5.17e-8,  # MeV (about 600 K)
+)
+curve = nuclear_steel.photon_window_response(
+    neutron_energies,
+    photon_window=(0.9, 1.1),
+)
+```
+
+`Material.nuclear()` accepts the same `density`, `density_unit`, and
+`default_library` resolution options as `Material.plot_xs()`. Library suffixes
+are accepted with or without the leading dot and are normalized internally.
+`default_library` fills only composition entries that do not already name a
+library. Use the explicit `library` override when an imported model refers to
+a different evaluation than the supplied xsdir:
+
+```python
+# The imported material may contain entries such as 13027.31c.
+# Resolve every isotope with the FENDL-3.2c tables in this xsdir.
+nuclear_first_wall = first_wall.nuclear(xsdir, library=".32c")
+```
+
+If a stored table cannot be found, the exception reports the complete table
+name and suggests the override when a default was supplied. Its optional
+`kT` is always in MeV. For every nuclide, the directory selects evaluated
+tables bracketing that temperature and libalea forms a correlated temperature
+mixture. It does not extrapolate beyond the available evaluations. Correlating
+the two tables is important in the unresolved-resonance region: both tables
+use the same probability-table quantile during an evaluation.
+
+The temperature-selection primitives are also available directly:
+
+```python
+entry = xsdir.find_temperature("26056.80c", kT=2.53e-8,
+                               abs_tolerance=1e-10)
+bracket = xsdir.find_temperature_bracket("26056.80c", kT=5.17e-8)
+
+iron_low = Nuclide(xsdir, bracket["lower"]["zaid"])
+iron_high = Nuclide(xsdir, bracket["upper"]["zaid"])
+steel = NucMaterial().add_temperature_mix(
+    iron_low, iron_high, bracket["upper_fraction"], number_density=0.08)
+```
+
+Use `add_temperature_mix()` instead of two independently weighted `add()`
+calls so unresolved-resonance sampling remains correlated. In-place
+`Nuclide.doppler_broaden()` rejects data containing URR probability tables,
+because broadening only the pointwise cross sections would produce inconsistent
+temperature data.
+
+The returned `NucMaterial` has explicit ACE nuclides and number densities and
+is independent of the geometry model.
+
+Cells carry their local density and may carry an explicit temperature in
+Kelvin. `Cell.nuclear()` uses both automatically:
+
+```python
+first_wall = model.add_cell(
+    region=first_wall_region,
+    material=steel,
+    density=7.8,
+    temperature=600.0,  # K
+)
+nuclear_first_wall = first_wall.nuclear(xsdir, default_library=".32c")
+```
+
+The cell temperature is converted to kT in MeV before selecting evaluated
+tables. An explicit `cell.nuclear(..., kT=...)` overrides it. If no cell
+temperature is set, the library tables named by the material are used without
+temperature interpolation. `cell.temperature = None` clears the value.
+
+`curve.values` is the macroscopic production response in cm⁻¹: expected
+photons in the selected window per centimetre of neutron path. The
+`curve.yield_per_collision` property divides by the material's total
+macroscopic cross section. It is an expected photon count and may exceed one;
+it is not the probability that at least one matching photon is emitted.
+
+Use multiple photon bins to construct a response matrix and fold it with a
+local differential neutron flux:
+
+```python
+response = steel.photon_response(
+    neutron_energies,
+    photon_edges=np.linspace(0.0, 20.0, 201),
+)
+source = response.fold(local_flux)  # local_flux: n/cm²/s/MeV
+source.rates                       # photons/cm³/s in each photon bin
+```
+
+`response.production_total` contains the aggregate response published in the
+ACE table, while `response.accounted_total` is the sum of channels with decoded
+spectra. `response.channels_complete` uses a native-grid audit, so harmless
+off-grid interpolation differences do not imply missing channels. The largest
+difference on the requested grid is available as
+`response.maximum_requested_grid_relative_difference`. A failed native audit is
+rejected unless `allow_partial=True` is requested explicitly. Use
+`nuclide.photon_production_audit()` for the detailed microscopic audit report.
+
+The estimator samples outgoing photon distributions separately for each active
+channel and weights them by their exact production response. Its
+`standard_error` reports sampling error only; it does not represent uncertainty
+in the evaluated nuclear data. The same seed produces deterministic results.
+
+### Which reactions produce the photons?
+
+Use the high-level contributor report for a ranked, human-readable answer. At
+one incident energy, only the energy and photon window are needed:
+
+```python
+report = steel.photon_contributors(
+    14.1,
+    photon_window=(0.9, 1.1),  # MeV
+)
+print(report)                  # ranked nuclide + reaction table
+report.plot()                  # leading contributions with sampling errors
+```
+
+For a distributed neutron field, provide the matching differential flux. The
+ranking is then based on the folded photon source rather than on an arbitrary
+point of the neutron grid:
+
+```python
+report = steel.photon_contributors(
+    neutron_energies,
+    photon_window=(0.9, 1.1),
+    neutron_flux=local_flux,   # n/cm²/s/MeV
+)
+report                         # rich table in a notebook
+report.to_dicts()              # plain records for pandas or serialization
+```
+
+The default groups channels by nuclide and parent neutron reaction. Set
+`group_by="nuclide"` for a composition-level view or `group_by="channel"` for
+the detailed ACE production channels. Each row reports its absolute
+contribution, Monte Carlo standard error, fractional share, MT number, and a
+readable reaction label such as `radiative capture (n,γ)` or
+`inelastic level 4`.
+
+See `examples/17_neutron_to_photon_response.ipynb` for a complete workflow and
+normalization discussion.
+
+### Inspecting decoded nuclear data
+
+The core API also exposes read-only quantities that do not require a neutron
+spectrum or geometry integration:
+
+```python
+audit = nuclear_first_wall.audit([16, 102])
+audit.reaction_availability
+audit.response_availability
+audit.capability_coverage
+audit.components[0]["capability_report"]
+
+u235.nu_bar(14.1)          # total neutrons per fission
+u235.prompt_nu_bar(14.1)   # prompt component
+u235.delayed_nu_bar(14.1)  # delayed component, or zero if unavailable
+
+capture = nuclear_first_wall.macroscopic_xs(102, neutron_energies)
+alpha = nuclear_first_wall.particle_production_xs("alpha", neutron_energies)
+heating = nuclear_first_wall.heating_response(neutron_energies)
+damage = nuclear_first_wall.damage_energy_response(neutron_energies)
+```
+
+Availability uses `present_in_all`, `present_in_some`, or `present_in_none`.
+These labels describe which constituent nuclide tables contain the data; they
+do not grade the evaluation. For example, fission being present in uranium but
+not oxygen is the expected `present_in_some` result. MT 201--207, MT 301, and
+MT 444 appear under `response_availability`, not `reaction_availability`,
+because they are derived production or energy-weighted responses rather than
+mutually exclusive collision reactions.
+
+`capture` and `alpha` have units of cm⁻¹. Particle-production values are
+expected emitted particles per unit neutron path, not probabilities for a
+mutually exclusive collision. `heating` and `damage` are energy-weighted
+responses in MeV/cm. These methods only evaluate curves: applying a flux,
+integrating energy or volume, and choosing normalization remain the caller's
+responsibility.
+
+Thermal scattering tables can be inspected independently:
+
+```python
+from aleathor.nucdata import ThermalScattering
+
+water_sab = ThermalScattering(xsdir, "lwtr.20t")
+water_sab.temperature_K
+sigma = water_sab.xs_values("total", thermal_neutron_energies)  # barns
+```
+
+This does not automatically associate the S(alpha,beta) table with a material;
+it is a read-only view of the evaluated table.
+
+## Experimental workflows
+
+Spectrum containers, engineering analyses, and detector response folding live
+under `aleathor.experimental`. These APIs are under development and may change
+without compatibility guarantees. They are no longer exported from the
+top-level `aleathor` namespace. The former `aleathor.spectra`,
+`aleathor.responses`, and `aleathor.detectors` imports move to the corresponding
+`aleathor.experimental` submodules.
+
+Core nuclear data, `Material.nuclear()`, `Cell.nuclear()`, direct response
+curves, and the neutron-to-photon response APIs remain in their existing
+locations. `NucMaterial.analyze()` is the convenience bridge into the
+experimental spectrum-folding workflow.
+
+Use `nuclear_material.macroscopic_xs(102, neutron_energies)` for the macroscopic
+capture cross section: `.values` contains cm⁻¹, `.energies` contains MeV, and
+`.components` retains nuclide contributions. No flux is applied. This method
+replaces the former material-level `reaction_response()` name.
+
+### Reaction rates, heating, and material comparisons
+
+Use a typed spectrum to state whether values are pointwise differential flux,
+group integrals, or discrete lines. Internal energies are MeV; when
+`energy_unit="eV"` or `"keV"` is supplied, differential values are understood
+per that input energy unit and converted consistently.
+
+```python
+from aleathor.experimental import NeutronSpectrum, Reaction, compare_materials
+
+flux = NeutronSpectrum.pointwise(
+    neutron_energy,
+    differential_flux,  # n/cm²/s/MeV because the default energy unit is MeV
+)
+analysis = nuclear_first_wall.analyze(flux)
+
+audit = nuclear_first_wall.audit([16, 102])
+audit.reaction_availability  # {16: "present_in_all", 102: "present_in_all"}
+nuclear_first_wall.provenance         # density, temperature, and ACE selections
+
+capture = analysis.reaction_rate(102)
+capture.value                         # reactions/cm³/s
+capture.contributor_records(group_by="isotope")
+capture.spectral_contributions().plot(per="lethargy")
+
+rates = analysis.reaction_rates([Reaction(16), Reaction(102)])
+heating = analysis.heating()
+heating.value_W_cm3
+
+comparison = compare_materials(
+    {"EUROFER": eurofer, "316L": steel316},
+    spectrum=flux,
+    responses=[16, 102],
+)
+comparison.ratios(reference="EUROFER")
+```
+
+These calculations use the same prescribed local flux for every material.
+They do not calculate how replacing a material changes the transported neutron
+spectrum. Group-integrated neutron spectra are represented explicitly but need
+a compatible collapsed response; pointwise cross sections are not silently
+treated as group averages. The audit reports requested reactions as
+`"supported"`, `"partial"`, or `"absent"` across the selected tables. A
+reaction absent from every material component raises during rate evaluation;
+it is not silently reported as a zero rate.
+
+### Detector response folding
+
+A detector response matrix maps incident particle energy to measured-energy
+bins. Its rows are incident energies and its columns are measured bins:
+
+```python
+from aleathor.experimental import IncidentSpectrum, ResponseMatrix
+
+detector = ResponseMatrix(
+    incident_energies=photon_energy,       # MeV
+    measured_edges=pulse_height_edges,     # MeV
+    values=response_matrix,                # counts per incident photon
+    particle="photon",
+)
+incident = IncidentSpectrum.pointwise(
+    photon_energy,
+    photons_at_detector,                   # photons/s/MeV
+)
+prediction = detector.fold(
+    incident,
+    live_time=95.0,
+    real_time=100.0,
+)
+prediction.count_rates
+prediction.expected_counts
+prediction.counts_in_window(0.9, 1.1)      # bin-aligned measured window
+```
+
+`ResponseMatrix` consumes a particle rate crossing the response's reference
+surface. `EffectiveAreaResponse` instead consumes a flux in particles/cm²/s
+and stores response values in cm². This distinction prevents detector area or
+efficiency from being applied twice. Pointwise rates are integrated, group
+rates require exactly matching response groups, and discrete line strengths
+are evaluated without assigning an artificial line width.
+
+`live_time` controls expected counts. `real_time`, when supplied, must be at
+least the live time. `sample_counts(seed=...)` generates an optional Poisson
+observation; the prediction itself remains deterministic. Input covariance and
+independent response-matrix standard errors are propagated to count-rate
+covariance. Matrices can be saved with `to_npz()` and loaded with
+`ResponseMatrix.from_npz()`. The saved schema retains whether the calibration
+is a per-particle response or an effective area.
+
+---
+
 ## Material
 
 ```python

@@ -44,6 +44,7 @@ from .presentation import (catalog_detail, critical_finding_cards_text,
                            diagnostic_component_explanation_text,
                            critical_finding_groups, critical_finding_identity,
                            critical_finding_explanation_text,
+                           diagnostic_display_label,
                            diagnostic_result_catalog,
                            diagnostic_row_contains, diagnostic_summary_text,
                            mcnp_cell_card, mcnp_surface_card, selection_text,
@@ -199,6 +200,10 @@ class SliceSession(param.Parameterized):
     export_width = param.Integer(default=3000, bounds=(1, None))
     export_height = param.Integer(default=3000, bounds=(1, None))
     export_metadata = param.Boolean(default=True)
+    export_diagnostic_overlays = param.Boolean(default=False)
+    diagnostic_overlays_visible = param.Boolean(default=True)
+    diagnostic_advanced_visible = param.Boolean(default=False)
+    diagnostic_unchecked_visible = param.Boolean(default=False)
     filter_mode = param.Selector(default="Cell", objects=["Cell", "Material", "Universe"])
     filter_action = param.Selector(default="Include", objects=["Include", "Exclude"])
     filter_ids = param.String(default="")
@@ -225,7 +230,7 @@ class SliceSession(param.Parameterized):
     diagnostic_focus_bounds = param.Parameter(default=None, precedence=-1)
     diagnostic_focus_revision = param.Integer(default=0, precedence=-1)
     diagnostic_detail_text = param.String(
-        default="Click a coverage diamond or critical boundary cross to inspect its evidence.")
+        default="Click a finding marker or boundary to inspect its evidence.")
     diagnostic_selected_evidence_text = param.String(default="", precedence=-1)
     diagnostic_selected_cards_text = param.String(default="", precedence=-1)
     diagnostic_summary_text = param.String(
@@ -3457,7 +3462,7 @@ class SliceSession(param.Parameterized):
         findings = report.get("critical_findings", ()) if report is not None else ()
         index = self.diagnostic_selected_critical_index
         if index < 0 or index >= len(findings):
-            self.status_text = "Select a critical boundary finding before rechecking it."
+            self.status_text = "Select a geometry finding before rechecking it."
             return
         finding = self._critical_finding_with_context(index)
         required = ("universe_id", "current_cell_id", "primary_surface_id",
@@ -3476,7 +3481,7 @@ class SliceSession(param.Parameterized):
                 max_coverage_hits=64)
             self.diagnostic_critical_confirmation = confirmation
             summary = "Focused transition check: {} · {} · {}.".format(
-                confirmation["kind"],
+                diagnostic_display_label(confirmation["kind"]),
                 "stable" if confirmation.get("stable", False) else "unstable",
                 "complete" if confirmation.get("complete", False) else "incomplete")
             same = all(confirmation.get(name) == finding.get(name) for name in (
@@ -3871,7 +3876,8 @@ class SliceSession(param.Parameterized):
                 width=self.export_width, height=self.export_height)
             exported = export_png(
                 self.viewer.render_service, config, filename=filename, resolution=resolution,
-                write_metadata=self.export_metadata)
+                write_metadata=self.export_metadata,
+                diagnostic_context=self._diagnostic_export_context())
             self.status_text = "Saved {} at {} × {} pixels.".format(
                 exported.filename, *exported.resolution)
         except KeyboardInterrupt:
@@ -3880,6 +3886,26 @@ class SliceSession(param.Parameterized):
             self.status_text = "PNG export failed: {}".format(exc)
         finally:
             self.is_rendering = False
+
+    def _diagnostic_export_context(self):
+        """Snapshot compatible visible evidence for deterministic PNG export."""
+        if (not self.export_diagnostic_overlays or
+                not self.diagnostic_overlays_visible or self.diagnostic_stale):
+            return None
+        return {
+            "check_id": self.diagnostic_active_check_id,
+            "report": self.diagnostic_report,
+            "grid": self.diagnostic_grid,
+            "deep_report": self.deep_diagnostic_report,
+            "deep_grid": self.deep_diagnostic_grid,
+            "transition_report": self.transition_diagnostic_report,
+            "finding_filter": self.diagnostic_finding_filter,
+            "selected_component_index": self.diagnostic_selected_component_index,
+            "selected_critical_index": self.diagnostic_selected_critical_index,
+            "plane": self.viewer.plane,
+            "show_advanced": self.diagnostic_advanced_visible,
+            "show_unchecked": self.diagnostic_unchecked_visible,
+        }
 
     def set_external_result(self, result) -> None:
         """Accept a facade refresh result while retaining presentation filters."""

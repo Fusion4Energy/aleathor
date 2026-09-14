@@ -11,7 +11,7 @@ notebook from either the repository root or the `examples/` directory.
 | `03_cell_mutation.ipynb` | Live cell/material mutation and a parameter study | None |
 | `04_visualization.ipynb` | Axis-aligned and arbitrary slices, views, and traces | None |
 | `05_advanced.ipynb` | Surfaces, volume estimates, mixtures, configuration, and voids | None |
-| `06_nuclear_data.ipynb` | ACE-backed microscopic and macroscopic cross sections | Optional `ALEATHOR_XSDIR` |
+| `06_nuclear_data.ipynb` | ACE table selection, capabilities, fission yields, material responses, thermal scattering, and temperature handling | Optional `ALEATHOR_XSDIR`; optional thermal table |
 | `07_jupyter_viewer.ipynb` | Interactive Panel/Bokeh slice viewer | None |
 | `08_trace_and_trace_many.ipynb` | Hierarchical single and batched ray tracing | None |
 | `09_plot_ray_slice.ipynb` | Ray-traced slices and error overlays | Repository example model |
@@ -20,6 +20,8 @@ notebook from either the repository root or the `examples/` directory.
 | `14_filtering.ipynb` | Declarative `CellCollection` filtering | None |
 | `15_jupyter_geometry_diagnostics.ipynb` | Guided, certifiable 2-D geometry checks | None |
 | `16_lost_particle_analysis.ipynb` | MCNP `outp` parsing and focused lost-particle triage | None |
+| `17_neutron_to_photon_response.ipynb` | Gamma-window responses, ranked reaction contributors, and prompt photon sources from local neutron flux | Optional `ALEATHOR_XSDIR` |
+| `18_engineering_and_detector_analysis.ipynb` | Macroscopic cross sections and photon production folded with plain NumPy flux arrays (thermal, slowing down, and D–T peak); experimental cross-section helper | Local nuclear-data xsdir; optional differential-flux CSV |
 
 The missing numbers 10 and 11 are intentional. Those files were developer
 scratch notebooks: one duplicated the plotting and rendering tutorials using

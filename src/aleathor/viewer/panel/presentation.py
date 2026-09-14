@@ -50,7 +50,7 @@ _LOST_PARTICLE_TITLES = {
     "overlap": "Multiple cells own the same space",
     "undefined_fill": "Undefined filled region",
     "missing_neighbor": "Missing cell across a boundary",
-    "non_adjacent_transition": "Boundary-neighbour mismatch",
+    "non_adjacent_transition": "NULL",
     "valid": "Transition is coherent",
     "surface_chain_corner": "Coincident surfaces at a corner",
     "reported_cell_contains_neither_side": "Reported cell does not match the crossing",
@@ -80,6 +80,17 @@ _LOST_PARTICLE_ACTIONS = {
 def _humanized(value, fallback="Unclassified") -> str:
     text = str(value or "").strip()
     return text.replace("_", " ").capitalize() if text else fallback
+
+
+def diagnostic_display_label(value, fallback="Unclassified") -> str:
+    """Return customer-facing terminology without changing diagnostic IDs."""
+    text = str(value or "").strip()
+    if text == "non_adjacent_transition":
+        return "NULL"
+    if "ray" in text.lower() and any(
+            token in text.lower() for token in ("disagreement", "inconsisten")):
+        return "Ray trace inconsistency"
+    return _humanized(text, fallback)
 
 
 def _lost_particle_priority(group) -> str:
@@ -177,7 +188,7 @@ def lost_particle_summary_text(report) -> str:
         "{records} OUTP occurrence(s): {confirmed} support confirmed geometry "
         "defects, {review} remain uncertain, and {consistent} were not "
         "reproduced in the loaded model.  \n"
-        "Defect evidence: **{non_adjacent} non-adjacent** · **{gaps} gap** · "
+        "Defect evidence: **{non_adjacent} NULL** · **{gaps} gap** · "
         "**{overlaps} overlap**.{source_note}"
     ).format(
         records=int(summary.get("record_count", 0)),
@@ -228,10 +239,11 @@ def lost_particle_group_catalog(report, *, finding_filter="All cases",
         after = group.get("after_cell_id", -1)
         surface = group.get("surface_id")
         universe = group.get("universe_id")
-        subtype = str(group.get("diagnosis_subtype") or group.get("kind") or
-                      "unclassified").replace("_", " ")
+        subtype_id = str(group.get("diagnosis_subtype") or group.get("kind") or
+                         "unclassified")
+        subtype = diagnostic_display_label(subtype_id)
         searchable = " ".join(str(value).lower() for value in (
-            subtype, universe, current, after, surface))
+            subtype_id, subtype, universe, current, after, surface))
         if query and query not in searchable:
             continue
         geometry_error = group.get("geometry_error")
@@ -362,10 +374,10 @@ def lost_particle_group_technical_detail(
     group, record = _lost_particle_selection(report, group_index, record_index)
     if group is None:
         return "No technical evidence is available."
-    subtype = str(group.get("diagnosis_subtype") or group.get("kind") or
-                  "unclassified").replace("_", " ")
+    subtype = diagnostic_display_label(
+        group.get("diagnosis_subtype") or group.get("kind") or "unclassified")
     lines = [
-        "##### {} evidence".format(subtype.title()),
+        "##### {} evidence".format(subtype),
         "**Universe:** `{}` · **Transition:** `{} → {}` · **Surface:** `{}`".format(
             group.get("universe_id", "?"), group.get("current_cell_id", "?"),
             group.get("after_cell_id", "unresolved"), group.get("surface_id", "?")),
@@ -722,11 +734,10 @@ def diagnostic_data(report, grid, *, tile_size=(16, 16),
     return data
 
 
-def diagnostic_boundary_data(report, grid, *, deep_report=None,
-                             deep_grid=None, transition_report=None,
-                             finding_filter="All",
-                             maximum_component_edges=4096,
-                             maximum_lines=20000):
+def sampled_boundary_data(report, grid, *, deep_report=None,
+                          deep_grid=None, finding_filter="All",
+                          maximum_component_edges=4096,
+                          maximum_lines=20000):
     """Trace bounded pixel-edge outlines from retained diagnostic grids.
 
     The outline is an honest boundary of the sampled component, not an
@@ -747,9 +758,31 @@ def diagnostic_boundary_data(report, grid, *, deep_report=None,
             maximum_lines=remaining)
         for key in data:
             data[key].extend(deep[key])
+    return data
+
+
+def analytic_boundary_data(transition_report, *, finding_filter="All",
+                           maximum_lines=20000):
+    """Return retained analytic pieces independently of sampled outlines."""
+    return _critical_boundary_data(
+        transition_report, finding_filter=finding_filter,
+        maximum_lines=maximum_lines)
+
+
+def diagnostic_boundary_data(report, grid, *, deep_report=None,
+                             deep_grid=None, transition_report=None,
+                             finding_filter="All",
+                             maximum_component_edges=4096,
+                             maximum_lines=20000):
+    """Return both boundary types for compatibility with existing callers."""
+    data = sampled_boundary_data(
+        report, grid, deep_report=deep_report, deep_grid=deep_grid,
+        finding_filter=finding_filter,
+        maximum_component_edges=maximum_component_edges,
+        maximum_lines=maximum_lines)
     remaining = max(0, int(maximum_lines) - len(data["xs"]))
     if transition_report is not None and remaining:
-        critical = _critical_boundary_data(
+        critical = analytic_boundary_data(
             transition_report, finding_filter=finding_filter,
             maximum_lines=remaining)
         for key in data:
@@ -762,7 +795,8 @@ def _diagnostic_boundary_data_single(report, grid, *, scope,
                                      maximum_component_edges,
                                      maximum_lines):
     columns = ("xs", "ys", "color", "alpha", "width", "label", "kind",
-               "component_index", "finding_index", "scope", "complete")
+               "component_index", "finding_index", "finding_indices",
+               "sample_indices", "scope", "complete")
     empty = {name: [] for name in columns}
     components = (report or {}).get("components", ())
     required = {"cell_ids", "coverage", "errors", "secondary_cell_ids"}
@@ -870,6 +904,8 @@ def _diagnostic_boundary_data_single(report, grid, *, scope,
             empty["kind"].append(kind)
             empty["component_index"].append(index)
             empty["finding_index"].append(-1)
+            empty["finding_indices"].append(())
+            empty["sample_indices"].append(())
             empty["scope"].append(scope); empty["complete"].append(confirmed)
     return empty
 
@@ -877,7 +913,8 @@ def _diagnostic_boundary_data_single(report, grid, *, scope,
 def _critical_boundary_data(report, *, finding_filter, maximum_lines):
     """Shape retained analytic boundary pieces for grouped critical findings."""
     columns = ("xs", "ys", "color", "alpha", "width", "label", "kind",
-               "component_index", "finding_index", "scope", "complete")
+               "component_index", "finding_index", "finding_indices",
+               "sample_indices", "scope", "complete")
     data = {name: [] for name in columns}
     findings = list((report or {}).get("critical_findings", ()))
     for indices in critical_finding_groups(findings).values():
@@ -888,10 +925,28 @@ def _critical_boundary_data(report, *, finding_filter, maximum_lines):
             continue
         confirmed = kind != "unresolved"
         color = "#d32f2f" if confirmed else "#f9a825"
-        for piece in finding.get("boundary_pieces", ()):
+        retained = {}
+        for sample_index in indices:
+            sample = findings[sample_index]
+            for piece in sample.get("boundary_pieces", ()):
+                points = piece.get("uv_points", ())
+                if len(points) < 2:
+                    continue
+                placement = tuple(
+                    repr(piece.get(name, sample.get(name))) for name in (
+                        "source_occurrence_key", "source_universe_occurrence_key",
+                        "occurrence_key", "universe_occurrence_key",
+                        "placement_path", "transform"))
+                key = (
+                    repr(piece.get("surface_id", sample.get(
+                        "source_surface_id"))), placement,
+                    tuple((float(point[0]), float(point[1])) for point in points))
+                if key in retained:
+                    retained[key][1].append(sample_index)
+                else:
+                    retained[key] = [piece, [sample_index], sample]
+        for piece, sample_indices, sample in retained.values():
             points = piece.get("uv_points", ())
-            if len(points) < 2:
-                continue
             if len(data["xs"]) >= max(1, int(maximum_lines)):
                 return data
             data["xs"].append([float(point[0]) for point in points])
@@ -901,16 +956,18 @@ def _critical_boundary_data(report, *, finding_filter, maximum_lines):
             data["label"].append(
                 "{} {} boundary · U{} · C{} → C{} · S{}".format(
                     "Confirmed" if confirmed else "Unresolved",
-                    str(finding.get("subtype", finding.get(
-                        "category", "transition"))).replace("_", " "),
-                    finding.get("universe_id", "?"),
-                    finding.get("current_cell_id", "?"),
-                    finding.get("after_cell_id", "?"),
-                    piece.get("surface_id", finding.get(
+                    diagnostic_display_label(sample.get(
+                        "subtype", sample.get("category", "transition"))),
+                    sample.get("universe_id", "?"),
+                    sample.get("current_cell_id", "?"),
+                    sample.get("after_cell_id", "?"),
+                    piece.get("surface_id", sample.get(
                         "source_surface_id", "?"))))
             data["kind"].append(kind)
             data["component_index"].append(-1)
             data["finding_index"].append(index)
+            data["finding_indices"].append(tuple(indices))
+            data["sample_indices"].append(tuple(sample_indices))
             data["scope"].append("critical")
             data["complete"].append(confirmed)
     return data
@@ -1001,8 +1058,9 @@ def critical_finding_data(report, *, finding_filter="All"):
         kind = diagnostic_finding_kind(finding)
         if not diagnostic_filter_matches(kind, finding_filter):
             continue
-        category = str(finding.get("category", "inconclusive"))
-        subtype = str(finding.get("subtype", finding.get("kind", "finding")))
+        category = diagnostic_display_label(finding.get("category", "inconclusive"))
+        subtype = diagnostic_display_label(
+            finding.get("subtype", finding.get("kind", "finding")))
         data["x"].append(float(uv[0]))
         data["y"].append(float(uv[1]))
         data["color"].append(DIAGNOSTIC_COLORS[kind])
@@ -1434,7 +1492,7 @@ def diagnostic_summary_text(report, transition_report) -> str:
         verdict = ("**Incomplete screen · a clean verdict is unavailable.** "
                    "Completed evidence remains selectable.")
     summary = (verdict + "  \n" +
-               "Gaps: **{}** · Overlaps: **{}** · Non-adjacent transitions: **{}** · "
+               "Gaps: **{}** · Overlaps: **{}** · NULL transitions: **{}** · "
                "Unresolved: **{}**".format(
                    counts["gap"], counts["overlap"], counts["transition"],
                    counts["unresolved"]))
@@ -1615,7 +1673,9 @@ def _coverage_result_label(kind, universe, cells, component):
 
 def _critical_result_label(kind, finding, count, evidence_groups=1):
     title = {"gap": "Gap", "overlap": "Overlap",
-             "transition": "Non-adjacent", "unresolved": "Unresolved"}[kind]
+             "transition": diagnostic_display_label(finding.get(
+                 "subtype", finding.get("kind", "unexpected_transition"))),
+             "unresolved": "Unresolved"}[kind]
     current = finding.get("current_cell_id", "?")
     after = finding.get("after_cell_id")
     owners = tuple(finding.get("owner_cell_ids", ()) or ())
@@ -1649,7 +1709,7 @@ def diagnostic_row_contains(row, selected):
 def diagnostic_component_text(component) -> str:
     """Format one bounded component without exposing unbounded raw evidence."""
     if component is None:
-        return "Click a coverage diamond or critical boundary cross to inspect its evidence."
+        return "Click a finding marker or boundary to inspect its evidence."
     confirmation = component.get("confirmation", {})
     representative = component.get("representative", {})
     point = representative.get("point")
@@ -1759,7 +1819,8 @@ def critical_finding_explanation_text(finding) -> str:
     complete = bool(finding.get("complete", False)) and kind != "unresolved"
     status = "Confirmed" if complete else "Needs verification"
     title = {"gap": "gap", "overlap": "overlap",
-             "transition": "boundary-neighbour mismatch",
+             "transition": diagnostic_display_label(finding.get(
+                 "subtype", finding.get("kind", "unexpected_transition"))),
              "unresolved": "possible geometry issue"}[kind]
     current = finding.get("current_cell_id", "?")
     after = finding.get("after_cell_id")
@@ -1828,9 +1889,10 @@ def critical_finding_explanation_text(finding) -> str:
 def critical_finding_text(finding, *, confirmation=None) -> str:
     """Format one occurrence-aware critical boundary finding for inspection."""
     if finding is None:
-        return "Click a critical boundary marker to inspect its transition evidence."
+        return "Click a geometry finding marker to inspect its transition evidence."
     category = str(finding.get("category", "inconclusive")).replace("_", " ")
-    subtype = str(finding.get("subtype", finding.get("kind", "finding"))).replace("_", " ")
+    subtype = diagnostic_display_label(
+        finding.get("subtype", finding.get("kind", "finding")))
     source_surface = finding.get("source_surface_id", "?")
     primary_surface = finding.get("primary_surface_id", "?")
     rows = [

@@ -106,7 +106,7 @@ def test_elite_like_defect_reaches_opinionated_viewer_and_receipt(
         session.diagnostic_summary_text
     assert "full 2D arrangement is not yet verified" in \
         session.diagnostic_summary_text
-    assert "Non-adjacent transitions: **1**" in session.diagnostic_summary_text
+    assert "NULL transitions: **1**" in session.diagnostic_summary_text
     assert "clean verdict is unavailable" in session.diagnostic_summary_text
 
     markers = critical_finding_data(transitions)

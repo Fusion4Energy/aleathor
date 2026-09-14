@@ -109,8 +109,16 @@ from .collections import (
 from .nucdata import (
     XsDir,
     Nuclide,
+    ThermalScattering,
     NucMaterial,
+    NuclearDataAudit,
+    MacroscopicResponse,
     Multigroup,
+    PhotonResponse,
+    PhotonResponseCurve,
+    PhotonSourceSpectrum,
+    PhotonContributor,
+    PhotonContributionReport,
     parse_zaid,
     reaction_classify,
 )
@@ -338,8 +346,16 @@ __all__ = [
     # Nuclear data
     'XsDir',
     'Nuclide',
+    'ThermalScattering',
     'NucMaterial',
+    'NuclearDataAudit',
+    'MacroscopicResponse',
     'Multigroup',
+    'PhotonResponse',
+    'PhotonResponseCurve',
+    'PhotonSourceSpectrum',
+    'PhotonContributor',
+    'PhotonContributionReport',
     'parse_zaid',
     'reaction_classify',
     # Viewer

@@ -20,6 +20,8 @@ Current capabilities include:
 - nested universe path queries with `cell_path_at()`
 - ray tracing through cells and materials
 - 2-D slice plotting
+- temperature-aware ACE materials, neutron-to-photon response matrices, and prompt-source folding
+- experimental spectrum-folded reaction rates, heating, attribution, material comparisons, and detector responses under `aleathor.experimental`
 - MCNP, OpenMC, and Serpent export
 
 See [Current Status](docs/STATUS.md) for the detailed state of the codebase.

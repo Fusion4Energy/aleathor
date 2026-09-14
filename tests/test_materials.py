@@ -309,6 +309,25 @@ class TestMaterialCellIntegration:
         cell = model.add_cell(region=-s, material=1, density=10.97)
         assert cell.material == 1
 
+    def test_cell_temperature(self, model):
+        model.add_material(1, name="UO2", density=10.97)
+        sphere = ath.Sphere(0, 0, 0, radius=5)
+        cell = model.add_cell(
+            region=-sphere, material=1, density=10.97, temperature=600.0)
+
+        assert cell.has_temperature
+        assert cell.temperature == pytest.approx(600.0)
+        assert "temperature=600" in repr(cell)
+
+        cell.temperature = 900.0
+        assert cell.temperature == pytest.approx(900.0)
+        cell.temperature = None
+        assert cell.temperature is None
+        assert not cell.has_temperature
+
+        with pytest.raises(ValueError, match="finite and positive"):
+            cell.temperature = 0.0
+
     def test_loaded_model_materials(self):
         """Materials from loaded MCNP models should be queryable."""
         from pathlib import Path

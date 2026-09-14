@@ -17,6 +17,7 @@
 #define PY_SSIZE_T_CLEAN
 #include <Python.h>
 #include <limits.h>
+#include <math.h>
 #include <structmember.h>
 #include <stdint.h>
 #include <string.h>
@@ -182,6 +183,22 @@ static int add_comment_fields(PyObject* dict, const alea_cell_info_t* info) {
         Py_DECREF(val);
     }
     return 0;
+}
+
+/* Add generic cell temperature metadata. Temperature is stored in Kelvin;
+ * None distinguishes an unset value from a physical temperature. */
+static int add_temperature_fields(PyObject* dict,
+                                  const alea_cell_info_t* info) {
+    PyObject* value = info->has_temperature
+        ? PyFloat_FromDouble(info->temperature)
+        : Py_NewRef(Py_None);
+    if (!value) return -1;
+    int rc = PyDict_SetItemString(dict, "temperature", value);
+    Py_DECREF(value);
+    if (rc < 0) return -1;
+    return PyDict_SetItemString(
+        dict, "has_temperature",
+        info->has_temperature ? Py_True : Py_False);
 }
 
 static mcnp_model_t* ensure_mcnp_sidecar(AleaTHORSystemObject* self) {
@@ -392,6 +409,10 @@ static PyMethodDef AleaTHORSystem_methods[] = {
      "Return unique categorical identifiers for deterministic color initialization."},
     {"cell_set_importance", (PyCFunction)AleaTHORSystem_cell_set_importance,
      METH_VARARGS, "cell_set_importance(index, particle, value)"},
+    {"cell_set_temperature", (PyCFunction)AleaTHORSystem_cell_set_temperature,
+     METH_VARARGS, "cell_set_temperature(index, temperature_K)"},
+    {"cell_clear_temperature", (PyCFunction)AleaTHORSystem_cell_clear_temperature,
+     METH_VARARGS, "cell_clear_temperature(index)"},
     {"cell_find", (PyCFunction)AleaTHORSystem_cell_find, METH_VARARGS,
      "cell_find(cell_id) -> int or None\n\nFind cell index by MCNP cell ID. O(1) lookup."},
     {"find_all_cells", (PyCFunction)AleaTHORSystem_find_all_cells, METH_VARARGS,

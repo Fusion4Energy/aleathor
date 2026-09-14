@@ -18,10 +18,11 @@ from __future__ import annotations
 from time import perf_counter
 
 from .geometry import data_aspect
-from .presentation import (arrangement_completion_data, axis_labels,
+from .presentation import (analytic_boundary_data, arrangement_completion_data, axis_labels,
                            contour_data, critical_finding_data,
-                           diagnostic_boundary_data, diagnostic_data,
+                           diagnostic_data,
                            filter_diagnostic_boundary_data, image_data,
+                           sampled_boundary_data,
                            label_data,
                            selected_cell_overlay_data,
                            selected_component_outline_data,
@@ -37,7 +38,7 @@ class BokehSlicePlot:
         self.figure = None
         self.ticker = None
         self.source = self.contours = self.validation = self.diagnostics = self.provisional = None
-        self.diagnostic_boundaries = None
+        self.diagnostic_boundaries = self.sampled_diagnostic_boundaries = None
         self.critical_diagnostics = None
         self.arrangement_completion = None
         self.selected_evidence_witness = self.selected_evidence_probe = None
@@ -55,12 +56,19 @@ class BokehSlicePlot:
         self.diagnostic_renderer = self.provisional_renderer = None
         self.diagnostic_boundary_halo_renderer = None
         self.diagnostic_boundary_renderer = None
+        self.sampled_boundary_halo_renderer = None
+        self.sampled_boundary_renderer = None
         self.critical_diagnostic_renderer = None
         self.arrangement_completion_renderer = None
         self.selected_evidence_renderers = []
+        self.selected_boundary_renderers = []
+        self.advanced_evidence_renderers = []
         self.diagnostic_overlay_renderers = []
         self.diagnostic_context_renderers = []
-        self._all_diagnostics_visible = False
+        self._all_diagnostics_visible = bool(getattr(
+            session, "diagnostic_advanced_visible", False))
+        self._unchecked_areas_visible = bool(getattr(
+            session, "diagnostic_unchecked_visible", False))
         self.selected_cell_overlay_renderer = None
         self.label_renderer = self.surface_label_renderer = self.surface_leader_renderer = None
         self._pane = None
@@ -73,13 +81,17 @@ class BokehSlicePlot:
         self._tick_callback_properties = []
         self._diagnostic_selection_callback = None
         self._diagnostic_boundary_selection_callback = None
+        self._sampled_boundary_selection_callback = None
         self._critical_diagnostic_selection_callback = None
         self._provisional_selection_callback = None
         self._closed = False
         self.display_request = None
-        self._diagnostics_visible = True
+        self._diagnostics_visible = bool(getattr(
+            session, "diagnostic_overlays_visible", True))
         self._diagnostic_boundary_cache = None
         self._diagnostic_boundary_cache_key = None
+        self._sampled_boundary_cache = None
+        self._sampled_boundary_cache_key = None
         self._external_point_data = {
             "x": [], "y": [], "marker": [], "size": [], "color": [],
             "alpha": [], "label": [],
@@ -141,10 +153,13 @@ return Number(offset.toPrecision(12)).toString();
         self.diagnostics = ColumnDataSource(diagnostic["markers"])
         self.provisional = ColumnDataSource(diagnostic["provisional"])
         self.diagnostic_boundaries = ColumnDataSource(self._boundary_data(
+            self.session.transition_diagnostic_report,
+            self.session.diagnostic_finding_filter))
+        self.sampled_diagnostic_boundaries = ColumnDataSource(
+            self._sampled_boundary_data(
             self.session.diagnostic_report, self.session.diagnostic_grid,
             self.session.deep_diagnostic_report,
             self.session.deep_diagnostic_grid,
-            self.session.transition_diagnostic_report,
             self.session.diagnostic_finding_filter))
         self.critical_diagnostics = ColumnDataSource(critical_finding_data(
             self.session.transition_diagnostic_report,
@@ -228,8 +243,10 @@ return Number(offset.toPrecision(12)).toString();
                                                      fill_color="#ff3d3d", fill_alpha=0.42, line_color="#ff3d3d", line_alpha=0.9)
         self.provisional_renderer = self.figure.quad(
             left="left", right="right", bottom="bottom", top="top", source=self.provisional,
-            fill_color="#1e88e5", fill_alpha=0.12, line_color="#1e88e5", line_alpha=0.65,
-            line_dash="dashed")
+            fill_color="#78909c", fill_alpha=0.08,
+            line_color="#546e7a", line_alpha=0.55,
+            line_dash="dashed", hatch_pattern="/", hatch_alpha=0.18,
+            hatch_color="#546e7a")
         self.arrangement_completion_renderer = self.figure.quad(
             left="left", right="right", bottom="bottom", top="top",
             source=self.arrangement_completion,
@@ -256,12 +273,23 @@ return Number(offset.toPrecision(12)).toString();
         self.figure.add_tools(HoverTool(
             renderers=[self.diagnostic_boundary_renderer],
             tooltips=[("Geometry issue boundary", "@label")]))
+        self.sampled_boundary_halo_renderer = self.figure.multi_line(
+            xs="xs", ys="ys", source=self.sampled_diagnostic_boundaries,
+            line_color="white", line_width=4.0, line_alpha=0.7,
+            line_dash="dotted")
+        self.sampled_boundary_renderer = self.figure.multi_line(
+            xs="xs", ys="ys", source=self.sampled_diagnostic_boundaries,
+            line_color="color", line_width="width", line_alpha="alpha",
+            line_dash="dotted")
+        self.figure.add_tools(HoverTool(
+            renderers=[self.sampled_boundary_renderer],
+            tooltips=[("Sampled diagnostic outline", "@label")]))
         self.critical_diagnostic_renderer = self.figure.scatter(
             x="x", y="y", source=self.critical_diagnostics, marker="marker", size=14,
             fill_color="color", fill_alpha=0.15, line_color="color", line_width=3)
         self.figure.add_tools(HoverTool(
             renderers=[self.critical_diagnostic_renderer],
-            tooltips=[("Critical boundary", "@label")]))
+            tooltips=[("Geometry finding", "@label")]))
         tile_renderer = self.figure.quad(
             left="left", right="right", bottom="bottom", top="top",
             source=self.selected_evidence_tile, fill_alpha=0.0,
@@ -305,6 +333,12 @@ return Number(offset.toPrecision(12)).toString();
             component_outline_renderer,
             probe_renderer, direction_renderer, points_renderer,
             witness_renderer, probe_text_renderer]
+        self.selected_boundary_renderers = [
+            selected_boundary_halo_renderer, boundary_renderer]
+        self.advanced_evidence_renderers = [
+            tile_renderer, component_outline_renderer, probe_renderer,
+            direction_renderer, points_renderer, witness_renderer,
+            probe_text_renderer]
         self.figure.add_tools(HoverTool(
             renderers=self.selected_evidence_renderers,
             tooltips=[("Selected evidence", "@label")]))
@@ -314,6 +348,9 @@ return Number(offset.toPrecision(12)).toString();
         self._diagnostic_boundary_selection_callback = self._diagnostic_boundary_selected
         self.diagnostic_boundaries.selected.on_change(
             "indices", self._diagnostic_boundary_selection_callback)
+        self._sampled_boundary_selection_callback = self._sampled_boundary_selected
+        self.sampled_diagnostic_boundaries.selected.on_change(
+            "indices", self._sampled_boundary_selection_callback)
         self._critical_diagnostic_selection_callback = self._critical_diagnostic_selected
         self.critical_diagnostics.selected.on_change(
             "indices", self._critical_diagnostic_selection_callback)
@@ -324,18 +361,21 @@ return Number(offset.toPrecision(12)).toString();
             self.provisional_renderer, self.arrangement_completion_renderer,
             self.diagnostic_boundary_halo_renderer,
             self.diagnostic_boundary_renderer, self.diagnostic_renderer,
+            self.sampled_boundary_halo_renderer,
+            self.sampled_boundary_renderer,
             self.critical_diagnostic_renderer,
             self.selected_cell_overlay_renderer,
             *self.selected_evidence_renderers,
         ]
         self.diagnostic_context_renderers = [
             self.provisional_renderer, self.arrangement_completion_renderer,
-            self.diagnostic_boundary_halo_renderer,
-            self.diagnostic_boundary_renderer, self.diagnostic_renderer,
-            self.critical_diagnostic_renderer,
+            self.sampled_boundary_halo_renderer,
+            self.sampled_boundary_renderer, self.selected_cell_overlay_renderer,
+            *self.advanced_evidence_renderers,
         ]
         for renderer in self.diagnostic_context_renderers:
             renderer.visible = False
+        self.set_diagnostics_visible(self._diagnostics_visible)
         # A small translucent plate keeps IDs legible over both light and dark
         # material colours without hiding much of the underlying geometry.
         self.label_renderer = self.figure.text(
@@ -927,26 +967,37 @@ state.frame = requestAnimationFrame(() => {
         self.diagnostics.data = data["markers"]
         self.provisional.data = data["provisional"]
         self.diagnostic_boundaries.data = self._boundary_data(
-            report, grid, deep_report, deep_grid, transition_report,
-            finding_filter)
+            transition_report, finding_filter)
+        self.sampled_diagnostic_boundaries.data = self._sampled_boundary_data(
+            report, grid, deep_report, deep_grid, finding_filter)
         self.critical_diagnostics.data = critical_finding_data(
             transition_report, finding_filter=finding_filter)
         self.arrangement_completion.data = arrangement_completion_data(
             transition_report)
         self.sync_diagnostic_selection()
 
-    def _boundary_data(self, report, grid, deep_report, deep_grid,
-                       transition_report, finding_filter):
-        """Trace once per retained report, then filter the cached columns."""
-        key = tuple(id(value) for value in (
-            report, grid, deep_report, deep_grid, transition_report))
+    def _boundary_data(self, transition_report, finding_filter):
+        """Shape retained analytic pieces once, then filter without sampling."""
+        key = id(transition_report)
         if key != self._diagnostic_boundary_cache_key:
-            self._diagnostic_boundary_cache = diagnostic_boundary_data(
-                report, grid, deep_report=deep_report, deep_grid=deep_grid,
-                transition_report=transition_report, finding_filter="All")
+            self._diagnostic_boundary_cache = analytic_boundary_data(
+                transition_report, finding_filter="All")
             self._diagnostic_boundary_cache_key = key
         return filter_diagnostic_boundary_data(
             self._diagnostic_boundary_cache, finding_filter)
+
+    def _sampled_boundary_data(self, report, grid, deep_report, deep_grid,
+                               finding_filter):
+        """Trace sampled component outlines independently of analytic pieces."""
+        key = tuple(id(value) for value in (
+            report, grid, deep_report, deep_grid))
+        if key != self._sampled_boundary_cache_key:
+            self._sampled_boundary_cache = sampled_boundary_data(
+                report, grid, deep_report=deep_report, deep_grid=deep_grid,
+                finding_filter="All")
+            self._sampled_boundary_cache_key = key
+        return filter_diagnostic_boundary_data(
+            self._sampled_boundary_cache, finding_filter)
 
     def _diagnostic_selected(self, _attribute, _old, indices):
         """Map a Bokeh marker selection back to the bounded component list."""
@@ -962,14 +1013,10 @@ state.frame = requestAnimationFrame(() => {
             deep=marker_index < len(scopes) and scopes[marker_index] == "deep")
 
     def _diagnostic_boundary_selected(self, _attribute, _old, indices):
-        """Map any selected outline run back to its retained component."""
+        """Map a retained analytic piece to its grouped finding."""
         if self._closed or not indices or self.diagnostic_boundaries is None:
             return
         line_index = int(indices[0])
-        component_indices = self.diagnostic_boundaries.data.get(
-            "component_index", ())
-        if line_index >= len(component_indices):
-            return
         finding_indices = self.diagnostic_boundaries.data.get(
             "finding_index", ())
         if (line_index < len(finding_indices) and
@@ -977,7 +1024,17 @@ state.frame = requestAnimationFrame(() => {
             self.session.select_critical_finding(
                 int(finding_indices[line_index]))
             return
-        scopes = self.diagnostic_boundaries.data.get("scope", ())
+
+    def _sampled_boundary_selected(self, _attribute, _old, indices):
+        """Map a sampled outline run to its retained component."""
+        if self._closed or not indices or self.sampled_diagnostic_boundaries is None:
+            return
+        line_index = int(indices[0])
+        component_indices = self.sampled_diagnostic_boundaries.data.get(
+            "component_index", ())
+        if line_index >= len(component_indices):
+            return
+        scopes = self.sampled_diagnostic_boundaries.data.get("scope", ())
         self.session.select_diagnostic_component(
             int(component_indices[line_index]),
             deep=line_index < len(scopes) and scopes[line_index] == "deep")
@@ -1024,15 +1081,18 @@ state.frame = requestAnimationFrame(() => {
         boundary_components = self.diagnostic_boundaries.data.get(
             "component_index", ())
         boundary_findings = self.diagnostic_boundaries.data.get(
-            "finding_index", ())
-        boundary_scopes = self.diagnostic_boundaries.data.get("scope", ())
+            "finding_indices", ())
         boundary_indices = [
-            index for index, item in enumerate(boundary_components)
-            if ((critical >= 0 and index < len(boundary_findings) and
-                 int(boundary_findings[index]) == critical) or
-                (critical < 0 and int(item) == component and
-                 index < len(boundary_scopes) and
-                 boundary_scopes[index] == "viewport"))]
+            index for index, _item in enumerate(boundary_components)
+            if critical >= 0 and index < len(boundary_findings) and
+            critical in tuple(int(value) for value in boundary_findings[index])]
+        sampled_components = self.sampled_diagnostic_boundaries.data.get(
+            "component_index", ())
+        sampled_scopes = self.sampled_diagnostic_boundaries.data.get("scope", ())
+        sampled_indices = [
+            index for index, item in enumerate(sampled_components)
+            if critical < 0 and int(item) == component and
+            index < len(sampled_scopes) and sampled_scopes[index] == "viewport"]
 
         def apply():
             self.diagnostics.selected.indices = (
@@ -1040,6 +1100,7 @@ state.frame = requestAnimationFrame(() => {
             self.critical_diagnostics.selected.indices = (
                 [critical_index] if critical_index is not None else [])
             self.diagnostic_boundaries.selected.indices = boundary_indices
+            self.sampled_diagnostic_boundaries.selected.indices = sampled_indices
 
         self._deliver(apply)
         self.apply_selected_evidence()
@@ -1053,10 +1114,15 @@ state.frame = requestAnimationFrame(() => {
         def apply():
             for renderer in self.diagnostic_overlay_renderers:
                 if renderer is not None:
-                    renderer.visible = (
-                        self._diagnostics_visible and
-                        (self._all_diagnostics_visible or
-                         renderer not in self.diagnostic_context_renderers))
+                    if renderer is self.provisional_renderer:
+                        renderer.visible = (
+                            self._diagnostics_visible and
+                            self._unchecked_areas_visible)
+                    else:
+                        renderer.visible = (
+                            self._diagnostics_visible and
+                            (self._all_diagnostics_visible or
+                             renderer not in self.diagnostic_context_renderers))
 
         self._deliver(apply)
 
@@ -1066,6 +1132,12 @@ state.frame = requestAnimationFrame(() => {
         if self._closed:
             return
         self.set_diagnostics_visible(self._diagnostics_visible)
+
+    def set_unchecked_areas_visible(self, visible):
+        """Toggle neutral unchecked-area context independently of page maps."""
+        self._unchecked_areas_visible = bool(visible)
+        if not self._closed:
+            self.set_diagnostics_visible(self._diagnostics_visible)
 
     def apply_selected_evidence(self, bounds=None):
         """Publish retained probe geometry for the selected critical finding."""
@@ -1282,6 +1354,10 @@ state.frame = requestAnimationFrame(() => {
             self._diagnostic_boundary_selection_callback)
         self._diagnostic_boundary_selection_callback = None
         remove_selection_callback(
+            self.sampled_diagnostic_boundaries,
+            self._sampled_boundary_selection_callback)
+        self._sampled_boundary_selection_callback = None
+        remove_selection_callback(
             self.critical_diagnostics,
             self._critical_diagnostic_selection_callback)
         self._critical_diagnostic_selection_callback = None
@@ -1293,3 +1369,5 @@ state.frame = requestAnimationFrame(() => {
         self._pane = None
         self._diagnostic_boundary_cache = None
         self._diagnostic_boundary_cache_key = None
+        self._sampled_boundary_cache = None
+        self._sampled_boundary_cache_key = None

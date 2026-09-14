@@ -289,6 +289,38 @@ static PyObject* AleaTHORSystem_cell_set_density(AleaTHORSystemObject* self, PyO
     Py_RETURN_NONE;
 }
 
+static PyObject* AleaTHORSystem_cell_set_temperature(
+        AleaTHORSystemObject* self, PyObject* args) {
+    int cell_index;
+    double temperature_K;
+    if (!PyArg_ParseTuple(args, "id", &cell_index, &temperature_K)) return NULL;
+    if (!self->sys) {
+        PyErr_SetString(PyExc_RuntimeError, "System not initialized");
+        return NULL;
+    }
+    if (alea_cell_set_temperature(self->sys, cell_index, temperature_K) < 0) {
+        PyErr_SetString(PyExc_ValueError,
+                        "temperature must be finite and positive and the cell must exist");
+        return NULL;
+    }
+    Py_RETURN_NONE;
+}
+
+static PyObject* AleaTHORSystem_cell_clear_temperature(
+        AleaTHORSystemObject* self, PyObject* args) {
+    int cell_index;
+    if (!PyArg_ParseTuple(args, "i", &cell_index)) return NULL;
+    if (!self->sys) {
+        PyErr_SetString(PyExc_RuntimeError, "System not initialized");
+        return NULL;
+    }
+    if (alea_cell_clear_temperature(self->sys, cell_index) < 0) {
+        PyErr_Format(PyExc_IndexError, "Cell index %d out of range", cell_index);
+        return NULL;
+    }
+    Py_RETURN_NONE;
+}
+
 static PyObject* AleaTHORSystem_cell_set_importance(
     AleaTHORSystemObject* self, PyObject* args) {
     int cell_index;

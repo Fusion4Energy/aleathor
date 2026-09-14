@@ -295,10 +295,15 @@ class SliceControls:
         load_workspace = pn.widgets.Button(label="Load investigation")
         expanded = pn.widgets.Toggle(label="▸ Geometry issues", value=False, width=150)
         show_on_plot = pn.widgets.Toggle(
-            label="Show on plot", value=True, width=105, color="default")
+            label="Show on plot", value=vm.diagnostic_overlays_visible,
+            width=105, color="default")
         show_all_evidence = pn.widgets.Toggle(
-            label="Show all evidence", value=False, width=135,
+            label="Advanced details", value=vm.diagnostic_advanced_visible,
+            width=125,
             color="default")
+        show_unchecked = pn.widgets.Toggle(
+            label="Show unchecked areas", value=vm.diagnostic_unchecked_visible,
+            width=155, color="default")
         header_status = pn.pane.Markdown(
             diagnostic_header_text(
                 vm.diagnostic_report, vm.transition_diagnostic_report,
@@ -523,14 +528,21 @@ if (navigator.clipboard && window.isSecureContext) {
                 "▾ Geometry issues" if event.new else "▸ Geometry issues")
 
         def update_overlay_visibility(event):
+            vm.diagnostic_overlays_visible = bool(event.new)
             self.view.plot.set_diagnostics_visible(bool(event.new))
 
         def update_all_evidence_visibility(event):
+            vm.diagnostic_advanced_visible = bool(event.new)
             self.view.plot.set_all_diagnostics_visible(bool(event.new))
+
+        def update_unchecked_visibility(event):
+            vm.diagnostic_unchecked_visible = bool(event.new)
+            self.view.plot.set_unchecked_areas_visible(bool(event.new))
 
         self._watch(expanded, update_expansion, "value")
         self._watch(show_on_plot, update_overlay_visibility, "value")
         self._watch(show_all_evidence, update_all_evidence_visibility, "value")
+        self._watch(show_unchecked, update_unchecked_visibility, "value")
 
         def update_selected_actions(_event=None):
             evidence_text.value = vm.diagnostic_selected_evidence_text
@@ -903,7 +915,7 @@ if (navigator.clipboard && window.isSecureContext) {
             css_classes=["aleathor-issues-body"])
         header = pn.FlexBox(
             expanded, header_status, run, cancel, previous, next_result,
-            show_on_plot, show_all_evidence,
+            show_on_plot, show_unchecked, show_all_evidence,
             flex_wrap="wrap", gap="6px", align_items="center",
             css_classes=["aleathor-issues-header"], sizing_mode="stretch_width")
         update_header()
@@ -1074,7 +1086,11 @@ if (navigator.clipboard && window.isSecureContext) {
         return pn.Column(
             pn.pane.Markdown("Apply changes before exporting a new draft view."),
             _string_widget(vm, "export_filename", "PNG file", self._watch),
-            _bool_widget(vm, "export_metadata", "Write JSON metadata"), export,
+            _bool_widget(vm, "export_metadata", "Write JSON metadata"),
+            _bool_widget(
+                vm, "export_diagnostic_overlays",
+                "Include visible diagnostic layers"),
+            export,
         )
 
 
