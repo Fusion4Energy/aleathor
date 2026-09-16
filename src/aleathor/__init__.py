@@ -136,6 +136,7 @@ from .viewer import (
     viewer,
     lost_particle_report_view,
 )
+from .viewer_js import JavaScriptSliceViewer, viewer_js
 from .viewer3d import ClipPlane, Viewer3D, Viewer3DState, viewer3d, viewer_3d
 
 def load(filename: str, *, populate_regions: bool = True) -> Model:
@@ -363,11 +364,13 @@ __all__ = [
     'ColorMapper',
     'SlicePlane',
     'SliceViewer',
+    'JavaScriptSliceViewer',
     'Viewer3DState',
     'Viewer3D',
     'trace_ray_slice',
     'validate_ray_slice',
     'viewer',
+    'viewer_js',
     'viewer3d',
     'viewer_3d',
     'lost_particle_report_view',

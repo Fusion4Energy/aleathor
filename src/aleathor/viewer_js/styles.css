@@ -1,0 +1,167 @@
+/*
+ * Style contract for the Panel/Bokeh slice viewer.
+ *
+ * view.py assigns the aleathor-panel-* classes to the major regions; keep
+ * layout rules here rather than distributing browser styling across Python.
+ * Prefer host theme variables when the viewer is rendered in JupyterLab or a
+ * VS Code webview. Literal values are fallbacks for notebook and server
+ * frontends that do not expose those variables. The generated root class
+ * scopes per-viewer browser actions, while these shared classes define the
+ * visual language.
+ *
+ * When adding a region, give it an aleathor-panel-* class in view.py, then add
+ * its structural rule near the related region below. Do not use page-global
+ * selectors: several independent viewers can coexist in one document.
+ */
+.aleathor-panel-root {
+  --aleathor-shell-background:
+    var(--vscode-notebook-editorBackground,
+      var(--vscode-editor-background, var(--jp-layout-color0, #ffffff)));
+  --aleathor-surface-background:
+    var(--vscode-editorWidget-background,
+      var(--vscode-editor-background, var(--jp-layout-color1, #f5f5f5)));
+  --aleathor-foreground:
+    var(--vscode-editor-foreground, var(--jp-ui-font-color1, #1f2933));
+  --aleathor-muted-foreground:
+    var(--vscode-descriptionForeground, var(--jp-ui-font-color2, #52606d));
+  --aleathor-border:
+    var(--vscode-notebook-cellBorderColor,
+      var(--vscode-panel-border, var(--jp-border-color1, #d9dde3)));
+  max-width: 100%; padding: 10px; box-sizing: border-box;
+  background: var(--aleathor-shell-background);
+  color: var(--aleathor-foreground);
+}
+.aleathor-panel-root:fullscreen, .aleathor-panel-root:-webkit-full-screen {
+  width: 100%; height: 100%; overflow-x: hidden; overflow-y: auto;
+  background: var(--aleathor-shell-background);
+}
+/* Fullscreen children retain content height. Their model styles handle the
+   flow across Panel shadow roots; only the outer fullscreen page scrolls. */
+/* Command menu: wraps on constrained notebook outputs without changing view state. */
+.aleathor-panel-topbar {
+  padding: 0 0 10px; border-bottom: 1px solid var(--aleathor-border);
+  align-items: center; justify-content: flex-start;
+}
+
+/* Main split: fixed-width controls beside a flexible, scrollable plot stage. */
+.aleathor-panel-main { align-items: flex-start; justify-content: flex-start; flex-wrap: nowrap; min-width: 0; }
+.aleathor-panel-rail {
+  overflow-x: hidden; overflow-y: auto;
+  background: var(--aleathor-surface-background);
+  border: 1px dotted var(--aleathor-border); border-radius: 1px;
+}
+.aleathor-panel-controls { min-width: 0; }
+.aleathor-panel-stage {
+  flex: 1 1 480px; min-width: 0; overflow-y: auto; overflow-x: auto; align-items: center;
+}
+/* Full-width analyst workspace between the plot and persistent feedback. */
+.aleathor-issues-workspace {
+  margin-top: 8px; min-width: 0; overflow: hidden;
+  background: var(--aleathor-surface-background);
+  border: 1px solid var(--aleathor-border); border-radius: 4px;
+}
+.aleathor-issues-header {
+  padding: 7px 8px; box-sizing: border-box; align-items: center;
+  border-left: 3px dotted #d32f2f;
+}
+.aleathor-issues-header-status { flex: 1 1 260px; min-width: 180px; }
+.aleathor-issues-header-status p { margin: 0; }
+.aleathor-issues-body {
+  padding: 0 10px 10px; box-sizing: border-box;
+  overflow: visible;
+  border-top: 1px solid var(--aleathor-border);
+}
+.aleathor-issues-columns {
+  align-items: stretch; min-width: 0; padding-top: 10px;
+}
+.aleathor-issues-findings, .aleathor-issues-detail {
+  box-sizing: border-box; padding: 8px 10px; overflow: hidden;
+  background: var(--aleathor-shell-background);
+  border: 1px solid var(--aleathor-border); border-radius: 4px;
+}
+.aleathor-issues-findings { flex: 1 1 340px; min-width: 280px; }
+.aleathor-issues-detail { flex: 2 1 520px; min-width: 320px; }
+.aleathor-issues-findings h4, .aleathor-issues-detail h4 { margin-top: 0.25em; }
+.aleathor-issues-evidence {
+  margin-top: 4px; padding-top: 6px;
+  border-top: 1px solid var(--aleathor-border);
+}
+.aleathor-issues-evidence-tabs { min-width: 0; }
+.aleathor-issues-support { margin-top: 2px; width: 100%; min-width: 0; }
+.aleathor-diagnostic-summary {
+  padding: 6px 8px; border-left: 3px dotted #d32f2f;
+  background: color-mix(in srgb, #d32f2f 5%, transparent);
+}
+
+/* Persistent feedback below the plot; details such as legend remain optional. */
+.aleathor-panel-selection {
+  margin-top: 4px; padding: 4px 8px; box-sizing: border-box;
+  overflow: hidden; background: var(--aleathor-surface-background);
+  border: 1px solid var(--aleathor-border); border-radius: 4px;
+}
+.aleathor-panel-selection-content {
+  min-width: 0; overflow-x: hidden; overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+.aleathor-panel-feedback-row { align-items: stretch; gap: 12px; }
+.aleathor-panel-feedback-column { min-width: 0; overflow: hidden; }
+.aleathor-panel-color-legend { min-height: 0; }
+.aleathor-panel-legend-controls { align-items: end; margin-bottom: 4px; }
+.aleathor-panel-legend-list {
+  height: 165px; max-height: 165px; overflow-y: scroll; padding-right: 4px;
+}
+.aleathor-panel-legend-entry {
+  display: inline-flex; align-items: center; min-width: 155px; margin: 1px 12px 1px 0;
+}
+.aleathor-panel-legend-swatch {
+  display: inline-block; width: 0.95em; height: 0.95em; margin-right: 0.4em;
+  border: 1px solid var(--aleathor-border); box-sizing: border-box;
+}
+.aleathor-panel-legend-empty { color: var(--aleathor-muted-foreground); }
+.aleathor-panel-colorbar {
+  width: min(100%, 620px); padding: 6px 2px 2px; box-sizing: border-box;
+  color: var(--aleathor-foreground);
+}
+.aleathor-panel-colorbar-track {
+  height: 22px; border: 1px solid color-mix(in srgb, var(--aleathor-border) 80%, white);
+  border-radius: 7px; box-sizing: border-box; overflow: hidden;
+  box-shadow: inset 0 1px 1px rgb(255 255 255 / 20%), 0 1px 3px rgb(0 0 0 / 22%);
+}
+.aleathor-panel-colorbar-ticks,
+.aleathor-panel-colorbar-labels {
+  display: grid; grid-template-columns: repeat(5, 1fr);
+}
+.aleathor-panel-colorbar-ticks { height: 7px; margin: 0 1px; }
+.aleathor-panel-colorbar-ticks span {
+  width: 1px; height: 6px; justify-self: center;
+  background: var(--aleathor-muted-foreground);
+}
+.aleathor-panel-colorbar-ticks span:first-child { justify-self: start; }
+.aleathor-panel-colorbar-ticks span:last-child { justify-self: end; }
+.aleathor-panel-colorbar-labels {
+  color: var(--aleathor-muted-foreground); font-size: 0.82em;
+  font-variant-numeric: tabular-nums; line-height: 1.2;
+}
+.aleathor-panel-colorbar-labels span { justify-self: center; }
+.aleathor-panel-colorbar-labels span:first-child { justify-self: start; }
+.aleathor-panel-colorbar-labels span:last-child { justify-self: end; }
+.aleathor-panel-colorbar-constant { width: min(100%, 360px); }
+.aleathor-panel-colorbar-constant-value {
+  display: flex; justify-content: space-between; gap: 12px; margin-top: 6px;
+  color: var(--aleathor-foreground); font-variant-numeric: tabular-nums;
+}
+.aleathor-panel-colorbar-constant-value small { color: var(--aleathor-muted-foreground); }
+.aleathor-panel-status {
+  margin-top: 4px; min-height: 24px; color: var(--aleathor-muted-foreground);
+}
+.aleathor-panel-details { margin-top: 8px; }
+@media screen and (max-width: 900px) {
+  .aleathor-panel-main { flex-direction: column !important; flex-wrap: wrap !important; }
+  .aleathor-panel-rail { width: 100% !important; max-height: none; }
+  .aleathor-panel-stage { flex-basis: auto; align-items: flex-start; }
+  .aleathor-panel-feedback-row { flex-direction: column !important; }
+  .aleathor-panel-feedback-column { width: 100% !important; }
+  .aleathor-issues-findings, .aleathor-issues-detail {
+    flex-basis: 100%; min-width: 0;
+  }
+}

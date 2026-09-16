@@ -60,6 +60,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "aleathor.viewer.panel" = ["styles.css"]
+"aleathor.viewer_js" = ["styles.css"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

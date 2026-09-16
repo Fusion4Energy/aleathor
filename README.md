@@ -125,6 +125,52 @@ view = ath.viewer(
 view.show()
 ```
 
+The Canvas viewer owns an independent copy of the full viewer workflow rather
+than adapting the Bokeh plot. It currently presents the same control rail,
+plane modes, rendering and filtering options, label controls, point collection,
+named views, configuration/export controls, status area, and searchable,
+paginated legend. These files live under `viewer_js` so the implementation can
+replace the Bokeh frontend without retaining a permanent compatibility layer.
+
+Geometry-diagnostic controls and their session workflow are present, while the
+specialized diagnostic markers, boundaries, evidence and component overlays
+are still being ported to typed Canvas layers. Until those layers land, running
+a diagnostic produces the textual workspace but not full plot-overlay parity.
+
+The experimental Canvas viewer has a separate entry point and leaves the
+Panel/Bokeh viewer unchanged:
+
+```python
+view = ath.viewer_js(model, axis="z", value=0, bounds=(-10, 10, -10, 10))
+view.show()
+```
+
+Its plot area is implemented in vanilla JavaScript. Canvas draws the raster,
+axes, adaptive ticks, grid, labels, selection and coordinate tooltip. Drag to
+pan, select **Box zoom** (or hold Shift while dragging), use the mouse wheel to
+zoom, and click to inspect exact geometry ownership. Browser-owned Back/Forward
+history transforms the last completed frame immediately. **Responsive / HiDPI
+canvas** is intentionally opt-in: it resizes the backing buffer for the browser
+device-pixel ratio and requests a matching native render. **Save PNG** captures
+the complete displayed Canvas, including axes and overlays.
+
+The Canvas always uses an equal physical scale on its two slice axes: one
+centimetre along X/U occupies the same screen distance as one centimetre along
+Y/V. If the plot and requested view have different aspect ratios, the viewer
+expands one visible axis around the same center instead of stretching geometry.
+
+Contours remain native vectors and are transferred as compact float32 segment
+columns. The browser caches them as a `Path2D`, avoiding the broken or dotted
+lines that can result from baking one-pixel contours into the sampled raster.
+The **Stop** action clears queued work and requests libalea's cooperative native
+interrupt; cancellation latency is bounded by the next interrupt check and the
+interrupt currently applies process-wide. Fullscreen is dispatched directly
+from the browser click because the Fullscreen API requires user activation.
+
+Call `view.enable_performance_profiling()` before displaying the component to
+record Canvas frame publication, browser paint, and final-interaction latency;
+retrieve the measurements with `view.performance_profile()`.
+
 Coordinate-plane axes display real X/Y/Z values. Arbitrary-plane axes display
 U/V offsets from the current view center, including in PNG exports. Picking
 still reports world XYZ, and the legacy `bounds=(u_min, u_max, v_min, v_max)`

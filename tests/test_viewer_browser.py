@@ -391,7 +391,7 @@ def test_arbitrary_axes_format_offsets_after_pan_and_zoom(simple_model, tmp_path
 
 @pytest.mark.skipif(os.environ.get("ALEATHOR_BROWSER_TESTS") != "1",
                     reason="opt-in browser integration test")
-@pytest.mark.parametrize("viewer_kind", ["probe", "3d"])
+@pytest.mark.parametrize("viewer_kind", ["probe", "3d", "js"])
 def test_panel_inputs_contain_shortcuts_after_dom_attachment(tmp_path, simple_model, viewer_kind):
     playwright = pytest.importorskip("playwright.sync_api")
     import panel as pn
@@ -400,6 +400,15 @@ def test_panel_inputs_contain_shortcuts_after_dom_attachment(tmp_path, simple_mo
 
     pn.extension()
     def viewer(name):
+        if viewer_kind == "js":
+            import aleathor as ath
+
+            component = ath.viewer_js(
+                simple_model, bounds=(-2, 2, -2, 2),
+                pixel_size=(8, 8), label_by="none").show()
+            layout = component.__panel__()
+            layout.css_classes = [*layout.css_classes, name]
+            return layout
         if viewer_kind == "3d":
             from aleathor.viewer3d import Viewer3D
             from aleathor.viewer3d.panel import Panel3DViewer
@@ -480,7 +489,8 @@ def test_panel_inputs_contain_shortcuts_after_dom_attachment(tmp_path, simple_mo
             assert field.input_value() == "123456"
             field.press("Enter")
             field.press("ArrowUp")
-            assert field.input_value() == "123457"
+            expected = "123456.1" if viewer_kind == "js" else "123457"
+            assert field.input_value() == expected
         if viewer_kind == "3d":
             field = page.locator('.first-viewer').get_by_placeholder("e.g. 1, 7, 12")
             field.fill("")
@@ -492,3 +502,206 @@ def test_panel_inputs_contain_shortcuts_after_dom_attachment(tmp_path, simple_mo
         assert page.evaluate("window.shortcutCalls") == 1
         assert not errors
         browser.close()
+
+
+@pytest.mark.skipif(os.environ.get("ALEATHOR_BROWSER_TESTS") != "1",
+                    reason="opt-in browser integration test")
+def test_javascript_slice_canvas_navigation_inspection_and_download(
+        simple_model, tmp_path):
+    from base64 import b64encode
+
+    import numpy as np
+    playwright = pytest.importorskip("playwright.sync_api")
+    import panel as pn
+    from bokeh.resources import INLINE
+    import aleathor as ath
+
+    viewer = ath.viewer_js(
+        simple_model, bounds=(-4, 4, -4, 4), pixel_size=(160, 160),
+        label_by="none")
+    component = viewer.show()
+    layout = component.__panel__()
+    viewport = component._canvas_view.plot.viewport
+    viewport.responsive = False
+    viewport.max_width = 234
+    finding = {
+        "category": "transition", "subtype": "non_adjacent_transition",
+        "complete": True, "universe_id": 0, "current_cell_id": 1,
+        "after_cell_id": 2, "source_surface_id": 3,
+        "primary_surface_id": 3, "uv": (-3.0, 3.0),
+        "boundary_pieces": [{
+            "surface_id": 3,
+            "uv_points": ((-3.5, 3.0), (-2.5, 3.0)),
+        }],
+    }
+    component._canvas_view.plot.apply_diagnostics(
+        None, None, transition_report={"critical_findings": [finding]})
+    frame = dict(viewport.frame)
+    edges = np.linspace(0.0, 160.0, 17, dtype="<f4")
+    segments = np.column_stack((
+        edges[:-1], np.full(16, 80, dtype="<f4"),
+        edges[1:], np.full(16, 80, dtype="<f4"))).astype("<f4")
+    frame["contours"] = {
+        "schema": "aleathor.canvas-contours/v1", "count": 16,
+        "encoding": "float32-le/base64",
+        "coordinate_space": "frame-pixels",
+        "data": b64encode(segments.tobytes()).decode("ascii"),
+    }
+    viewport.frame = frame
+    viewport_name = viewport.name
+    filename = tmp_path / "javascript-slice.html"
+    pn.Column(layout).save(filename, resources=INLINE)
+    chrome = os.environ.get("ALEATHOR_CHROME") or shutil.which("google-chrome")
+
+    with playwright.sync_playwright() as p:
+        browser = p.chromium.launch(
+            executable_path=chrome, headless=True, args=["--no-sandbox"])
+        page = browser.new_page(device_scale_factor=2)
+        page.set_default_timeout(8000)
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.goto(filename.as_uri())
+        canvas = page.locator(
+            'canvas[aria-label="Aleathor JavaScript slice viewport"]')
+        canvas.wait_for()
+        page.wait_for_function("""canvas => {
+          const pixel = canvas.getContext('2d').getImageData(
+            canvas.width / 2, canvas.height / 2, 1, 1).data
+          return pixel[3] !== 0
+        }""", arg=canvas.element_handle())
+        contour_pixels = canvas.evaluate("""canvas => {
+          const context = canvas.getContext('2d')
+          const rect = canvas.getBoundingClientRect()
+          const sx = canvas.width / rect.width, sy = canvas.height / rect.height
+          const left = Math.min(canvas.width * .22, 58 * sx)
+          const right = Math.min(canvas.width * .1, 16 * sx)
+          const top = Math.min(canvas.height * .1, 14 * sy)
+          const bottom = Math.min(canvas.height * .22, 46 * sy)
+          const width = canvas.width - left - right
+          const y = Math.round(top + (canvas.height - top - bottom) / 2)
+          return [.1,.2,.3,.4,.5,.6,.7,.8,.9].map(fraction =>
+            [...context.getImageData(Math.round(left + fraction * width), y, 1, 1).data])
+        }""")
+        assert all(max(pixel[:3]) < 120 for pixel in contour_pixels), contour_pixels
+        assert not errors
+        model = "Bokeh.documents[0].get_model_by_name('{}')".format(
+            viewport_name)
+        box = canvas.bounding_box()
+        center_x = box["x"] + box["width"] / 2
+        center_y = box["y"] + box["height"] / 2
+        tooltip = page.get_by_label("Canvas coordinates")
+        diagnostic_position = canvas.evaluate("""canvas => {
+          const rect=canvas.getBoundingClientRect(),sx=canvas.width/rect.width,sy=canvas.height/rect.height
+          const horizontal=Math.min(Math.max(0,canvas.width-1),74*sx)
+          const vertical=Math.min(Math.max(0,canvas.height-1),60*sy)
+          const left=horizontal*58/74,top=vertical*14/60
+          const width=Math.max(1,canvas.width-left-horizontal*16/74)
+          const height=Math.max(1,canvas.height-top-vertical*46/60)
+          return {x:(left+width/8)/sx,y:(top+height/8)/sy}
+        }""")
+        canvas.hover(position=diagnostic_position)
+        assert "NULL" in tooltip.text_content()
+        canvas.click(position=diagnostic_position)
+        page.wait_for_function(
+            "() => {}.diagnostic_selection_events === 1".format(model))
+        assert page.evaluate("{}.diagnostic_selection.index".format(model)) == 0
+        canvas.hover(position={"x": box["width"] / 2,
+                               "y": box["height"] / 2})
+        assert tooltip.is_visible()
+        assert "X " in tooltip.text_content() and "Y " in tooltip.text_content()
+        page.mouse.down()
+        page.mouse.move(center_x + 24, center_y + 12, steps=4)
+        page.mouse.up()
+        page.wait_for_function(
+            "() => {}.navigation_events === 1".format(model))
+        bounds = page.evaluate("{}.navigation.bounds".format(model))
+        assert bounds != pytest.approx([-4, 4, -4, 4])
+
+        canvas.hover(position={"x": box["width"] / 2,
+                               "y": box["height"] / 2})
+        page.mouse.wheel(0, -250)
+        page.wait_for_function(
+            "() => {}.navigation_events === 2".format(model))
+        zoomed = page.evaluate("{}.navigation.bounds".format(model))
+        assert zoomed[1] - zoomed[0] < bounds[1] - bounds[0]
+
+        page.evaluate("{}.interaction_mode = 'box_zoom'".format(model))
+        # Deliberately select a 2:1 rectangle. Equal physical U/V scale must
+        # expand the shorter world span instead of stretching the geometry.
+        page.mouse.move(center_x - 40, center_y - 20)
+        page.mouse.down()
+        page.mouse.move(center_x + 40, center_y + 20, steps=4)
+        page.mouse.up()
+        page.wait_for_function(
+            "() => {}.navigation_events === 3".format(model))
+        boxed_navigation = page.evaluate("{}.navigation".format(model))
+        boxed = boxed_navigation["bounds"]
+        assert boxed[1] - boxed[0] < zoomed[1] - zoomed[0]
+        assert (boxed[1] - boxed[0]) / (boxed[3] - boxed[2]) == \
+            pytest.approx(
+                boxed_navigation["width"] / boxed_navigation["height"],
+                rel=0.02)
+        assert page.evaluate("{}.navigation.operation".format(model)) == "box_zoom"
+
+        page.evaluate("{}.command = {{action: 'back', sequence: 1}}".format(model))
+        page.wait_for_function(
+            "() => {}.navigation_events === 4".format(model))
+        restored = page.evaluate("{}.navigation.bounds".format(model))
+        assert restored == pytest.approx(zoomed)
+        assert page.evaluate("{}.navigation.operation".format(model)) == "history_back"
+
+        page.evaluate("""model => {
+          model.max_width = null
+          model.responsive = true
+        }""", arg=page.evaluate_handle(model))
+        page.wait_for_function(
+            "() => {}.navigation_events >= 5".format(model))
+        assert page.evaluate("{}.navigation.operation".format(model)) == "resize"
+        responsive_size = page.evaluate(
+            "[{}.navigation.width, {}.navigation.height]".format(model, model))
+        assert responsive_size[0] >= 160
+        settled_events = page.evaluate("{}.navigation_events".format(model))
+        page.wait_for_timeout(750)
+        assert page.evaluate(
+            "{}.navigation_events".format(model)) == settled_events
+        page.evaluate("{}.responsive = false".format(model))
+
+        box = canvas.bounding_box()
+        canvas.click(position={"x": box["width"] / 2,
+                               "y": box["height"] / 2})
+        page.wait_for_function(
+            "() => {}.inspection_events === 1".format(model))
+        # A notebook layout pass may occur while a pointer is held down.
+        # It must not erase the active gesture before pointer-up arrives.
+        canvas.hover(position={"x": box["width"] / 2,
+                               "y": box["height"] / 2})
+        page.mouse.down()
+        page.evaluate("""name => {
+          function find(view) {
+            if(view.model.name === name || view.model.data?.name === name) return view
+            for(const child of view.children?.() || []) {
+              const found = find(child)
+              if(found) return found
+            }
+          }
+          for(const root of Object.values(Bokeh.index)) {
+            const view = find(root)
+            if(view) {view.run_script('after_layout'); return}
+          }
+          throw new Error('Canvas view not found')
+        }""", arg=viewport_name)
+        page.mouse.up()
+        page.wait_for_function(
+            "() => {}.inspection_events === 2".format(model))
+        assert page.evaluate("{}.inspection.schema".format(model)) == \
+            "aleathor.canvas-inspection/v1"
+        with page.expect_download() as download:
+            page.evaluate("{}.download_requests += 1".format(model))
+        assert download.value.suggested_filename == "aleathor-slice.png"
+
+        page.get_by_role("button", name="Fullscreen", exact=True).click()
+        page.wait_for_function("() => document.fullscreenElement != null")
+        page.evaluate("document.exitFullscreen()")
+        assert not errors
+        browser.close()
+    viewer.close()
