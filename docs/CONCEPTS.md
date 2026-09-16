@@ -219,6 +219,7 @@ for cell in model.cells:
         print(f"  Dims: {cell.lattice_dims}")           # (imin,imax,jmin,jmax,kmin,kmax)
         print(f"  Fill: {cell.lattice_fill[:5]}...")     # Universe IDs
         print(f"  Lower-left: {cell.lattice_lower_left}")
+        print(f"  Outer universe: {cell.lattice_outer_universe}")
 ```
 
 When aleathor evaluates a point inside a lattice cell, it determines which lattice element the point falls in (based on pitch and lower-left corner), looks up the universe for that element in the fill array, and searches for the point among that universe's cells.

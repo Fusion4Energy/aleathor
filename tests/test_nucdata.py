@@ -397,6 +397,49 @@ class TestPhotonResponse:
         with pytest.raises(ValueError, match="flux_unit"):
             response.fold(np.ones(2), flux_unit="n/cm2/s")
 
+    def test_multiple_windows_share_non_overlapping_response_calculation(self):
+        import numpy as np
+
+        class FakeNativeMaterial:
+            def __init__(self):
+                self.calls = []
+
+            def photon_response(self, energies, edges, **kwargs):
+                edges = np.asarray(edges, dtype=float)
+                self.calls.append(edges.copy())
+                shape = (len(energies), len(edges) - 1)
+                values = np.broadcast_to(edges[:-1], shape).copy()
+                return {
+                    "values": values,
+                    "standard_error": np.zeros(shape),
+                    "production_total": np.ones(len(energies)),
+                    "accounted_total": np.ones(len(energies)),
+                    "collision_total": np.ones(len(energies)),
+                    "aggregate_available": True,
+                    "native_grid_consistent": True,
+                }
+
+        class FakeNuclide:
+            def photon_productions(self):
+                return ({"index": 0},)
+
+        native = FakeNativeMaterial()
+        material = object.__new__(NucMaterial)
+        material._mat = native
+        material._components = [(FakeNuclide(), 1.0)]
+
+        curves = material.photon_window_responses(
+            [1.0, 2.0], [(2.0, 3.0), (0.0, 1.0), (1.0, 2.0)])
+        assert len(native.calls) == 1
+        np.testing.assert_allclose(native.calls[0], [0.0, 1.0, 2.0, 3.0])
+        assert [curve.photon_window for curve in curves] == [
+            (2.0, 3.0), (0.0, 1.0), (1.0, 2.0)]
+        np.testing.assert_allclose(curves[0].values, 2.0)
+
+        material.photon_window_responses(
+            [1.0], [(0.0, 2.0), (1.0, 3.0)])
+        assert len(native.calls) == 3
+
     def test_user_facing_reaction_contributors(self):
         import numpy as np
 

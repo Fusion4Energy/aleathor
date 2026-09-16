@@ -23,9 +23,17 @@ static PyTypeObject AleaTHORMultigroupType;
  * XsDir Python Type
  * ============================================================================ */
 
+typedef struct AleaTHORPhotonAuditCacheEntry {
+    const alea_nuc_nuclide_t* nuc;
+    alea_error_t error;
+    alea_nuc_photon_production_audit_t report;
+    struct AleaTHORPhotonAuditCacheEntry* next;
+} AleaTHORPhotonAuditCacheEntry;
+
 typedef struct {
     PyObject_HEAD
     alea_nuc_xsdir_t* xsdir;
+    AleaTHORPhotonAuditCacheEntry* photon_audits;
 } AleaTHORXsDirObject;
 
 static PyObject* AleaTHORXsDir_entry_dict(
@@ -41,6 +49,11 @@ static PyObject* AleaTHORXsDir_entry_dict(
 }
 
 static void AleaTHORXsDir_dealloc(AleaTHORXsDirObject* self) {
+    while (self->photon_audits) {
+        AleaTHORPhotonAuditCacheEntry* next = self->photon_audits->next;
+        free(self->photon_audits);
+        self->photon_audits = next;
+    }
     if (self->xsdir) {
         alea_nuc_xsdir_free(self->xsdir);
     }
@@ -50,7 +63,10 @@ static void AleaTHORXsDir_dealloc(AleaTHORXsDirObject* self) {
 static PyObject* AleaTHORXsDir_new(PyTypeObject* type, PyObject* args, PyObject* kwds) {
     (void)args; (void)kwds;
     AleaTHORXsDirObject* self = (AleaTHORXsDirObject*)type->tp_alloc(type, 0);
-    if (self) self->xsdir = NULL;
+    if (self) {
+        self->xsdir = NULL;
+        self->photon_audits = NULL;
+    }
     return (PyObject*)self;
 }
 
@@ -196,6 +212,9 @@ typedef struct {
     alea_nuc_nuclide_t* nuc;
     int owned;                    /* 1 = we own it (must free), 0 = borrowed */
     PyObject* xsdir_ref;         /* Keep xsdir alive if borrowed */
+    int default_photon_audit_cached;
+    alea_error_t default_photon_audit_error;
+    alea_nuc_photon_production_audit_t default_photon_audit;
 } AleaTHORNuclideObject;
 
 static void AleaTHORNuclide_dealloc(AleaTHORNuclideObject* self) {
@@ -213,6 +232,10 @@ static PyObject* AleaTHORNuclide_new(PyTypeObject* type, PyObject* args, PyObjec
         self->nuc = NULL;
         self->owned = 0;
         self->xsdir_ref = NULL;
+        self->default_photon_audit_cached = 0;
+        self->default_photon_audit_error = ALEA_OK;
+        self->default_photon_audit =
+            (alea_nuc_photon_production_audit_t){0};
     }
     return (PyObject*)self;
 }
@@ -254,6 +277,36 @@ static int AleaTHORNuclide_init(AleaTHORNuclideObject* self, PyObject* args, PyO
     }
 
     return 0;
+}
+
+static alea_error_t AleaTHORNuclide_default_photon_audit(
+        AleaTHORNuclideObject* self,
+        alea_nuc_photon_production_audit_t* report) {
+    if (self->xsdir_ref) {
+        AleaTHORXsDirObject* xsdir =
+            (AleaTHORXsDirObject*)self->xsdir_ref;
+        AleaTHORPhotonAuditCacheEntry* entry = xsdir->photon_audits;
+        while (entry && entry->nuc != self->nuc) entry = entry->next;
+        if (!entry) {
+            entry = (AleaTHORPhotonAuditCacheEntry*)calloc(1, sizeof(*entry));
+            if (!entry) return ALEA_ERR_OUT_OF_MEMORY;
+            entry->nuc = self->nuc;
+            entry->error = alea_nuc_photon_production_audit(
+                self->nuc, 5e-4, 1e-14, &entry->report);
+            entry->next = xsdir->photon_audits;
+            xsdir->photon_audits = entry;
+        }
+        if (report) *report = entry->report;
+        return entry->error;
+    }
+    if (!self->default_photon_audit_cached) {
+        self->default_photon_audit_error =
+            alea_nuc_photon_production_audit(
+                self->nuc, 5e-4, 1e-14, &self->default_photon_audit);
+        self->default_photon_audit_cached = 1;
+    }
+    if (report) *report = self->default_photon_audit;
+    return self->default_photon_audit_error;
 }
 
 /* Cross-section lookups */
@@ -398,6 +451,7 @@ static PyObject* AleaTHORNuclide_doppler_broaden(AleaTHORNuclideObject* self, Py
         PyErr_Format(PyExc_ValueError, "Doppler broadening failed: %s", alea_error_string(err));
         return NULL;
     }
+    self->default_photon_audit_cached = 0;
     Py_RETURN_NONE;
 }
 
@@ -494,8 +548,11 @@ static PyObject* AleaTHORNuclide_photon_production_audit(
     }
 
     alea_nuc_photon_production_audit_t report;
-    alea_error_t err = alea_nuc_photon_production_audit(
-        self->nuc, relative_tolerance, absolute_tolerance, &report);
+    alea_error_t err =
+        relative_tolerance == 5e-4 && absolute_tolerance == 1e-14
+        ? AleaTHORNuclide_default_photon_audit(self, &report)
+        : alea_nuc_photon_production_audit(
+            self->nuc, relative_tolerance, absolute_tolerance, &report);
     if (err != ALEA_OK) {
         PyErr_Format(PyExc_ValueError,
                      "Photon-production audit failed: %s",
@@ -845,6 +902,21 @@ typedef struct {
     PyObject* refs;   /* List to keep nuclide refs alive */
 } AleaTHORNucMaterialObject;
 
+static alea_error_t AleaTHORNucMaterial_default_photon_audit(
+        AleaTHORNucMaterialObject* self,
+        const alea_nuc_nuclide_t* nuc,
+        alea_nuc_photon_production_audit_t* report) {
+    Py_ssize_t count = self->refs ? PyList_GET_SIZE(self->refs) : 0;
+    for (Py_ssize_t i = 0; i < count; i++) {
+        AleaTHORNuclideObject* item = (AleaTHORNuclideObject*)
+            PyList_GET_ITEM(self->refs, i);
+        if (item->nuc == nuc)
+            return AleaTHORNuclide_default_photon_audit(item, report);
+    }
+    return alea_nuc_photon_production_audit(
+        nuc, 5e-4, 1e-14, report);
+}
+
 static void AleaTHORNucMaterial_dealloc(AleaTHORNucMaterialObject* self) {
     if (self->mat) {
         alea_nuc_material_destroy(self->mat);
@@ -1102,8 +1174,8 @@ static PyObject* AleaTHORNucMaterial_photon_response(
              !nuc->total_photon_production_xs))
             continue;
         alea_nuc_photon_production_audit_t audit;
-        alea_error_t audit_error = alea_nuc_photon_production_audit(
-            nuc, 5e-4, 1e-14, &audit);
+        alea_error_t audit_error =
+            AleaTHORNucMaterial_default_photon_audit(self, nuc, &audit);
         if (audit_error != ALEA_OK) {
             Py_DECREF(energies);
             Py_DECREF(edges);
@@ -1120,29 +1192,56 @@ static PyObject* AleaTHORNucMaterial_photon_response(
 
     npy_intp n_bins = n_edges - 1;
     npy_intp n_channels = 0;
-    npy_intp* channel_offsets = NULL;
-    if (by_channel) {
-        channel_offsets = (npy_intp*)calloc(
-            (size_t)self->mat->n_components + 1, sizeof(npy_intp));
-        if (!channel_offsets) {
+    npy_intp* channel_offsets = (npy_intp*)calloc(
+        (size_t)self->mat->n_components + 1, sizeof(npy_intp));
+    if (!channel_offsets) {
+        Py_DECREF(energies);
+        Py_DECREF(edges);
+        return PyErr_NoMemory();
+    }
+    for (int c = 0; c < self->mat->n_components; c++) {
+        const alea_nuc_nuclide_t* nuc = self->mat->components[c].nuclide;
+        npy_intp count = nuc && nuc->n_photon_productions > 0
+            ? (npy_intp)nuc->n_photon_productions : 0;
+        if (n_channels > NPY_MAX_INTP - count) {
+            free(channel_offsets);
             Py_DECREF(energies);
             Py_DECREF(edges);
-            return PyErr_NoMemory();
+            PyErr_SetString(PyExc_OverflowError,
+                            "too many photon-production channels");
+            return NULL;
         }
-        for (int c = 0; c < self->mat->n_components; c++) {
-            const alea_nuc_nuclide_t* nuc = self->mat->components[c].nuclide;
-            npy_intp count = nuc && nuc->n_photon_productions > 0
-                ? (npy_intp)nuc->n_photon_productions : 0;
-            if (n_channels > NPY_MAX_INTP - count) {
+        n_channels += count;
+        channel_offsets[c + 1] = n_channels;
+    }
+    alea_nuc_prepared_photon_production_t* prepared = n_channels > 0
+        ? (alea_nuc_prepared_photon_production_t*)calloc(
+            (size_t)n_channels, sizeof(*prepared))
+        : NULL;
+    if (n_channels > 0 && !prepared) {
+        free(channel_offsets);
+        Py_DECREF(energies);
+        Py_DECREF(edges);
+        return PyErr_NoMemory();
+    }
+    for (int c = 0; c < self->mat->n_components; c++) {
+        const alea_nuc_mat_component_t* component = &self->mat->components[c];
+        const alea_nuc_nuclide_t* nuc = component->nuclide;
+        if (!nuc || component->number_density <= 0.0) continue;
+        for (int p = 0; p < nuc->n_photon_productions; p++) {
+            alea_error_t prepare_error = alea_nuc_prepare_photon_production(
+                nuc, &nuc->photon_productions[p],
+                &prepared[channel_offsets[c] + p]);
+            if (prepare_error != ALEA_OK) {
+                free(prepared);
                 free(channel_offsets);
                 Py_DECREF(energies);
                 Py_DECREF(edges);
-                PyErr_SetString(PyExc_OverflowError,
-                                "too many photon-production channels");
+                PyErr_Format(PyExc_RuntimeError,
+                    "photon-production preparation failed for component %d, production %d: %s",
+                    c, p, alea_error_string(prepare_error));
                 return NULL;
             }
-            n_channels += count;
-            channel_offsets[c + 1] = n_channels;
         }
     }
     npy_intp matrix_dims[2] = {n_energies, n_bins};
@@ -1178,6 +1277,7 @@ static PyObject* AleaTHORNucMaterial_photon_response(
         Py_XDECREF(channel_values);
         Py_XDECREF(channel_variances);
         free(channel_offsets);
+        free(prepared);
         free(counts);
         return PyErr_NoMemory();
     }
@@ -1205,20 +1305,25 @@ static PyObject* AleaTHORNucMaterial_photon_response(
                 &self->mat->components[c];
             const alea_nuc_nuclide_t* nuc = component->nuclide;
             if (!nuc || component->number_density <= 0.0) continue;
-            published_data[e] += component->number_density *
-                alea_nuc_xs_photon_production_total(nuc, incident_energy);
+            if (nuc->total_photon_production_xs)
+                published_data[e] += component->number_density *
+                    alea_nuc_xs_photon_production_total(
+                        nuc, incident_energy);
 
             for (int p = 0; p < nuc->n_photon_productions; p++) {
                 const alea_nuc_photon_production_t* production =
                     &nuc->photon_productions[p];
-                double channel_xs = alea_nuc_photon_production_yield(
-                    nuc, production, incident_energy) *
-                    alea_nuc_xs_reaction(
-                        nuc, production->parent_mt, incident_energy);
+                const alea_nuc_prepared_photon_production_t* sampler =
+                    &prepared[channel_offsets[c] + p];
+                double channel_xs =
+                    alea_nuc_prepared_photon_production_response(
+                        sampler, incident_energy);
                 double channel_response =
                     component->number_density * channel_xs;
                 if (!(channel_response > 0.0)) continue;
                 accounted_data[e] += channel_response;
+                if (!nuc->total_photon_production_xs)
+                    published_data[e] += channel_response;
                 if (!production->spectrum) {
                     native_error = ALEA_ERR_INVALID_STATE;
                     error_component = c;
@@ -1243,8 +1348,8 @@ static PyObject* AleaTHORNucMaterial_photon_response(
                         ALEA_NUC_RNG_COLLISION);
                     if (native_error != ALEA_OK) break;
                     alea_nuc_particle_state_t photon;
-                    native_error = alea_nuc_sample_photon_production(
-                        nuc, production, &incident,
+                    native_error = alea_nuc_sample_prepared_photon_production(
+                        sampler, &incident,
                         alea_nuc_rng_uniform, &rng, &photon);
                     if (native_error != ALEA_OK) break;
                     int bin = photon_response_bin(edge_data, n_bins,
@@ -1286,6 +1391,7 @@ static PyObject* AleaTHORNucMaterial_photon_response(
     Py_END_ALLOW_THREADS
 
     free(counts);
+    free(prepared);
     if (restore_sigint(old_handler)) {
         Py_DECREF(energies);
         Py_DECREF(edges);

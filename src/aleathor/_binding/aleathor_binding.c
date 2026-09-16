@@ -144,6 +144,15 @@ static int add_lattice_fields(PyObject* dict, const alea_cell_info_t* info) {
     }
     Py_DECREF(fill_count);
 
+    PyObject* outer_universe = info->lat_outer_universe >= 0
+        ? PyLong_FromLong(info->lat_outer_universe)
+        : Py_NewRef(Py_None);
+    if (!outer_universe) return -1;
+    if (PyDict_SetItemString(dict, "lat_outer_universe", outer_universe) < 0) {
+        Py_DECREF(outer_universe); return -1;
+    }
+    Py_DECREF(outer_universe);
+
     if (info->lat_fill && info->lat_fill_count > 0) {
         PyObject* fill = PyList_New((Py_ssize_t)info->lat_fill_count);
         if (!fill) return -1;

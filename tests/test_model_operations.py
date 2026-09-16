@@ -517,6 +517,29 @@ class TestHierarchicalQueries:
         assert stats["max_references_per_surface"] >= 1
         assert stats["memory_bytes"] > 0
 
+    def test_openmc_lattice_outer_universe_metadata(self):
+        import aleathor as ath
+
+        model = ath.read_openmc_string(
+            """<?xml version='1.0'?>
+<geometry>
+  <surface id='1' type='z-plane' coeffs='-5'/>
+  <surface id='2' type='z-plane' coeffs='5'/>
+  <cell id='100' fill='10' region='1 -2'/>
+  <cell id='1' material='1' universe='1'/>
+  <cell id='2' material='2' universe='2'/>
+  <lattice id='10'>
+    <pitch>1 1</pitch><dimension>1 1</dimension>
+    <lower_left>-0.5 -0.5</lower_left>
+    <outer>2</outer><universes>1</universes>
+  </lattice>
+</geometry>
+"""
+        )
+
+        lattice = next(cell for cell in model.cells if cell.is_lattice)
+        assert lattice.lattice_outer_universe == 2
+
     def test_estimate_volumes(self, simple_model):
         result = simple_model.analysis.estimate_volumes(n_rays=200)
 

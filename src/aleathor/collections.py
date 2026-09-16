@@ -389,6 +389,11 @@ class Cell:
         return self._get_info().get('lat_fill_dims')
 
     @property
+    def lattice_outer_universe(self) -> Optional[int]:
+        """OpenMC universe outside finite lattice bounds, or None."""
+        return self._get_info().get('lat_outer_universe')
+
+    @property
     def comments(self) -> Optional[str]:
         """Comment lines preceding this cell (from MCNP 'C' lines), or None."""
         return self._get_info().get('comments')

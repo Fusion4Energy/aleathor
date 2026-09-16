@@ -1350,6 +1350,7 @@ cell.lattice_pitch: Optional[Tuple[float, float, float]]    # Element pitch (x, 
 cell.lattice_fill: Optional[List[int]]    # Universe IDs filling lattice elements
 cell.lattice_lower_left: Optional[Tuple[float, float, float]]  # Lower-left corner
 cell.lattice_dims: Optional[Tuple[int, int, int, int, int, int]]  # (imin,imax,jmin,jmax,kmin,kmax)
+cell.lattice_outer_universe: Optional[int]  # OpenMC universe outside finite bounds
 ```
 
 #### Comment Properties

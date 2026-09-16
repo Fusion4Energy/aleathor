@@ -98,11 +98,11 @@ class BuildExtWithLibrary(build_ext):
                     "-File", str(vendor / "build-msvc.ps1"),
                     "RELEASE=1",
                 ]
-            args.append("USE_TINYPAR=1")
+            args.append("TINYPAR_BACKEND=native")
             args.append("full")
         else:
             # AleaTHOR always enables libalea's native tinypar backend.
-            args = ["make", "RELEASE=1", "USE_TINYPAR=1"]
+            args = ["make", "RELEASE=1", "TINYPAR_BACKEND=native"]
             # Default to portable builds (safe for pip installs); users who
             # want -march=native can set PORTABLE=0.
             if os.environ.get("PORTABLE", "1").strip() != "0":

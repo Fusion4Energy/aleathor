@@ -929,6 +929,59 @@ class NucMaterial:
             neutron_energies, [low, high], **kwargs)
         return response.window_curve()
 
+    def photon_window_responses(
+        self,
+        neutron_energies,
+        photon_windows,
+        **kwargs,
+    ) -> Tuple['PhotonResponseCurve', ...]:
+        """Evaluate several photon windows with shared Monte Carlo runs.
+
+        Non-overlapping windows are sampled together as bins of one response
+        calculation. Overlapping windows are split into the minimum practical
+        number of non-overlapping batches, preserving input order in the
+        returned tuple.
+        """
+        windows = []
+        for index, window in enumerate(photon_windows):
+            try:
+                low, high = (float(value) for value in window)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    "each photon window must be a (low, high) pair in MeV"
+                ) from exc
+            if not (np.isfinite(low) and np.isfinite(high) and
+                    0.0 <= low < high):
+                raise ValueError(
+                    "photon windows must be finite with 0 <= low < high")
+            windows.append((index, low, high))
+        if not windows:
+            return ()
+
+        batches = []
+        for item in sorted(windows, key=lambda value: (value[1], value[2])):
+            for batch in batches:
+                if batch[-1][2] <= item[1]:
+                    batch.append(item)
+                    break
+            else:
+                batches.append([item])
+
+        curves = [None] * len(windows)
+        for batch in batches:
+            edges = sorted({edge for _, low, high in batch
+                            for edge in (low, high)})
+            response = self.photon_response(
+                neutron_energies, edges, **kwargs)
+            for original_index, low, high in batch:
+                bin_index = int(np.searchsorted(response.photon_edges, low))
+                if (bin_index + 1 >= len(response.photon_edges) or
+                        response.photon_edges[bin_index] != low or
+                        response.photon_edges[bin_index + 1] != high):
+                    raise RuntimeError("internal photon-window batching error")
+                curves[original_index] = response.bin_curve(bin_index)
+        return tuple(curves)
+
     def analyze(self, spectrum) -> 'NuclearAnalysis':
         """Create an experimental analysis under a typed neutron spectrum.
 
@@ -1419,21 +1472,31 @@ class PhotonResponse:
             where=self.collision_total[:, None] > 0.0,
         )
 
-    def window_curve(self) -> PhotonResponseCurve:
-        """Return a curve when this response contains exactly one photon bin."""
-        if self.values.shape[1] != 1:
-            raise ValueError("window_curve requires exactly one photon bin")
+    def bin_curve(self, index: int) -> PhotonResponseCurve:
+        """Return the response curve for one existing photon bin."""
+        if isinstance(index, bool) or not isinstance(index, (int, np.integer)):
+            raise TypeError("bin index must be an integer")
+        index = int(index)
+        if index < 0 or index >= self.values.shape[1]:
+            raise IndexError("photon bin index out of range")
         return PhotonResponseCurve(
             neutron_energies=self.neutron_energies,
-            photon_window=(float(self.photon_edges[0]), float(self.photon_edges[1])),
-            values=self.values[:, 0],
-            standard_error=self.standard_error[:, 0],
+            photon_window=(float(self.photon_edges[index]),
+                           float(self.photon_edges[index + 1])),
+            values=self.values[:, index],
+            standard_error=self.standard_error[:, index],
             production_total=self.production_total,
             accounted_total=self.accounted_total,
             collision_total=self.collision_total,
             samples_per_channel=self.samples_per_channel,
             seed=self.seed,
         )
+
+    def window_curve(self) -> PhotonResponseCurve:
+        """Return a curve when this response contains exactly one photon bin."""
+        if self.values.shape[1] != 1:
+            raise ValueError("window_curve requires exactly one photon bin")
+        return self.bin_curve(0)
 
     def fold(self, differential_flux, *, flux_unit: str = "n/cm2/s/MeV") -> PhotonSourceSpectrum:
         """Fold the pointwise response with a local differential neutron flux.
