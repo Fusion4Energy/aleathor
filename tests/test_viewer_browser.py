@@ -14,6 +14,37 @@ import pytest
 
 @pytest.mark.skipif(os.environ.get("ALEATHOR_BROWSER_TESTS") != "1",
                     reason="opt-in browser integration test")
+def test_3d_orientation_stays_outside_scene(simple_model, tmp_path):
+    playwright = pytest.importorskip("playwright.sync_api")
+    from bokeh.resources import INLINE
+    import aleathor as ath
+
+    viewer = ath.viewer3d(simple_model, width=64, height=48)
+    filename = tmp_path / "viewer3d-orientation.html"
+    viewer.show().__panel__().save(filename, resources=INLINE)
+    chrome = os.environ.get("ALEATHOR_CHROME") or shutil.which("google-chrome")
+    try:
+        with playwright.sync_playwright() as playwright_runtime:
+            browser = playwright_runtime.chromium.launch(
+                executable_path=chrome, headless=True, args=["--no-sandbox"])
+            page = browser.new_page(viewport={"width": 1200, "height": 900})
+            page.goto(filename.as_uri())
+            scene = page.locator('img[src^="data:image/png"]')
+            marker = page.locator('svg[aria-label="World-axis orientation"]')
+            scene.wait_for()
+            marker.wait_for()
+            scene_box = scene.bounding_box()
+            marker_box = marker.bounding_box()
+            assert marker_box["x"] >= scene_box["x"] + scene_box["width"]
+            assert scene_box["width"] == 640
+            assert scene_box["height"] == 480
+            browser.close()
+    finally:
+        viewer.close()
+
+
+@pytest.mark.skipif(os.environ.get("ALEATHOR_BROWSER_TESTS") != "1",
+                    reason="opt-in browser integration test")
 @pytest.mark.parametrize("mode", ["Fill available width", "Fixed width"])
 def test_fullscreen_scrolls_without_squeezing_or_overlapping(simple_model, tmp_path, mode):
     playwright = pytest.importorskip("playwright.sync_api")

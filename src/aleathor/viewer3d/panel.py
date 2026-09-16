@@ -29,6 +29,16 @@ from .state import ClipPlane
 SIDEBAR_WIDTH = 270
 CONTROL_WIDTH = 238
 IMAGE_MARGIN = 12
+VIEWPORT_WIDTH = 640
+VIEWPORT_HEIGHT = 480
+ORIENTATION_GUTTER = 120
+ORIENTATION_SIZE = 104
+
+
+def _fit_image_size(width, height, frame_width, frame_height):
+    """Fit a rendered frame into a fixed viewport without changing its aspect."""
+    scale = min(frame_width / width, frame_height / height)
+    return max(1, round(width * scale)), max(1, round(height * scale))
 
 _AXIS_COLORS = {
     "x": "#d64545",
@@ -96,15 +106,18 @@ def _png_buffer(rgb, orientation=None) -> BytesIO:
 
 
 def _draw_orientation_marker(rgb, orientation):
-    """Return a copy with the same orientation triad used by the browser UI."""
+    """Append a right-side axis reference without painting over scene pixels."""
     from PIL import Image, ImageDraw, ImageFont
 
-    image = Image.fromarray(rgb).convert("RGBA")
-    width, height = image.size
-    marker_size = min(104, int(min(width, height) * 0.22))
-    if marker_size < 20:
-        return image.convert("RGB")
-    left, top = width - marker_size - 8, height - marker_size - 8
+    scene = Image.fromarray(rgb).convert("RGBA")
+    width, height = scene.size
+    output_height = max(height, ORIENTATION_GUTTER)
+    image = Image.new("RGBA", (width + ORIENTATION_GUTTER, output_height),
+                      (248, 249, 250, 255))
+    image.paste(scene, (0, (output_height - height) // 2))
+    marker_size = ORIENTATION_SIZE
+    left = width + (ORIENTATION_GUTTER - marker_size) / 2
+    top = (output_height - marker_size) / 2
     scale = marker_size / 100.0
     overlay = Image.new("RGBA", image.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
@@ -173,6 +186,12 @@ class InspectablePNG(pn.reactive.ReactiveHTML):
     image_data = param.String(default="")
     image_width = param.Integer(default=1, bounds=(1, None))
     image_height = param.Integer(default=1, bounds=(1, None))
+    frame_width = param.Integer(default=640, bounds=(1, None))
+    frame_height = param.Integer(default=480, bounds=(1, None))
+    display_width = param.Integer(default=640, bounds=(1, None))
+    display_height = param.Integer(default=480, bounds=(1, None))
+    orientation_gutter = param.Integer(default=ORIENTATION_GUTTER, bounds=(1, None))
+    orientation_size = param.Integer(default=ORIENTATION_SIZE, bounds=(1, None))
     click_x = param.Integer(default=-1)
     click_y = param.Integer(default=-1)
     clicks = param.Integer(default=0)
@@ -184,14 +203,19 @@ class InspectablePNG(pn.reactive.ReactiveHTML):
     axis_z_y = param.Number(default=50.0)
 
     _template = """
-    <div id="frame" style="position:relative;display:inline-block;line-height:0">
-      <img id="image" src="${image_data}" width="${image_width}"
-           height="${image_height}" draggable="false"
-           style="display:block;cursor:crosshair"
-           onclick="${script('inspect')}"></img>
+    <div id="frame" style="display:flex;align-items:center;line-height:0;height:${frame_height}px">
+      <div id="image-frame" style="display:flex;align-items:center;justify-content:center;flex:none;width:${frame_width}px;height:${frame_height}px">
+      <div id="image-holder" style="width:${display_width}px;height:${display_height}px">
+        <img id="image" src="${image_data}" width="${display_width}"
+             height="${display_height}" draggable="false"
+             style="display:block;cursor:crosshair"
+             onclick="${script('inspect')}"></img>
+      </div>
+      </div>
+      <div id="orientation-holder" style="display:flex;align-items:center;justify-content:center;flex:none;width:${orientation_gutter}px;height:${frame_height}px;background:#f8f9fa">
       <svg id="orientation" viewBox="0 0 100 100"
            aria-label="World-axis orientation"
-           style="position:absolute;right:8px;bottom:8px;width:min(22%,104px);height:auto;pointer-events:none">
+           style="width:${orientation_size}px;height:${orientation_size}px;pointer-events:none">
         <circle cx="50" cy="50" r="42" fill="#f8f9fac0" stroke="#46464696"/>
         <line id="axis-x-line" x1="50" y1="50" x2="${axis_x_x}" y2="${axis_x_y}" stroke="#d64545" stroke-width="3"/>
         <line id="axis-y-line" x1="50" y1="50" x2="${axis_y_x}" y2="${axis_y_y}" stroke="#35a853" stroke-width="3"/>
@@ -203,6 +227,7 @@ class InspectablePNG(pn.reactive.ReactiveHTML):
         <text id="axis-y-label" x="${axis_y_x}" y="${axis_y_y}" dx="4" dy="-4" fill="#35a853" stroke="white" stroke-width="2" paint-order="stroke" font-size="13" font-weight="bold">Y</text>
         <text id="axis-z-label" x="${axis_z_x}" y="${axis_z_y}" dx="4" dy="-4" fill="#377bd1" stroke="white" stroke-width="2" paint-order="stroke" font-size="13" font-weight="bold">Z</text>
       </svg>
+      </div>
     </div>
     """
     _scripts = {
@@ -230,9 +255,11 @@ class Panel3DViewer(pn.viewable.Viewer):
         state = viewer.state
 
         self.width = pn.widgets.IntInput(
-            label="Width", value=state.width, start=1, width=CONTROL_WIDTH)
+            label="Resolution width (px)", value=state.width, start=1,
+            width=CONTROL_WIDTH)
         self.height = pn.widgets.IntInput(
-            label="Height", value=state.height, start=1, width=CONTROL_WIDTH)
+            label="Resolution height (px)", value=state.height, start=1,
+            width=CONTROL_WIDTH)
         (self.eye_x, self.eye_y, self.eye_z), self.eye_controls = \
             _vector_controls("Eye", state.eye)
         (self.target_x, self.target_y, self.target_z), self.target_controls = \
@@ -300,10 +327,21 @@ class Panel3DViewer(pn.viewable.Viewer):
         self.status = pn.pane.Markdown("")
         self._result = result
         self._orientation = _rendered_orientation(viewer)
+        # The notebook viewport is independent of the rendered pixel grid.
+        self._frame_width = VIEWPORT_WIDTH
+        self._frame_height = VIEWPORT_HEIGHT
+        display_width, display_height = _fit_image_size(
+            result["rgb"].shape[1], result["rgb"].shape[0],
+            self._frame_width, self._frame_height)
         self.image = InspectablePNG(
             image_data=_png_data_uri(result["rgb"]),
-            image_width=state.width, image_height=state.height,
-            width=state.width, height=state.height, margin=IMAGE_MARGIN,
+            image_width=result["rgb"].shape[1],
+            image_height=result["rgb"].shape[0],
+            frame_width=self._frame_width, frame_height=self._frame_height,
+            display_width=display_width, display_height=display_height,
+            width=self._frame_width + ORIENTATION_GUTTER,
+            height=self._frame_height,
+            margin=IMAGE_MARGIN,
             **_orientation_parameters(self._orientation))
         self.export_button = pn.widgets.FileDownload(
             callback=self._download_current_png,
@@ -521,8 +559,11 @@ class Panel3DViewer(pn.viewable.Viewer):
         height, width = result["rgb"].shape[:2]
         self._result = result
         self.image.image_data = _png_data_uri(result["rgb"])
-        self.image.image_width = self.image.width = int(width)
-        self.image.image_height = self.image.height = int(height)
+        display_width, display_height = _fit_image_size(
+            width, height, self._frame_width, self._frame_height)
+        self.image.param.update(
+            image_width=int(width), image_height=int(height),
+            display_width=display_width, display_height=display_height)
         self._orientation = _rendered_orientation(self.viewer)
         self.image.param.update(**_orientation_parameters(self._orientation))
         self.inspection.object = "Click the image to inspect a rendered point."

@@ -1,0 +1,57 @@
+# SPDX-FileCopyrightText: 2026 F4E
+# SPDX-License-Identifier: EUPL-1.2
+"""Run manually: PYTHONPATH=src mpiexec -n 2 python tests/cluster_mpi_smoke.py"""
+
+from aleathor import cluster
+import numpy as np
+
+assert cluster.is_available()
+cluster.initialize()
+try:
+    with cluster.ClusterSession() as session:
+        try:
+            session.read_mcnp("tests/data/does-not-exist.inp" if session.is_root else None)
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("missing input did not fail on every rank")
+
+        model = session.read_mcnp("tests/data/sphere_simple.inp" if session.is_root else None)
+        try:
+            session.estimate_volumes(model, max_rays=0 if session.is_root else 100)
+        except (ValueError, RuntimeError):
+            pass
+        else:
+            raise AssertionError("rank-local invalid option did not fail on every rank")
+        volumes = session.estimate_volumes(model, max_rays=1000)
+        assert volumes["rays_completed"] == 1000
+        assert volumes["rank_count"] == session.size
+        assert len(volumes["paths"]) == len(volumes["volumes"])
+
+        try:
+            session.render_3d(model, width=16, height=12,
+                              eye=(0, 0) if session.is_root else None)
+        except (ValueError, RuntimeError):
+            pass
+        else:
+            raise AssertionError("rank-local invalid camera did not fail on every rank")
+
+        frame = session.render_3d(model, width=32, height=24)
+        validation = session.validate_geometry(model, ray_count=32)
+        if session.is_root:
+            assert frame["rgb"].shape == (24, 32, 3)
+            assert validation is not None
+            assert isinstance(validation.errors, list)
+            serial_volumes = model.analysis.estimate_volumes(n_rays=1000)
+            assert np.allclose(volumes["volumes"], serial_volumes["volumes"], rtol=1e-6)
+            serial_frame = model.render_3d(width=32, height=24)
+            assert np.array_equal(frame["rgb"], serial_frame["rgb"])
+            serial_validation = model.analysis.validate_geometry(ray_count=32)
+            assert validation.summary == serial_validation.summary
+        else:
+            assert frame is None
+            assert validation is None
+    with cluster.ClusterSession() as reopened:
+        assert reopened.size >= 1
+finally:
+    cluster.finalize()

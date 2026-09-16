@@ -9,12 +9,17 @@ import subprocess
 import os
 import shutil
 import sys
+import shlex
 import numpy
 
 
 IS_WINDOWS = sys.platform == "win32"
 IS_MACOS = sys.platform == "darwin"
 CONDA_CLANG = os.environ.get("CONDA_CLANG", "").strip() == "1"
+USE_MPI = os.environ.get("USE_MPI", "0").strip() == "1"
+MPICC = os.environ.get("MPICC", "mpicc")
+if USE_MPI and IS_WINDOWS:
+    raise RuntimeError("USE_MPI=1 is not supported by the Windows build yet")
 
 if IS_WINDOWS and CONDA_CLANG:
     # Tell setuptools/distutils to use the already-activated conda compiler
@@ -35,7 +40,7 @@ class BuildExtWithLibrary(build_ext):
         """Report real sources without treating the generated archive as one."""
         return [
             path for path in super().get_source_files()
-            if Path(path).name != LIB_NAME
+            if Path(path).name not in (LIB_NAME, "libalea_cluster.a")
         ]
 
     def run(self):
@@ -138,6 +143,14 @@ class BuildExtWithLibrary(build_ext):
             print("STDERR:", result.stderr)
             raise RuntimeError(f"Failed to build C library: {result.stderr}")
 
+        if USE_MPI:
+            cluster_args = ["make", "RELEASE=1", "TINYPAR_BACKEND=native",
+                            "USE_MPI=1", f"MPICC={MPICC}", "cluster"]
+            result = subprocess.run(cluster_args, cwd=str(vendor), env=build_env,
+                                    capture_output=True, text=True)
+            if result.returncode != 0:
+                raise RuntimeError(f"MPI cluster build failed: {result.stdout}\n{result.stderr}")
+
         print("C library built successfully")
 
 
@@ -184,6 +197,30 @@ def get_extension():
         libraries = ["m"]
         compile_args.append("-pthread")
         link_args.append("-pthread")
+
+    if USE_MPI:
+        compile_args.append("-DALEATHOR_USE_MPI=1")
+        cluster_path = str(root / "csrc/libalea/bin/libalea_cluster.a")
+        # The cluster archive refers to core symbols in libalea_full.a.
+        link_args.extend([cluster_path, lib_path])
+        compile_probe = subprocess.run([MPICC, "--showme:compile"],
+                                       capture_output=True, text=True)
+        link_probe = subprocess.run([MPICC, "--showme:link"],
+                                    capture_output=True, text=True)
+        if compile_probe.returncode == 0 and link_probe.returncode == 0:
+            compile_args.extend(shlex.split(compile_probe.stdout))
+            link_args.extend(shlex.split(link_probe.stdout))
+        else:
+            # MPICH wrappers commonly expose the underlying command via -show.
+            probe = subprocess.run([MPICC, "-show"], capture_output=True, text=True)
+            if probe.returncode != 0:
+                raise RuntimeError(f"MPI wrapper {MPICC} cannot report compiler flags: {probe.stderr}")
+            flags = shlex.split(probe.stdout)[1:]
+            compile_args.extend(flag for flag in flags
+                                if flag.startswith(("-I", "-D", "-U", "-f", "-pthread")))
+            link_args.extend(flag for flag in flags
+                             if flag.startswith(("-L", "-l", "-Wl,", "-f", "-pthread")))
+        binding_dependencies.append(str(Path(cluster_path).relative_to(root)))
 
     return Extension(
         name="_alea",

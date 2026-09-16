@@ -5729,6 +5729,7 @@ class Model:
              surface_label_method: str = 'curves',
              label_min_pixels: int = 100,
              label_margin: int = 20,
+             show_errors: bool = False,
              **kwargs):
         """Plot a 2D slice of the geometry.
 
@@ -5763,6 +5764,9 @@ class Model:
                 (e.g. ``resolution=200`` is equivalent to ``(200, 200)``); a
                 tuple is passed through as ``(h, v)``.
             show_contours: Draw cell/material boundary contours.
+            show_errors: Mark slice findings confirmed as geometry errors by
+                local ownership probes. Exterior void and inconclusive
+                findings are not marked.
             universe_depth: Universe hierarchy depth. ``-1`` means innermost,
                 ``0`` means root only, positive values select that depth. If a
                 point has no cell exactly at the requested positive depth, the
@@ -5826,6 +5830,7 @@ class Model:
             legend_ncol=legend_ncol,
             resolution=resolution,
             show_contours=show_contours,
+            show_errors=show_errors,
             universe_depth=universe_depth,
             title=title,
             save=save,

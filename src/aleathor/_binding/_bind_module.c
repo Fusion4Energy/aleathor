@@ -413,6 +413,11 @@ static PyObject* mod_enable_logging(PyObject* self, PyObject* Py_UNUSED(ignored)
  * ============================================================================ */
 
 static PyMethodDef mod_methods[] = {
+#ifdef ALEATHOR_USE_MPI
+    {"cluster_initialize", mod_cluster_initialize, METH_NOARGS, NULL},
+    {"cluster_finalize", mod_cluster_finalize, METH_NOARGS, NULL},
+    {"cluster_create", mod_cluster_create, METH_O, NULL},
+#endif
     {"load_mcnp", mod_load_mcnp, METH_VARARGS,
      "load_mcnp(filename) -> System\n\nLoad MCNP input file."},
     {"load_mcnp_string", mod_load_mcnp_string, METH_VARARGS,
@@ -483,6 +488,9 @@ static struct PyModuleDef mod_module = {
 
 PyMODINIT_FUNC PyInit__alea(void) {
     import_array();
+#ifdef ALEATHOR_USE_MPI
+    if (PyType_Ready(&AleaTHORClusterType) < 0) return NULL;
+#endif
     /* Initialize types */
     if (PyType_Ready(&AleaTHORSystemType) < 0) return NULL;
     if (PyType_Ready(&AleaTHORVoidResultType) < 0) return NULL;
@@ -495,6 +503,14 @@ PyMODINIT_FUNC PyInit__alea(void) {
     /* Create module */
     PyObject* m = PyModule_Create(&mod_module);
     if (!m) return NULL;
+#ifdef ALEATHOR_USE_MPI
+    Py_INCREF(&AleaTHORClusterType);
+    if (PyModule_AddObject(m, "ClusterContext", (PyObject*)&AleaTHORClusterType) < 0) {
+        Py_DECREF(&AleaTHORClusterType);
+        Py_DECREF(m);
+        return NULL;
+    }
+#endif
 
     /* Add types */
     Py_INCREF(&AleaTHORSystemType);

@@ -2523,6 +2523,39 @@ def get_slice_stats(curves_result: Dict[str, Any],
 # High-level plot orchestration
 # =============================================================================
 
+def _plot_confirmed_slice_errors(ax, model, *, axis, value, origin, normal,
+                                 up, bounds, universe_depth):
+    """Mark only validator findings confirmed by in-plane ownership probes."""
+    plane = ({"axis": axis, "value": value} if axis is not None else
+             {"origin": origin, "normal": normal, "up": up})
+    result = model.analysis.validate_slice(
+        **plane, bounds=bounds, universe_depth=universe_depth,
+        allow_exterior_void=True)
+    plane_origin, u_axis, v_axis = _validation_plane_basis(
+        axis, value, origin, normal, up)
+    span = min(bounds[1] - bounds[0], bounds[3] - bounds[2])
+    scales = tuple(span * factor for factor in (1e-6, 1e-5, 1e-4))
+    points = []
+    for component in result.components():
+        confirmation = model.analysis.confirm_component(
+            component, u=tuple(u_axis), v=tuple(v_axis),
+            scales=scales, universe_depth=universe_depth)
+        if confirmation["status"] not in ("confirmed_gap", "confirmed_overlap"):
+            continue
+        point = component["representative"].get("sample_point")
+        if point is None:
+            continue
+        offset = np.asarray(point, dtype=float) - plane_origin
+        u = float(np.dot(offset, u_axis))
+        v = float(np.dot(offset, v_axis))
+        if bounds[0] <= u <= bounds[1] and bounds[2] <= v <= bounds[3]:
+            points.append((u, v))
+    if points:
+        ax.scatter(*zip(*points), marker="x", color="crimson",
+                   s=52, linewidths=1.7, zorder=8,
+                   label="_confirmed_errors")
+
+
 def plot(model: 'Model',
          axis: Optional[str] = None,
          value: Optional[float] = None,
@@ -2560,6 +2593,7 @@ def plot(model: 'Model',
          surface_label_method: str = 'curves',
          label_min_pixels: int = 100,
          label_margin: int = 20,
+         show_errors: bool = False,
          **kwargs):
     """Plot geometry slice using grid-based rendering.
 
@@ -2594,6 +2628,8 @@ def plot(model: 'Model',
             ``resolution=200`` is equivalent to ``(200, 200)``); a tuple is
             passed through as ``(h, v)``.
         show_contours: If True, draw boundary contours between cells
+        show_errors: Mark only geometry errors confirmed by local ownership
+            probes. This runs a slice validation when enabled.
         contour_color: Color for normal contour lines (default ``'black'``).
         contour_width: Width of contour lines (default ``0.5``).
         contour_style: Line style for normal contours (``'solid'``,
@@ -2618,9 +2654,6 @@ def plot(model: 'Model',
         contour_by: Which ID to use for contour boundaries: 'cell' (the
             default) or 'material'.
         **kwargs: Additional low-level rendering options (e.g. ``cmap``).
-            Geometry diagnostics are intentionally not accepted here; compute
-            them through ``model.analysis`` and draw them with the dedicated
-            overlay helpers.
 
     Returns:
         Matplotlib axes
@@ -2632,7 +2665,7 @@ def plot(model: 'Model',
 
     diagnostic_options = {
         'detect_errors', 'error_mode', 'error_layers', 'error_source',
-        'show_errors', 'show_error_pixels', 'show_error_lines',
+        'show_error_pixels', 'show_error_lines',
         'overlap_color', 'undefined_color', 'show_undefined_fill',
         'undefined_fill_color', 'error_contour_style',
     }
@@ -2839,6 +2872,12 @@ def plot(model: 'Model',
                       boundary_by='cell' if contour_by is None else contour_by,
                       method=surface_label_method)),
                   'S', 'darkred')
+
+    if show_errors:
+        _plot_confirmed_slice_errors(
+            ax, model, axis=axis, value=value, origin=origin,
+            normal=normal, up=up, bounds=bounds,
+            universe_depth=universe_depth)
 
     if save:
         _save_slice_figure(fig, (ax,), save, resolution)

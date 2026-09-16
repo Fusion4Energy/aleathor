@@ -185,7 +185,11 @@ view.show()
 
 Viewer rendering uses the requested resolution without a `max_pixels` cap.
 For 2D grid rendering, use `pixel_size`; ray slices use its width and
-`ray_rows` for their height. For 3D, use `width` and `height`.
+`ray_rows` for their height. For 3D, use `width` and `height` for the
+rendered pixel resolution. The 3D notebook viewport stays 640×480 display
+pixels; the image fits inside it without stretching.
+PNG export keeps the scene at the rendered resolution and adds a 120-pixel
+axis-marker margin on the right.
 Older saved 2D views still load, but their `max_pixels` field is ignored.
 The 3D renderer follows the geometry hierarchy to visible cells and has no
 `universe_depth` option. Diagnostic scan budgets are configured separately.
@@ -215,8 +219,9 @@ cells. Hidden geometry does not cast shadows.
 The 3D viewer displays frames from the native exact-CSG ray renderer directly
 in a Panel image pane; it does not use a Bokeh plot or tessellate the geometry.
 Use the camera fields and **Fit model** / **Render** controls to update the
-view. The lower-right world-axis marker follows the rendered camera, and
-**Save PNG** downloads the displayed frame with that marker. The same facade
+view. The world-axis marker sits to the right of the scene and follows the
+rendered camera. **Save PNG** places it in a right-side margin, preserving the
+scene pixels. The same facade
 can be used without a UI through `view.render()`.
 
 Get raw slice data:
@@ -279,3 +284,37 @@ Local documentation files:
 ## Development Note
 
 This package was developed with support from AI tools.
+
+### MPI cluster build (experimental)
+
+Build from source with `USE_MPI=1 python setup.py build_ext --inplace` and an
+MPI compiler wrapper (`MPICC=mpicc` by default). Ordinary builds do not link
+MPI. A cluster script must run on every participating MPI rank, for example
+`mpiexec -n 2 python script.py`. The `mpi4py` package is needed only when
+passing a custom communicator to `ClusterSession`.
+
+```python
+from aleathor import cluster
+
+cluster.initialize()
+try:
+    with cluster.ClusterSession() as session:
+        model = session.read_mcnp("model.i" if session.is_root else None)
+        result = session.estimate_volumes(model, max_rays=100000)
+        image = session.render_3d(model, width=640, height=480)
+        validation = session.validate_geometry(model, ray_count=10000)
+        if session.is_root:
+            print(result)
+            print(image["rgb"].shape, len(validation.errors))
+finally:
+    cluster.finalize()
+```
+
+Every member of a session must enter its operations and close it in matching
+order. The input is read by the group root and parsed on each rank, so each
+rank stores the complete model. Close sessions before finalizing the runtime.
+MPI calls must occur on the thread that initialized the cluster runtime.
+Volume results are returned on every rank; rendering and validation results
+are returned on the group root. The initial cluster renderer accepts width,
+height, eye, target, up, and custom colors; the remaining serial render controls
+will follow.

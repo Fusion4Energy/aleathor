@@ -334,7 +334,8 @@ def test_panel3d_viewer_loads_extension_and_uses_image_pane(monkeypatch):
     import panel as pn
 
     from aleathor.viewer3d.panel import (
-        CONTROL_WIDTH, IMAGE_MARGIN, Panel3DViewer, SIDEBAR_WIDTH)
+        CONTROL_WIDTH, IMAGE_MARGIN, Panel3DViewer, SIDEBAR_WIDTH,
+        VIEWPORT_WIDTH, VIEWPORT_HEIGHT, ORIENTATION_GUTTER)
     from aleathor.viewer3d import Viewer3D
 
     class Analysis:
@@ -434,8 +435,10 @@ def test_panel3d_viewer_loads_extension_and_uses_image_pane(monkeypatch):
     component._remove_clip()
     component._apply_widgets()
     assert len(viewer.state.render_kwargs()["clips"]) == 1
-    assert component.image.width == 20
-    assert component.image.height == 10
+    assert (component.image.width, component.image.height) == (
+        VIEWPORT_WIDTH + ORIENTATION_GUTTER, VIEWPORT_HEIGHT) == (760, 480)
+    assert (component.image.display_width, component.image.display_height) == (
+        640, 320)
     assert component.image.margin == IMAGE_MARGIN == 12
     exported = component._download_current_png()
     assert isinstance(exported, BytesIO)
@@ -472,6 +475,20 @@ def test_panel3d_viewer_loads_extension_and_uses_image_pane(monkeypatch):
     assert component.render_button.disabled is False
     assert component.fit_button.disabled is False
     assert component.status.object == ""
+    # Resolution changes the source frame and exported PNG, while the
+    # notebook viewport keeps its original size and the image fits inside it.
+    component.width.value = 40
+    component.height.value = 40
+    component._render()
+    assert viewer.last_result["rgb"].shape == (40, 40, 3)
+    assert (component.image.width, component.image.height) == (760, 480)
+    assert (component.image.frame_width, component.image.frame_height) == (640, 480)
+    assert (component.image.display_width, component.image.display_height) == (480, 480)
+    assert (component.image.image_width, component.image.image_height) == (40, 40)
+    from PIL import Image
+    small_export = np.asarray(Image.open(component._download_current_png()).convert("RGB"))
+    assert small_export.shape == (120, 160, 3)
+    assert np.array_equal(small_export[40:80, :40], viewer.last_result["rgb"])
     # Panel defers widget-to-Bokeh conversion until display time. Building the
     # root catches invalid widget parameter types that construction alone does
     # not validate.
@@ -494,11 +511,10 @@ def test_3d_orientation_marker_follows_camera_and_is_exported():
 
     white = np.full((480, 640, 3), 255, dtype=np.uint8)
     output = Image.open(_png_buffer(white, orientation)).convert("RGB")
-    assert output.size == (640, 480)
-    # The lower-right marker changes the exported image while the upper-left
-    # scene pixels remain untouched.
-    assert output.getpixel((0, 0)) == (255, 255, 255)
-    assert np.any(np.asarray(output)[360:, 520:] != 255)
+    assert output.size == (760, 480)
+    # Export preserves every scene pixel and places the marker in a new gutter.
+    assert np.all(np.asarray(output)[:, :640] == 255)
+    assert np.any(np.asarray(output)[:, 640:] != 255)
 
 
 def test_panel3d_viewer_selects_live_notebook_comms():

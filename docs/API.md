@@ -432,9 +432,12 @@ ath.plot_validation_overlay(ax, result, axis="z", value=0.0, legend=True)
 ```
 
 `plot_validation_overlay` projects each error point onto the slice plane and
-draws per-type markers. Geometry rendering and diagnostics are separate:
-`model.plot` always uses the ordinary rendering grid, while analysis methods
-must be called explicitly.
+draws per-type markers. For a simple plot showing only locally confirmed
+geometry errors, use `model.plot(..., show_errors=True)`. It validates the
+displayed slice and marks confirmed gap or overlap witnesses with red crosses.
+It does not show inconclusive findings or treat exterior void as an error.
+The check is sampled, so a plot without crosses does not certify the slice as
+error-free. Use the explicit analysis methods for detailed evidence.
 
 ### Validator-sourced error lines
 
@@ -2102,3 +2105,19 @@ _extract_slice_params(grid_result: dict)
 ```
 
 Extract unified slice parameters from any grid result dict (z, y, x, or arbitrary). Handles the dispatch logic for different grid dimension keys (`nx`/`ny`, `nx`/`nz`, `ny`/`nz`, `nu`/`nv`).
+
+## MPI cluster (optional)
+
+Build from source with `USE_MPI=1 python setup.py build_ext --inplace`, then run
+one Python process per rank with `mpiexec`. Import `aleathor.cluster` and call
+`initialize()` before creating a `ClusterSession`. Every rank in the session's
+communicator must enter `read_mcnp`, `read_openmc`, `estimate_volumes`,
+`render_3d`, and `validate_geometry` in matching order. Close the session
+collectively before `finalize()`.
+
+`ClusterSession(comm=...)` accepts an `mpi4py` intracommunicator when `mpi4py`
+is installed. With no communicator, it uses `MPI_COMM_WORLD` and does not need
+`mpi4py`. Volume results are returned on every rank. Render and geometry
+validation results are returned on the group root; other ranks receive `None`.
+The current cluster renderer exposes `width`, `height`, `eye`, `target`, `up`,
+and `custom_colors`.

@@ -373,6 +373,7 @@ static alea_slice_curves_t* get_slice_curves_allow_threads(
 #include "_bind_inspect.c"
 #include "_bind_mesh.c"
 #include "_bind_geo_validator.c"
+#include "_bind_cluster.c"
 
 /* ============================================================================
  * AleaTHORSystem Getters/Setters Table

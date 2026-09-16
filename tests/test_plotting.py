@@ -964,7 +964,6 @@ class TestModelPlot:
         ("detect_errors", True),
         ("error_layers", "lines"),
         ("error_source", "validator"),
-        ("show_errors", True),
         ("show_error_pixels", True),
         ("show_error_lines", True),
         ("overlap_color", "red"),
@@ -975,10 +974,40 @@ class TestModelPlot:
     ])
     def test_diagnostic_options_are_rejected(self, simple_model, bounds_xy,
                                              option, value):
-        """Geometry plotting must not implicitly run diagnostic pipelines."""
+        """Legacy diagnostic controls remain outside the plot API."""
         with pytest.raises(TypeError, match="model.analysis"):
             simple_model.plot(
                 axis="z", value=0, bounds=bounds_xy, **{option: value})
+
+    def test_show_errors_marks_confirmed_overlap_only(self, simple_model):
+        import aleathor as ath
+        import matplotlib.pyplot as plt
+
+        bounds = (-8, 8, -8, 8)
+        clean_baseline = simple_model.plot(
+            axis="z", value=0, bounds=bounds, resolution=60)
+        clean_ax = simple_model.plot(
+            axis="z", value=0, bounds=bounds, resolution=60,
+            show_errors=True)
+        assert len(clean_ax.collections) == len(clean_baseline.collections)
+        plt.close(clean_baseline.figure)
+        plt.close(clean_ax.figure)
+
+        model = ath.Model("overlap")
+        outer = ath.Sphere(0, 0, 0, radius=4)
+        inner = ath.Sphere(0, 0, 0, radius=2)
+        model.add_cell(region=-outer, material=1, density=1)
+        model.add_cell(region=-inner, material=2, density=1)
+        baseline = model.plot(axis="z", value=0, bounds=bounds,
+                              resolution=60)
+        ax = model.plot(axis="z", value=0, bounds=bounds,
+                        resolution=60, show_errors=True)
+        assert len(ax.collections) == len(baseline.collections) + 1
+        offsets = ax.collections[-1].get_offsets()
+        assert len(offsets) >= 1
+        assert all(abs(u) < 2 and abs(v) < 2 for u, v in offsets)
+        plt.close(baseline.figure)
+        plt.close(ax.figure)
 
     def test_error_mode_filtered_exact_coverage_contract(self):
         """The explicit exact-coverage API exposes its diagnostic contract.
