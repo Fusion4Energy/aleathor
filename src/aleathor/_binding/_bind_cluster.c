@@ -194,13 +194,16 @@ static PyObject* AleaTHORCluster_estimate_volumes(AleaTHORClusterObject* self,
                                                     PyObject* args) {
     PyObject* obj;
     unsigned long long max_rays, seed, workers, batch_size;
-    double target;
-    if (!PyArg_ParseTuple(args, "OKKKKd", &obj, &max_rays, &seed,
-                          &workers, &batch_size, &target)) return NULL;
+    double target, center_x = 0.0, center_y = 0.0, center_z = 0.0, radius = 0.0;
+    if (!PyArg_ParseTuple(args, "OKKKKd|dddd", &obj, &max_rays, &seed,
+                          &workers, &batch_size, &target,
+                          &center_x, &center_y, &center_z, &radius)) return NULL;
     if (!cluster_ready(self)) return NULL;
     AleaTHORSystemObject* sys = PyObject_TypeCheck(obj, &AleaTHORSystemType)
         ? (AleaTHORSystemObject*)obj : NULL;
-    alea_cluster_status_t local = sys && sys->sys && max_rays > 0
+    alea_cluster_status_t local = sys && sys->sys && max_rays > 0 &&
+        isfinite(center_x) && isfinite(center_y) && isfinite(center_z) &&
+        isfinite(radius) && radius >= 0.0
         ? ALEA_CLUSTER_OK : ALEA_CLUSTER_INVALID_ARGUMENT;
     size_t count = local == ALEA_CLUSTER_OK ? alea_volume_path_count(sys->sys) : 0;
     if (count == 0) local = ALEA_CLUSTER_INVALID_ARGUMENT;
@@ -224,6 +227,11 @@ static PyObject* AleaTHORCluster_estimate_volumes(AleaTHORClusterObject* self,
     options.requested_workers = (size_t)workers;
     options.batch_size = (size_t)batch_size;
     options.target_rel_error = target;
+    options.use_sampling_sphere = radius > 0.0;
+    options.sampling_center[0] = center_x;
+    options.sampling_center[1] = center_y;
+    options.sampling_center[2] = center_z;
+    options.sampling_radius = radius;
     alea_cluster_volume_stats_t stats;
     self->busy = 1;
     status = alea_cluster_estimate_volumes(self->cluster, sys->sys,

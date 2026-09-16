@@ -2121,3 +2121,7 @@ is installed. With no communicator, it uses `MPI_COMM_WORLD` and does not need
 validation results are returned on the group root; other ranks receive `None`.
 The current cluster renderer exposes `width`, `height`, `eye`, `target`, `up`,
 and `custom_colors`.
+
+`estimate_volumes` also accepts an optional `center=(x, y, z)` and positive
+`radius` to select a sampling sphere; without them libalea derives the sphere
+from the model. Every finite instance must fit inside an explicit sphere.

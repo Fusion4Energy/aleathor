@@ -111,8 +111,14 @@ class ClusterSession:
     def estimate_volumes(self, model: Model, *, max_rays: int = 100000,
                          seed: int = 42, workers: int = 0,
                          batch_size: int = 10000,
-                         target_rel_error: float = 0.0) -> dict:
-        """Estimate path volumes collectively; results are available on every rank."""
+                         target_rel_error: float = 0.0,
+                         center=None, radius=None) -> dict:
+        """Estimate path volumes collectively; results are available on every rank.
+
+        ``radius`` selects an explicit sampling sphere around ``center``.
+        Without a radius, libalea derives the sampling sphere from the model.
+        The explicit sphere must contain every finite instance being estimated.
+        """
         error = None
         try:
             if not isinstance(model, Model):
@@ -128,12 +134,28 @@ class ClusterSession:
                 raise OverflowError("cluster integer option exceeds 64-bit range")
             if not math.isfinite(target_rel_error) or not (0 <= target_rel_error <= 1):
                 raise ValueError("target_rel_error must be in [0, 1]")
+            if radius is None:
+                if center is not None:
+                    raise ValueError("center requires radius")
+                center = (0.0, 0.0, 0.0)
+                radius = 0.0
+            else:
+                radius = float(radius)
+                if not math.isfinite(radius) or radius <= 0:
+                    raise ValueError("radius must be finite and positive")
+                center = (0.0, 0.0, 0.0) if center is None else tuple(center)
+                if len(center) != 3:
+                    raise ValueError("center must have three coordinates")
+                center = tuple(float(value) for value in center)
+                if not all(math.isfinite(value) for value in center):
+                    raise ValueError("center coordinates must be finite")
             model._ensure_query_caches()
         except Exception as caught:
             error = caught
         self._agree_preparation(error)
         return self._native.estimate_volumes(
-            model._sys, max_rays, seed, workers, batch_size, target_rel_error)
+            model._sys, max_rays, seed, workers, batch_size, target_rel_error,
+            *center, radius)
 
     def render_3d(self, model: Model, *, width: int = 800,
                   height: int = 600, eye=None, target=None, up=None,

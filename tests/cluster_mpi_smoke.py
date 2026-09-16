@@ -28,6 +28,19 @@ try:
         assert volumes["rank_count"] == session.size
         assert len(volumes["paths"]) == len(volumes["volumes"])
 
+        explicit = session.estimate_volumes(
+            model, max_rays=1000, center=(1, 2, 3), radius=12)
+        assert explicit["rays_completed"] == 1000
+        assert explicit["rank_count"] == session.size
+
+        try:
+            session.estimate_volumes(
+                model, max_rays=100, radius=0 if session.is_root else 10)
+        except (ValueError, RuntimeError):
+            pass
+        else:
+            raise AssertionError("rank-local invalid sphere did not fail on every rank")
+
         try:
             session.render_3d(model, width=16, height=12,
                               eye=(0, 0) if session.is_root else None)

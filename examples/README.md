@@ -4,6 +4,23 @@ The notebooks are ordered by workflow, not by API module. Every geometry
 notebook is self-contained or uses data committed to this repository. Run a
 notebook from either the repository root or the `examples/` directory.
 
+For an MPI example, install from source with an MPI compiler available and run
+from the repository root:
+
+```bash
+USE_MPI=1 python -m pip install -e .
+mpiexec -n 4 python examples/cluster_volumes.py \
+    --rays 10000 --radius 10 tests/data/sphere_simple.inp
+```
+
+Each rank runs the script. Rank zero reads the input file, all ranks estimate
+volumes, and rank zero prints the result. The example also accepts `--format`,
+`--center`, `--batch`, `--workers`, `--seed`, `--target-rel-error`, `--csv`, and
+`-o`/`--output`, like libalea's C `cluster_volumes` example. The sampling
+sphere must contain every finite instance being estimated. The default
+`MPI_COMM_WORLD` session does not require `mpi4py`. Build and launch with the
+same MPI implementation.
+
 | Notebook | Focus | External data |
 |---|---|---|
 | `01_getting_started.ipynb` | Build, query, plot, and export a model | None |
