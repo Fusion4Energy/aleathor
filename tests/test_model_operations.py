@@ -984,9 +984,10 @@ class TestComponentInsertion:
         assert (2, 0, 0) in carved_region
 
     def test_component_reuses_imported_material(self):
+        from pathlib import Path
         import aleathor as ath
 
-        model = ath.read_mcnp("tests/data/reactor_core.inp")
+        model = ath.read_mcnp(Path(__file__).parent / "data" / "reactor_core.inp")
         component = ath.Sphere(0, 0, 0, radius=0.1)
         model.insert_component([
             {"region": -component, "cell_id": 999, "material": 1,
