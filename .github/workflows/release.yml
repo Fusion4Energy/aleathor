@@ -13,6 +13,7 @@ permissions:
 
 env:
   MPLBACKEND: Agg
+  USE_MPI: "0"
 
 jobs:
   build-msvc-windows:
@@ -55,9 +56,46 @@ jobs:
         with:
           name: release-msvc-windows-py${{ matrix.python-version }}
           path: dist/*.whl
+          if-no-files-found: error
+
+  build-unix-wheels:
+    name: ${{ matrix.label }} wheels (Python 3.12–3.14)
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {label: Linux x86_64, runner: ubuntu-24.04, platform: linux, arch: x86_64}
+          - {label: Linux aarch64, runner: ubuntu-24.04-arm, platform: linux, arch: aarch64}
+          - {label: macOS Intel, runner: macos-15-intel, platform: macos, arch: x86_64}
+          - {label: macOS Apple silicon, runner: macos-15, platform: macos, arch: arm64}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install cibuildwheel
+        run: python -m pip install --upgrade pip cibuildwheel
+
+      - name: Build and test wheels
+        env:
+          CIBW_BUILD: "cp312-* cp313-* cp314-*"
+          CIBW_ARCHS: ${{ matrix.arch }}
+          CIBW_ENVIRONMENT: "PORTABLE=1 MPLBACKEND=Agg USE_MPI=0"
+        run: python -m cibuildwheel --platform ${{ matrix.platform }} --output-dir wheelhouse
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.platform }}-${{ matrix.arch }}
+          path: wheelhouse/*.whl
+          if-no-files-found: error
 
   upload-github-release-assets:
-    needs: [build-msvc-windows]
+    needs: [build-msvc-windows, build-unix-wheels]
     runs-on: ubuntu-latest
     permissions:
       contents: write

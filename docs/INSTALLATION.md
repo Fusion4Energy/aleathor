@@ -11,10 +11,12 @@ Source installs therefore need Python packaging tools and a C toolchain.
 Native worker threads are always enabled through libalea's bundled tinypar
 backend; no separate parallel runtime is required.
 
-## Prebuilt Windows Release Wheels
+## Prebuilt Release Wheels
 
-GitHub Releases provide Windows x64 wheels for supported Python versions.
-Choose the wheel matching the target Python version and install it directly:
+GitHub Releases provide wheels for Python 3.12, 3.13, and 3.14 on Windows x64,
+Linux x86_64 and aarch64, and macOS Intel and Apple silicon. These wheels do
+not include MPI. Choose the wheel matching your Python version and platform,
+then install it directly. For example, on Windows:
 
 ```powershell
 py -3.13 -m venv .venv
@@ -60,6 +62,8 @@ These environment variables are read by `setup.py`:
 | Variable | Default | Effect |
 |----------|---------|--------|
 | `PORTABLE` | `1` | Uses portable release flags. Set `PORTABLE=0` to allow `-march=native` on GNU-style builds. Do not distribute wheels built with `PORTABLE=0`. |
+| `USE_MPI` | `0` | Set to `1` for an MPI-enabled source build on Unix. Release wheels use `0`. |
+| `MPICC` | `mpicc` | MPI compiler wrapper used when `USE_MPI=1`. |
 | `CONDA_CLANG` | unset | Windows only. Set to `1` to use an activated conda `clang-cl` toolchain instead of Visual Studio discovery. |
 
 ### Linux

@@ -2,23 +2,21 @@
 #
 # SPDX-License-Identifier: EUPL-1.2
 
-# Windows compatibility wheels built and tested with the LLVM clang-cl toolchain.
+# Optional Windows compatibility check with the LLVM clang-cl toolchain.
 #
 # Wheels for cp310..cp314 use libalea's bundled Win32 tinypar backend. These are
-# retained as workflow artifacts for compiler coverage; the MSVC workflow is
-# the sole publisher of canonical GitHub Release wheels because compiler
-# identity is not represented in a wheel filename.
+# retained as workflow artifacts for compiler coverage. The main release
+# workflow publishes the canonical MSVC Windows wheels; compiler identity is
+# not represented in a wheel filename.
 #
 # CONDA_CLANG=1 is reused here purely as libalea's "use the clang-cl/llvm-lib
 # toolchain" switch. There is no conda in this workflow: clang-cl, lld-link,
 # llvm-lib come from the official LLVM installer, and
 # nmake (the Makefile.msvc driver) comes from the runner's Visual Studio.
 
-name: Release (clang, Windows)
+name: Windows clang-cl compatibility
 
 on:
-  release:
-    types: [published]
   workflow_dispatch:
 
 permissions:
