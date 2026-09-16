@@ -79,62 +79,104 @@ assert len(model.slice.grid(**kwargs)["cell_ids"]) == 256 * 256
 
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="POSIX signals required")
-def test_overlapping_native_calls_restore_sigint_once():
+@pytest.mark.parametrize("first_to_finish", [0, 1])
+@pytest.mark.parametrize("interrupt_after_first", [False, True])
+def test_overlapping_native_calls_restore_sigint_once(
+        tmp_path, first_to_finish, interrupt_after_first):
     script = r"""
-import os
+import logging
+from pathlib import Path
 import signal
+import sys
 import threading
-import time
 
+import _alea
 import aleathor as ath
 
-ath.set_parallel_threads(4)
-
-def make_model(name):
-    model = ath.Model(name)
-    sphere = ath.Sphere(0, 0, 0, radius=5.0)
-    box = ath.RPP(-10, 10, -10, 10, -10, 10)
-    model.add_cell(region=-sphere, material=1, density=1.0)
-    model.add_cell(region=-box & +sphere, material=2, density=1.0)
-    return model
-
-models = [make_model("signal scope 1"), make_model("signal scope 2")]
-ready = [threading.Event(), threading.Event()]
+directory = Path(sys.argv[1])
+first_to_finish = int(sys.argv[2])
+interrupt_after_first = int(sys.argv[3])
+entered = [threading.Event(), threading.Event()]
+release = [threading.Event(), threading.Event()]
 outcomes = [None, None]
-previous = signal.getsignal(signal.SIGINT)
+gate_timeouts = []
+python_signals = []
+
+def previous_handler(signum, frame):
+    python_signals.append(signum)
+
+signal.signal(signal.SIGINT, previous_handler)
+ath.set_log_level(ath.LOG_ERROR)
+logger = logging.getLogger("aleathor")
+
+def pause_native_call(record):
+    index = {"scope-0": 0, "scope-1": 1}.get(record.threadName)
+    if index is not None:
+        # The missing-file error is logged from inside load_mcnp's native
+        # SIGINT scope. Keep that scope active until the main thread releases it.
+        # A logger filter runs without the serialization lock of a log handler.
+        entered[index].set()
+        if not release[index].wait(10):
+            gate_timeouts.append(index)
+    return False
+
+logger.addFilter(pause_native_call)
 
 def run(index):
-    ready[index].set()
     try:
-        models[index].slice.grid(
-            axis="z", value=0.0, bounds=(-10, 10, -10, 10),
-            resolution=(2400, 2400))
+        _alea.load_mcnp(str(directory / f"missing-{index}.inp"))
         outcomes[index] = "completed"
     except KeyboardInterrupt:
         outcomes[index] = "KeyboardInterrupt"
     except BaseException as exc:
         outcomes[index] = type(exc).__name__
 
-threads = [threading.Thread(target=run, args=(index,)) for index in range(2)]
-for thread in threads:
-    thread.start()
-for event in ready:
-    assert event.wait(5)
-time.sleep(0.1)
-os.kill(os.getpid(), signal.SIGINT)
-for thread in threads:
-    thread.join(20)
+threads = [threading.Thread(target=run, args=(index,), name=f"scope-{index}",
+                            daemon=True) for index in range(2)]
+try:
+    # Establish entry order, then exercise both possible exit orders.
+    for index, thread in enumerate(threads):
+        thread.start()
+        assert entered[index].wait(5), (index, outcomes)
 
-assert not any(thread.is_alive() for thread in threads), outcomes
-assert outcomes == ["KeyboardInterrupt", "KeyboardInterrupt"], outcomes
-assert signal.getsignal(signal.SIGINT) == previous
+    for position, index in enumerate((first_to_finish, 1 - first_to_finish)):
+        # Signal either both scopes, or the remaining scope after the first
+        # exits normally. Deliver synchronously on this thread.
+        if position == interrupt_after_first:
+            signal.raise_signal(signal.SIGINT)
+            assert python_signals == [], python_signals
+        release[index].set()
+        threads[index].join(5)
+        assert not threads[index].is_alive(), outcomes
+        expected = "OSError" if position < interrupt_after_first else "KeyboardInterrupt"
+        assert outcomes[index] == expected, outcomes
+
+    assert not gate_timeouts, gate_timeouts
+finally:
+    for event in release:
+        event.set()
+    for thread in threads:
+        if thread.ident is not None:
+            thread.join(5)
+    logger.removeFilter(pause_native_call)
+
+# Exercise the restored OS handler; getsignal alone caches Python's handler.
+signal.raise_signal(signal.SIGINT)
+assert python_signals == [signal.SIGINT], python_signals
+assert signal.getsignal(signal.SIGINT) == previous_handler
 
 # The final scope must also clear the process-wide cooperative flag.
-grid = models[0].slice.grid(
+model = ath.Model("after interrupt")
+sphere = ath.Sphere(0, 0, 0, radius=5.0)
+model.add_cell(region=-sphere, material=1, density=1.0)
+grid = model.slice.grid(
     axis="z", value=0.0, bounds=(-2, 2, -2, 2), resolution=(32, 32))
 assert len(grid["cell_ids"]) == 32 * 32
 """
-    subprocess.run([sys.executable, "-c", script], check=True, timeout=40)
+    subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path), str(first_to_finish),
+         str(int(interrupt_after_first))],
+        check=True, timeout=40)
 
 
 # =========================================================================
