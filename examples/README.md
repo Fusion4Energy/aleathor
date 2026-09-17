@@ -21,6 +21,17 @@ sphere must contain every finite instance being estimated. The default
 `MPI_COMM_WORLD` session does not require `mpi4py`. Build and launch with the
 same MPI implementation.
 
+For a distributed 3D render, run:
+
+```bash
+mpiexec -n 4 python examples/cluster_render.py \
+    tests/data/sphere_simple.inp sphere.png 640 480
+```
+
+The same script can run within a Slurm allocation using `srun --mpi=pmix -n 4`
+when the site's MPI and Slurm PMIx installations are compatible. Use `--eye`,
+`--target`, and `--up` to set the camera; only rank zero saves the PNG.
+
 | Notebook | Focus | External data |
 |---|---|---|
 | `01_getting_started.ipynb` | Build, query, plot, and export a model | None |
