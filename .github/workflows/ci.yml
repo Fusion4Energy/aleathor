@@ -136,7 +136,7 @@ jobs:
       - name: Install and test
         shell: pwsh
         env:
-          CONDA_CLANG: "1"
+          WINDOWS_CLANG_CL: "1"
         run: |
           (& conda "shell.powershell" "hook") | Out-String | Invoke-Expression
           conda activate aleathor-build

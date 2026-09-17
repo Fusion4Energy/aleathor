@@ -64,7 +64,7 @@ These environment variables are read by `setup.py`:
 | `PORTABLE` | `1` | Uses portable release flags. Set `PORTABLE=0` to allow `-march=native` on GNU-style builds. Do not distribute wheels built with `PORTABLE=0`. |
 | `USE_MPI` | `0` | Set to `1` for an MPI-enabled source build on Unix. Release wheels use `0`. |
 | `MPICC` | `mpicc` | MPI compiler wrapper used when `USE_MPI=1`. |
-| `CONDA_CLANG` | unset | Windows only. Set to `1` to use an activated conda `clang-cl` toolchain instead of Visual Studio discovery. |
+| `WINDOWS_CLANG_CL` | unset | Windows only. Set to `1` to use `clang-cl` instead of Visual Studio compiler discovery. |
 
 ### Linux
 
@@ -128,22 +128,41 @@ python -m pip install -e .
 enters the x64 developer environment, builds `libalea_full.lib`, and then lets
 setuptools build the `_alea` extension.
 
-### Windows with Conda
+### Windows with clang-cl
 
-Conda is not required at runtime. This optional path provides an
-MSVC-compatible clang toolchain for users without a separately installed
-Visual Studio toolchain:
+`WINDOWS_CLANG_CL=1` selects the MSVC-compatible LLVM compiler and linker.
+For a source build, install:
+
+- Python 3.10 or newer (the supplied conda environment uses Python 3.12).
+- Conda or Miniforge if using the supplied environment file.
+- Visual Studio 2019 or newer, or Visual Studio Build Tools, with the C++ x64
+  toolset and a Windows SDK. `clang-cl` needs their MSVC/CRT and SDK headers
+  and libraries even though it does not use `cl.exe` to compile.
+- `clang-cl`, `lld-link`, and `llvm-lib`, plus `jom` or `nmake`. The supplied
+  conda environment installs the LLVM tools and `jom`; a separate LLVM
+  installation can supply the LLVM tools when `nmake` is available.
+
+Open an **x64 Native Tools Command Prompt for VS** before building. It sets
+`INCLUDE`, `LIB`, and the other paths needed to find the SDK and MSVC files.
+From that prompt, the conda route is:
 
 ```bat
 conda env create -f conda-windows-environment.yml
 conda activate aleathor-build
-set CONDA_CLANG=1
+where clang-cl
+where lld-link
+where llvm-lib
+where jom
+set WINDOWS_CLANG_CL=1
 python -m pip install --no-build-isolation --no-deps --force-reinstall .
 ```
 
-The environment provides `clang-cl`, `llvm-lib`, `lld-link`, `jom`, and the
-Windows SDK headers and libraries. tinypar uses Win32 threads and adds no
-external runtime dependency.
+Each `where` command should find the named tool. If the build reports missing
+`vcruntime.h` or `windows.h`, check that the C++ toolset and Windows SDK are
+installed and that the x64 developer prompt was opened before activating
+conda. The switch works with an LLVM installation outside conda too: put its
+tools on `PATH`, use the x64 developer prompt, and set `WINDOWS_CLANG_CL=1`.
+tinypar uses Win32 threads and adds no external runtime dependency.
 
 ### VS Code notebooks and the Panel viewer
 

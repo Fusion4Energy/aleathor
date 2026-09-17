@@ -373,7 +373,7 @@ The package uses a custom `setup.py` that:
    - GNU-style builds use `make full` and produce `bin/libalea_full.a`.
    - Windows MSVC builds use `build-msvc.ps1`, `nmake`, and `Makefile.msvc`,
      producing `bin/libalea_full.lib`.
-   - Windows conda builds set `CONDA_CLANG=1` and use the conda `clang-cl`
+   - Windows conda builds set `WINDOWS_CLANG_CL=1` and use the conda `clang-cl`
      toolchain while still targeting the MSVC ABI.
 2. Builds the CPython extension (`_alea`) linking against the full static
    library for the active toolchain.

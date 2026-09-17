@@ -15,15 +15,15 @@ import numpy
 
 IS_WINDOWS = sys.platform == "win32"
 IS_MACOS = sys.platform == "darwin"
-CONDA_CLANG = os.environ.get("CONDA_CLANG", "").strip() == "1"
+WINDOWS_CLANG_CL = os.environ.get("WINDOWS_CLANG_CL", "").strip() == "1"
 USE_MPI = os.environ.get("USE_MPI", "0").strip() == "1"
 MPICC = os.environ.get("MPICC", "mpicc")
 if USE_MPI and IS_WINDOWS:
     raise RuntimeError("USE_MPI=1 is not supported by the Windows build yet")
 
-if IS_WINDOWS and CONDA_CLANG:
-    # Tell setuptools/distutils to use the already-activated conda compiler
-    # environment instead of probing for an installed Visual Studio.
+if IS_WINDOWS and WINDOWS_CLANG_CL:
+    # Use the active Windows compiler environment instead of probing for an
+    # installed Visual Studio toolchain.
     os.environ.setdefault("DISTUTILS_USE_SDK", "1")
     os.environ.setdefault("MSSdk", "1")
 
@@ -51,8 +51,8 @@ class BuildExtWithLibrary(build_ext):
         super().run()
 
     def build_extensions(self):
-        if IS_WINDOWS and CONDA_CLANG and self.compiler.compiler_type == "msvc":
-            # conda's compiler activation exports CC=clang.exe and AR=llvm-ar.exe.
+        if IS_WINDOWS and WINDOWS_CLANG_CL and self.compiler.compiler_type == "msvc":
+            # The active environment may export CC=clang.exe and AR=llvm-ar.exe.
             # For CPython's MSVC ABI extension build we need the MSVC-compatible
             # LLVM frontends instead.  Initialize first: MSVCCompiler.initialize
             # assigns cl.exe/link.exe and would otherwise overwrite these values
@@ -76,9 +76,9 @@ class BuildExtWithLibrary(build_ext):
         vendor = root / "csrc/libalea"
 
         if IS_WINDOWS:
-            if CONDA_CLANG:
-                # No-admin Windows path: a conda environment with clang-cl,
-                # llvm-lib, jom, and the Windows SDK activation already on PATH.
+            if WINDOWS_CLANG_CL:
+                # Use clang-cl and llvm-lib from the active environment, plus
+                # jom or nmake and Windows SDK/MSVC headers and libraries.
                 # Makefile.msvc skips the Visual Studio guard here.
                 make_tool = os.environ.get("NMAKE", "").strip()
                 if make_tool:
@@ -91,7 +91,7 @@ class BuildExtWithLibrary(build_ext):
                     args = ["nmake", "/nologo"]
                 args.extend([
                     "/f", "Makefile.msvc",
-                    "CONDA_CLANG=1",
+                    "WINDOWS_CLANG_CL=1",
                     "RELEASE=1",
                 ])
             else:

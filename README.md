@@ -50,7 +50,7 @@ Requirements:
 `matplotlib` and `numpy` are installed as package dependencies.
 
 See [Installation](docs/INSTALLATION.md) for release-wheel instructions and
-complete Linux, macOS, Windows MSVC, and conda/no-admin source-build
+complete Linux, macOS, Windows MSVC, and conda source-build
 instructions.
 The `conda-linux-environment.yml`, `conda-macos-environment.yml`, and
 `conda-windows-environment.yml` files provide the conda toolchain environments
@@ -61,7 +61,7 @@ used by the documentation.
 | Variable | Default | Effect |
 |----------|---------|--------|
 | `PORTABLE` | `1` | When `0`, compile with `-march=native`. Do not distribute wheels built this way. |
-| `CONDA_CLANG` | `0` | On Windows, when `1`, build with an activated conda clang-cl toolchain instead of Visual Studio discovery. |
+| `WINDOWS_CLANG_CL` | `0` | On Windows, when `1`, build with clang-cl instead of Visual Studio compiler discovery. Requires the Windows SDK and MSVC C++ headers/libraries; see [Installation](docs/INSTALLATION.md#windows-with-clang-cl). |
 
 At runtime, `ALEA_NUM_THREADS` sets the process worker limit. It can also be
 configured before the first parallel operation with

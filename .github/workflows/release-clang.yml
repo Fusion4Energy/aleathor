@@ -9,9 +9,9 @@
 # workflow publishes the canonical MSVC Windows wheels; compiler identity is
 # not represented in a wheel filename.
 #
-# CONDA_CLANG=1 is reused here purely as libalea's "use the clang-cl/llvm-lib
-# toolchain" switch. There is no conda in this workflow: clang-cl, lld-link,
-# llvm-lib come from the official LLVM installer, and
+# WINDOWS_CLANG_CL=1 selects libalea's clang-cl/llvm-lib toolchain.
+# There is no conda in this workflow: clang-cl, lld-link, and llvm-lib come
+# from the official LLVM installer, and
 # nmake (the Makefile.msvc driver) comes from the runner's Visual Studio.
 
 name: Windows clang-cl compatibility
@@ -56,7 +56,7 @@ jobs:
           # win_amd64 (Windows is handled by the dedicated release workflows).
           CIBW_BUILD: "cp310-* cp311-* cp312-* cp313-* cp314-*"
           CIBW_SKIP: "*-win32"
-          CIBW_ENVIRONMENT_WINDOWS: 'CONDA_CLANG=1 MPLBACKEND=Agg'
+          CIBW_ENVIRONMENT_WINDOWS: 'WINDOWS_CLANG_CL=1 MPLBACKEND=Agg'
           CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: 'delvewheel repair -w {dest_dir} {wheel}'
           CIBW_TEST_COMMAND: 'pytest {project}/tests -x && python -c "import _alea; assert _alea.PARALLEL_MAX_THREADS >= 1"'
         run: python -m cibuildwheel --platform windows --output-dir wheelhouse

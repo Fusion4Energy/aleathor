@@ -2,10 +2,12 @@
 #
 # SPDX-License-Identifier: EUPL-1.2
 #
-# Conda environment for the no-admin Windows source-build path.
+# Conda environment for Windows clang-cl source builds.
+# Requires Windows SDK and MSVC C++ headers/libraries from Visual Studio or
+# Build Tools, with the x64 developer environment active before conda activation.
 # After activation, build aleathor with:
 #
-#   set CONDA_CLANG=1
+#   set WINDOWS_CLANG_CL=1
 #   python -m pip install --no-build-isolation --no-deps --force-reinstall .
 
 name: aleathor-build
