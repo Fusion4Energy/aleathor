@@ -1100,6 +1100,40 @@ def test_panel_diagnostic_data_marks_witnesses_and_coalesces_provisional_tiles()
     assert data["markers"]["component_index"] == [0, 1]
 
 
+def test_panel_hides_boundary_only_overlap_from_diagnostic_visuals():
+    import numpy as np
+
+    from aleathor.viewer.panel.presentation import (
+        diagnostic_boundary_data, diagnostic_data, diagnostic_result_catalog,
+        selected_component_outline_data)
+
+    grid = {
+        "normal": (0.0, 0.0, 1.0),
+        "x_min": 0.0, "x_max": 2.0, "y_min": 0.0, "y_max": 1.0,
+        "nx": 2, "ny": 1,
+        "cell_ids": np.array([1, 3]),
+        "secondary_cell_ids": np.array([2, 4]),
+        "coverage": np.array([2, 2]),
+        "errors": np.array([1, 1]),
+    }
+    report = {"components": [{
+        "category": "overlap", "status": "boundary_only",
+        "evidence_level": "inconclusive", "pixel_bounds": (0, 0, 0, 0),
+        "representative": {"pixel": (0, 0)},
+    }, {
+        "category": "overlap", "status": "confirmed_overlap",
+        "evidence_level": "confirmed_extent", "pixel_bounds": (1, 1, 0, 0),
+        "representative": {"pixel": (1, 0)},
+    }]}
+
+    assert diagnostic_data(report, grid)["markers"]["component_index"] == [1]
+    assert set(diagnostic_boundary_data(report, grid)["component_index"]) == {1}
+    assert [row["index"] for row in diagnostic_result_catalog(
+        report, None)["rows"]] == [1]
+    assert selected_component_outline_data(report, grid, 0)["left"] == []
+    assert selected_component_outline_data(report, grid, 1)["left"] == [1.0]
+
+
 def test_panel_diagnostic_boundaries_trace_retained_sampled_components():
     import numpy as np
 

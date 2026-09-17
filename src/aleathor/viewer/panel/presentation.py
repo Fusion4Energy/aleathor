@@ -26,6 +26,13 @@ from ..plane import SlicePlane
 
 LEGEND_PAGE_SIZE = 50
 
+
+def _visible_diagnostic_component(component):
+    """Hide sampled overlap witnesses with no confirmed area support."""
+    return not (component.get("category") == "overlap" and
+                component.get("status") == "boundary_only")
+
+
 DIAGNOSTIC_COLORS = {
     "gap": "#e53935",
     "overlap": "#d81b60",
@@ -816,6 +823,8 @@ def _diagnostic_boundary_data_single(report, grid, *, scope,
 
     retained = {}
     for index, component in enumerate(components):
+        if not _visible_diagnostic_component(component):
+            continue
         point = component.get("representative", {}).get("pixel")
         if point is None or len(point) != 2:
             continue
@@ -1010,6 +1019,8 @@ def selected_component_outline_data(report, grid, index):
     if grid is None or index < 0 or index >= len(components):
         return empty
     component = components[index]
+    if not _visible_diagnostic_component(component):
+        return empty
     bounds = component.get("pixel_bounds")
     if bounds is None or len(bounds) != 4:
         return empty
@@ -1383,6 +1394,8 @@ def _diagnostic_data_single(report, grid, *, tile_size=(16, 16), scope="viewport
         return empty
     markers = {"x": [], "y": [], "color": [], "marker": [], "label": [], "component_index": [], "scope": []}
     for component_index, item in enumerate(report.get("components", ())):
+        if not _visible_diagnostic_component(item):
+            continue
         point = item.get("representative", {}).get("pixel")
         if point is None:
             continue
@@ -1562,6 +1575,8 @@ def diagnostic_result_catalog(report, transition_report, *, finding_filter="All"
     """
     rows = []
     for index, component in enumerate((report or {}).get("components", ())):
+        if not _visible_diagnostic_component(component):
+            continue
         evidence = str(component.get("evidence_level", "inconclusive"))
         kind = diagnostic_finding_kind({
             "category": component.get("category"),
