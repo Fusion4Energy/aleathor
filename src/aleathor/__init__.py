@@ -117,8 +117,7 @@ from .nucdata import (
     PhotonResponse,
     PhotonResponseCurve,
     PhotonSourceSpectrum,
-    PhotonContributor,
-    PhotonContributionReport,
+    PhotonSourceAttribution,
     parse_zaid,
     reaction_classify,
 )
@@ -354,8 +353,7 @@ __all__ = [
     'PhotonResponse',
     'PhotonResponseCurve',
     'PhotonSourceSpectrum',
-    'PhotonContributor',
-    'PhotonContributionReport',
+    'PhotonSourceAttribution',
     'parse_zaid',
     'reaction_classify',
     # Viewer

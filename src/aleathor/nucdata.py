@@ -33,7 +33,7 @@ Example:
 
 from __future__ import annotations
 import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional, List, Dict, Any, Tuple
 
 import numpy as np
@@ -708,6 +708,10 @@ class NucMaterial:
         seed: int = 1,
         allow_partial: bool = False,
         include_channels: bool = False,
+        method: str = "monte_carlo",
+        _energy_offset: int = 0,
+        _component_filter: int = -1,
+        _parent_mt_filter: int = -1,
     ) -> 'PhotonResponse':
         """Estimate a neutron-to-photon production response matrix.
 
@@ -727,8 +731,12 @@ class NucMaterial:
             allow_partial: Return a result when decoded channels fail the
                 native-grid audit against the published aggregate response.
             include_channels: Preserve individual production-channel responses.
-                This is normally only needed for attribution; use
-                :meth:`photon_contributors` for the user-facing workflow.
+                This is normally only needed internally for
+                :meth:`PhotonSourceSpectrum.contributors`.
+            method: ``"monte_carlo"`` preserves the original sampler;
+                ``"hybrid"`` integrates supported lines and tabular spectra;
+                ``"deterministic"`` requires every active channel to be
+                integrable and raises for an unsupported distribution.
 
         Returns:
             :class:`PhotonResponse` with response values, sampling errors, and
@@ -740,8 +748,12 @@ class NucMaterial:
             raise ValueError("neutron_energies must be a non-empty 1-D array")
         if edges.ndim != 1 or len(edges) < 2:
             raise ValueError("photon_edges must contain at least two values")
-        if isinstance(samples_per_channel, bool) or samples_per_channel <= 0:
+        if (isinstance(samples_per_channel, bool) or
+                not isinstance(samples_per_channel, (int, np.integer)) or
+                samples_per_channel <= 0):
             raise ValueError("samples_per_channel must be a positive integer")
+        if method not in {"monte_carlo", "hybrid", "deterministic"}:
+            raise ValueError("method must be 'monte_carlo', 'hybrid', or 'deterministic'")
         if not any(nuclide.photon_productions() for nuclide, _ in self._components):
             raise ValueError("material has no decoded neutron-induced photon-production channels")
 
@@ -749,6 +761,11 @@ class NucMaterial:
             energies, edges,
             samples_per_channel=int(samples_per_channel), seed=int(seed),
             by_channel=bool(include_channels),
+            deterministic_lines=method != "monte_carlo",
+            energy_offset=int(_energy_offset),
+            component_filter=int(_component_filter),
+            parent_mt_filter=int(_parent_mt_filter),
+            deterministic_only=method == "deterministic",
         )
         result = PhotonResponse(
             neutron_energies=energies.copy(),
@@ -766,7 +783,7 @@ class NucMaterial:
             aggregate_available=native.get("aggregate_available"),
             native_grid_consistent=native.get("native_grid_consistent"),
         )
-        if not allow_partial and not result.channels_complete:
+        if not allow_partial and result.coverage_status == "inconsistent":
             raise RuntimeError(
                 "decoded photon-production channels do not reproduce the "
                 "published aggregate on the native ACE energy grid; "
@@ -774,139 +791,63 @@ class NucMaterial:
             )
         return result
 
-    def photon_contributors(
-        self,
-        neutron_energies,
-        photon_window,
-        *,
-        neutron_flux=None,
-        group_by: str = "reaction",
-        samples_per_channel: int = 2048,
-        seed: int = 1,
-        allow_partial: bool = False,
-    ) -> 'PhotonContributionReport':
-        """Rank what produces photons in a selected energy window.
+    def photon_source(
+        self, spectrum, photon_edges, *, samples_per_channel: int = 2048,
+        seed: int = 1, allow_partial: bool = False,
+        method: str = "hybrid", chunk_size: int = 32,
+        memory_budget_bytes: int = 64 << 20,
+    ) -> 'PhotonSourceSpectrum':
+        """Fold a pointwise neutron spectrum without storing a full response.
 
-        Pass one incident neutron energy for a pointwise ranking. For a neutron
-        spectrum, pass an ascending energy grid and the matching differential
-        flux in neutrons/cm²/s/MeV; contributions are then source rates in
-        photons/cm³/s.
-
-        Args:
-            neutron_energies: One energy or a one-dimensional grid (MeV).
-            photon_window: ``(low, high)`` photon energies (MeV).
-            neutron_flux: Optional differential neutron flux evaluated on the
-                grid. It is required when more than one energy is supplied.
-            group_by: ``"reaction"`` (default), ``"nuclide"``, or
-                ``"channel"``.
-            samples_per_channel: Photon samples per production channel.
-            seed: Deterministic sampling seed.
-            allow_partial: Allow tables whose decoded channels fail the
-                native-grid audit against the aggregate production response.
-
-        Returns:
-            A :class:`PhotonContributionReport`, sorted from largest to
-            smallest contribution.
+        The returned source can answer isotope, reaction, and incident-energy
+        attribution queries by evaluating bounded channel blocks on demand.
+        ``memory_budget_bytes`` bounds the response arrays for one block.
         """
-        energies = np.atleast_1d(np.asarray(neutron_energies, dtype=float))
-        if energies.ndim == 0:
-            energies = energies.reshape(1)
-        if energies.ndim != 1 or not len(energies):
-            raise ValueError("neutron_energies must be one energy or a non-empty 1-D grid")
-        try:
-            low, high = (float(value) for value in photon_window)
-        except (TypeError, ValueError) as exc:
-            raise ValueError("photon_window must be a (low, high) pair in MeV") from exc
-        if not (np.isfinite(low) and np.isfinite(high) and 0.0 <= low < high):
-            raise ValueError("photon_window must contain finite values with 0 <= low < high")
-        if group_by not in {"reaction", "nuclide", "channel"}:
-            raise ValueError("group_by must be 'reaction', 'nuclide', or 'channel'")
-        if neutron_flux is None and len(energies) != 1:
-            raise ValueError(
-                "neutron_flux is required to rank contributions across an energy grid; "
-                "pass one neutron energy for a pointwise ranking"
-            )
+        if getattr(spectrum, "representation", None) != "pointwise":
+            raise ValueError("photon_source requires a pointwise neutron spectrum")
+        if getattr(spectrum, "value_unit", None) != "n/cm2/s/MeV":
+            raise ValueError("photon_source requires n/cm2/s/MeV")
+        energy = np.array(spectrum.energies, dtype=float, copy=True)
+        flux = np.array(spectrum.values, dtype=float, copy=True)
+        edges = np.array(photon_edges, dtype=float, copy=True)
+        if (energy.ndim != 1 or len(energy) < 2 or
+                np.any(np.diff(energy) <= 0) or not np.all(np.isfinite(energy))):
+            raise ValueError("neutron energies must be strictly increasing")
+        if (flux.shape != energy.shape or not np.all(np.isfinite(flux)) or
+                np.any(flux < 0)):
+            raise ValueError("neutron flux must match energies and be non-negative")
+        if (edges.ndim != 1 or len(edges) < 2 or not np.all(np.isfinite(edges)) or
+                np.any(edges < 0) or np.any(np.diff(edges) <= 0)):
+            raise ValueError("photon edges must be finite, non-negative, and increasing")
+        if isinstance(chunk_size, bool) or int(chunk_size) != chunk_size or chunk_size < 1:
+            raise ValueError("chunk_size must be a positive integer")
+        if (isinstance(memory_budget_bytes, bool) or
+                int(memory_budget_bytes) != memory_budget_bytes or
+                memory_budget_bytes < 1024):
+            raise ValueError("memory_budget_bytes must be an integer of at least 1024")
+        if method not in {"monte_carlo", "hybrid", "deterministic"}:
+            raise ValueError("method must be 'monte_carlo', 'hybrid', or 'deterministic'")
+        if (isinstance(samples_per_channel, bool) or
+                not isinstance(samples_per_channel, (int, np.integer)) or
+                samples_per_channel <= 0):
+            raise ValueError("samples_per_channel must be a positive integer")
 
-        response = self.photon_response(
-            energies, [low, high],
-            samples_per_channel=samples_per_channel,
-            seed=seed,
-            allow_partial=allow_partial,
-            include_channels=True,
-        )
-        channel_values = response.channel_values[:, :, 0]
-        channel_error = response.channel_standard_error[:, :, 0]
-        incident_energy = None
-        if neutron_flux is None:
-            raw_values = channel_values[:, 0]
-            raw_errors = channel_error[:, 0]
-            unit = "cm^-1"
-            incident_energy = float(energies[0])
-        else:
-            flux = np.asarray(neutron_flux, dtype=float)
-            if flux.shape != energies.shape:
-                raise ValueError("neutron_flux must match neutron_energies")
-            if not np.all(np.isfinite(flux)) or np.any(flux < 0.0):
-                raise ValueError("neutron_flux must be finite and non-negative")
-            if len(energies) < 2 or np.any(np.diff(energies) <= 0.0):
-                raise ValueError("a flux-weighted energy grid must be strictly increasing")
-            weights = _trapezoid_weights(energies) * flux
-            raw_values = channel_values @ weights
-            raw_errors = np.sqrt(np.sum(
-                (channel_error * weights[None, :]) ** 2, axis=1))
-            unit = "photons/cm^3/s"
-
-        grouped: Dict[tuple, Dict[str, Any]] = {}
-        for metadata, value, error in zip(
-                response.channels, raw_values, raw_errors, strict=True):
-            zaid = metadata["zaid"]
-            mt = int(metadata["parent_mt"])
-            if group_by == "nuclide":
-                key = (zaid,)
-            elif group_by == "reaction":
-                key = (zaid, mt)
-            else:
-                key = (zaid, mt, int(metadata["channel_index"]))
-            item = grouped.setdefault(key, {
-                "zaid": zaid,
-                "mt": None if group_by == "nuclide" else mt,
-                "channel_index": int(metadata["channel_index"])
-                    if group_by == "channel" else None,
-                "channel_count": 0,
-                "value": 0.0,
-                "variance": 0.0,
-            })
-            item["channel_count"] += 1
-            item["value"] += float(value)
-            item["variance"] += float(error) ** 2
-
-        total = float(np.sum(raw_values))
-        contributors = []
-        for item in grouped.values():
-            mt = item["mt"]
-            contributors.append(PhotonContributor(
-                zaid=item["zaid"],
-                reaction_mt=mt,
-                reaction="all photon-producing reactions" if mt is None
-                    else _reaction_name(mt),
-                contribution=item["value"],
-                standard_error=float(np.sqrt(item["variance"])),
-                fraction=item["value"] / total if total > 0.0 else 0.0,
-                channel_count=item["channel_count"],
-                channel_index=item["channel_index"],
-            ))
-        contributors.sort(key=lambda item: item.contribution, reverse=True)
-        return PhotonContributionReport(
-            photon_window=(low, high),
-            group_by=group_by,
-            contributors=tuple(contributors),
-            total=total,
-            unit=unit,
-            incident_energy=incident_energy,
-            channels_complete=response.channels_complete,
-            samples_per_channel=response.samples_per_channel,
-            seed=response.seed,
-        )
+        # Snapshot the material so later additions cannot alter attribution.
+        material = NucMaterial()
+        for nuclide, density in self._components:
+            material.add(nuclide, density)
+        evaluator = _PhotonSourceEvaluator(
+            material, energy, flux, edges, int(samples_per_channel),
+            int(seed), bool(allow_partial), method, int(chunk_size),
+            int(memory_budget_bytes))
+        rates, errors, status, decoded_rate, aggregate_rate = evaluator.total()
+        return PhotonSourceSpectrum(
+            photon_edges=edges, rates=rates, standard_error=errors,
+            channels_complete=status in {"verified", "requested_grid_consistent"},
+            coverage_status=status,
+            decoded_production_rate_density=decoded_rate,
+            aggregate_production_rate_density=aggregate_rate,
+            _evaluator=evaluator)
 
     def photon_window_response(
         self,
@@ -1188,136 +1129,6 @@ def _trapezoid_weights(x: np.ndarray) -> np.ndarray:
 
 
 @dataclass(frozen=True)
-class PhotonContributor:
-    """One ranked contribution to a photon-production window."""
-
-    zaid: str
-    reaction_mt: Optional[int]
-    reaction: str
-    contribution: float
-    standard_error: float
-    fraction: float
-    channel_count: int
-    channel_index: Optional[int] = None
-
-    @property
-    def label(self) -> str:
-        """Compact label suitable for tables and plots."""
-        label = f"{self.zaid} — {self.reaction}"
-        if self.channel_index is not None:
-            label += f" — channel {self.channel_index}"
-        return label
-
-
-@dataclass(frozen=True)
-class PhotonContributionReport:
-    """Ranked explanation of a material's photon production."""
-
-    photon_window: Tuple[float, float]
-    group_by: str
-    contributors: Tuple[PhotonContributor, ...]
-    total: float
-    unit: str
-    incident_energy: Optional[float]
-    channels_complete: bool
-    samples_per_channel: int
-    seed: int
-
-    def to_dicts(self) -> List[Dict[str, Any]]:
-        """Return plain records for serialization or DataFrame construction."""
-        return [{
-            "zaid": item.zaid,
-            "reaction_mt": item.reaction_mt,
-            "reaction": item.reaction,
-            "channel_index": item.channel_index,
-            "channels": item.channel_count,
-            "contribution": item.contribution,
-            "standard_error": item.standard_error,
-            "fraction": item.fraction,
-        } for item in self.contributors]
-
-    def table(self, top: Optional[int] = 10, *, min_fraction: float = 0.0) -> str:
-        """Format the leading contributors as a dependency-free text table."""
-        if top is not None and (isinstance(top, bool) or top <= 0):
-            raise ValueError("top must be a positive integer or None")
-        if not np.isfinite(min_fraction) or not 0.0 <= min_fraction <= 1.0:
-            raise ValueError("min_fraction must be between 0 and 1")
-        rows = [item for item in self.contributors
-                if item.fraction >= min_fraction]
-        if top is not None:
-            rows = rows[:int(top)]
-        heading = f"Photon contributors in {self.photon_window[0]:g}–{self.photon_window[1]:g} MeV"
-        if self.incident_energy is not None:
-            heading += f" at E_n={self.incident_energy:g} MeV"
-        lines = [heading, "rank  nuclide       MT  reaction                         contribution       share"]
-        for rank, item in enumerate(rows, 1):
-            mt = "—" if item.reaction_mt is None else str(item.reaction_mt)
-            reaction = item.reaction
-            if item.channel_index is not None:
-                reaction += f" [channel {item.channel_index}]"
-            lines.append(
-                f"{rank:>4}  {item.zaid:<12} {mt:>3}  {reaction:<31.31} "
-                f"{item.contribution:>12.5e}  {item.fraction:>9.2%}"
-            )
-        lines.append(f"Total: {self.total:.5e} {self.unit}")
-        if not self.channels_complete:
-            lines.append("Warning: decoded channels do not cover the published total.")
-        return "\n".join(lines)
-
-    def __str__(self) -> str:
-        return self.table()
-
-    def _repr_html_(self) -> str:
-        """Rich notebook representation without requiring pandas."""
-        from html import escape
-        rows = []
-        for rank, item in enumerate(self.contributors[:10], 1):
-            mt = "—" if item.reaction_mt is None else str(item.reaction_mt)
-            reaction = item.reaction
-            if item.channel_index is not None:
-                reaction += f" [channel {item.channel_index}]"
-            rows.append(
-                "<tr>"
-                f"<td>{rank}</td><td>{escape(item.zaid)}</td><td>{mt}</td>"
-                f"<td>{escape(reaction)}</td><td>{item.contribution:.5e}</td>"
-                f"<td>{item.fraction:.2%}</td></tr>"
-            )
-        warning = "" if self.channels_complete else (
-            "<p><strong>Warning:</strong> decoded channels do not cover the published total.</p>"
-        )
-        return (
-            f"<p><strong>Photon contributors in {self.photon_window[0]:g}–"
-            f"{self.photon_window[1]:g} MeV</strong></p>"
-            "<table><thead><tr><th>#</th><th>Nuclide</th><th>MT</th>"
-            "<th>Reaction</th><th>Contribution</th><th>Share</th></tr></thead>"
-            f"<tbody>{''.join(rows)}</tbody></table>"
-            f"<p>Total: {self.total:.5e} {escape(self.unit)}</p>{warning}"
-        )
-
-    def plot(self, *, top: int = 10, ax=None, **kwargs):
-        """Plot the leading reaction or nuclide contributions."""
-        if isinstance(top, bool) or top <= 0:
-            raise ValueError("top must be a positive integer")
-        import matplotlib.pyplot as plt
-        selected = self.contributors[:int(top)][::-1]
-        if ax is None:
-            _, ax = plt.subplots()
-        ax.barh(
-            [item.label for item in selected],
-            [item.contribution for item in selected],
-            xerr=[item.standard_error for item in selected],
-            **kwargs,
-        )
-        ax.set_xlabel(self.unit)
-        ax.set_title(
-            f"Photon contributors, {self.photon_window[0]:g}–"
-            f"{self.photon_window[1]:g} MeV"
-        )
-        ax.grid(True, axis="x", alpha=0.25)
-        return ax.figure
-
-
-@dataclass(frozen=True)
 class PhotonResponseCurve:
     """Macroscopic production response for one photon-energy window."""
 
@@ -1378,17 +1189,65 @@ class PhotonResponseCurve:
 
 @dataclass(frozen=True)
 class PhotonSourceSpectrum:
-    """Volume-normalized prompt photon source integrated over neutron energy."""
+    """Prompt source inside the supplied gamma bins, integrated over neutron energy."""
 
     photon_edges: np.ndarray
     rates: np.ndarray
     standard_error: np.ndarray
     flux_unit: str = "n/cm2/s/MeV"
+    channels_complete: bool = True
+    coverage_status: str = "not_reported"
+    decoded_production_rate_density: Optional[float] = None
+    aggregate_production_rate_density: Optional[float] = None
+    _evaluator: Any = field(default=None, repr=False, compare=False)
+
+    def __post_init__(self):
+        for name in ("photon_edges", "rates", "standard_error"):
+            array = np.array(getattr(self, name), dtype=float, copy=True)
+            array.setflags(write=False)
+            object.__setattr__(self, name, array)
+
+    def contributors(self, *, photon_window=None, group_by=("isotope", "reaction"),
+                     isotope=None, reaction_mt=None,
+                     max_records: int = 100_000) -> 'PhotonSourceAttribution':
+        """Explain the source by isotope, parent MT, channel, and/or neutron interval.
+
+        ``max_records`` prevents an unrestricted joint query from exhausting
+        memory. Filter by isotope and reaction before combining channel and
+        neutron-interval axes for a detailed drill-down.
+        """
+        if self._evaluator is None:
+            raise ValueError("attribution requires a source produced by NucMaterial.photon_source")
+        return self._evaluator.contributors(
+            photon_window=photon_window, group_by=group_by,
+            isotope=isotope, reaction_mt=reaction_mt,
+            max_records=max_records)
+
+    def clear_attribution_cache(self) -> None:
+        """Release the most recently retained focused response."""
+        if self._evaluator is not None:
+            self._evaluator.clear_cache()
 
     @property
     def total_rate_density(self) -> float:
-        """Total prompt photon source density (photons/cm³/s)."""
+        """Source density inside the supplied gamma bins (photons/cm³/s)."""
         return float(np.sum(self.rates))
+
+    @property
+    def outside_range_rate_density(self) -> Optional[float]:
+        """Decoded production below or above the supplied gamma bins."""
+        if self.decoded_production_rate_density is None:
+            return None
+        return self.decoded_production_rate_density - self.total_rate_density
+
+    @property
+    def aggregate_gap_rate_density(self) -> Optional[float]:
+        """Published aggregate minus decoded production, when available."""
+        if self.aggregate_production_rate_density is None or \
+                self.decoded_production_rate_density is None:
+            return None
+        return (self.aggregate_production_rate_density -
+                self.decoded_production_rate_density)
 
     def integrate_volume(self, volume_cm3: float) -> np.ndarray:
         """Return photons/s per photon bin for a homogeneous volume."""
@@ -1407,6 +1266,347 @@ class PhotonSourceSpectrum:
         ax.set_ylabel("Prompt photon source (photons/cm³/s per bin)")
         ax.grid(True, alpha=0.25)
         return ax.figure
+
+
+@dataclass(frozen=True)
+class PhotonSourceAttribution:
+    """Expected source contributions in one gamma-energy window."""
+
+    photon_window: Tuple[float, float]
+    group_by: Tuple[str, ...]
+    records: Tuple[Dict[str, Any], ...]
+    total: float
+    standard_error: float
+    channels_complete: bool
+    coverage_status: str = "not_reported"
+    unit: str = "photons/cm^3/s"
+
+    def to_dicts(self) -> List[Dict[str, Any]]:
+        """Return independent plain records for DataFrames or serialization."""
+        return [dict(record) for record in self.records]
+
+    def _label(self, record: Dict[str, Any]) -> str:
+        parts = []
+        if "isotope" in record:
+            parts.append(str(record["isotope"]))
+        if "reaction" in record:
+            mt = int(record["reaction"])
+            parts.append(f"MT {mt} {_reaction_name(mt)}")
+        if "channel" in record:
+            component, channel = record["channel"]
+            parts.append(f"channel {channel} (component {component})")
+        if "neutron_interval" in record:
+            low, high = record["neutron_interval"]
+            parts.append(f"E_n {low:g}–{high:g} MeV")
+        return " — ".join(parts) or "all channels"
+
+    def _coverage_warning(self) -> Optional[str]:
+        if self.coverage_status == "inconsistent":
+            return (
+                "Decoded photon-production channels do not reproduce the "
+                "published aggregate within the configured tolerance.")
+        if self.coverage_status == "unverified":
+            return (
+                "No published aggregate is available to verify decoded "
+                "photon-production channel coverage.")
+        if not self.channels_complete:
+            return "Photon-production channel coverage was not verified."
+        return None
+
+    def table(self, top: Optional[int] = 10, *, min_fraction: float = 0.0) -> str:
+        """Format the leading source contributors as a text table."""
+        if top is not None and (isinstance(top, bool) or top <= 0):
+            raise ValueError("top must be a positive integer or None")
+        if not np.isfinite(min_fraction) or not 0.0 <= min_fraction <= 1.0:
+            raise ValueError("min_fraction must be between 0 and 1")
+        records = [record for record in self.records
+                   if record["fraction"] >= min_fraction]
+        if top is not None:
+            records = records[:int(top)]
+        labeled_records = [(record, self._label(record)) for record in records]
+        source_width = max([len("source"), 48] +
+                           [len(label) for _, label in labeled_records])
+        lines = [
+            f"Photon contributors in {self.photon_window[0]:g}–"
+            f"{self.photon_window[1]:g} MeV",
+            f"rank  {'source':<{source_width}} contribution       share",
+        ]
+        for rank, (record, label) in enumerate(labeled_records, 1):
+            lines.append(
+                f"{rank:>4}  {label:<{source_width}} "
+                f"{record['contribution']:>12.5e}  "
+                f"{record['fraction']:>9.2%}")
+        lines.append(f"Total: {self.total:.5e} {self.unit}")
+        warning = self._coverage_warning()
+        if warning:
+            lines.append(f"Warning: {warning}")
+        return "\n".join(lines)
+
+    def __str__(self) -> str:
+        return self.table()
+
+    def _repr_html_(self) -> str:
+        """Rich notebook representation without requiring pandas."""
+        from html import escape
+        rows = "".join(
+            "<tr>"
+            f"<td>{rank}</td><td>{escape(self._label(record))}</td>"
+            f"<td>{record['contribution']:.5e}</td>"
+            f"<td>{record['fraction']:.2%}</td></tr>"
+            for rank, record in enumerate(self.records[:10], 1))
+        warning = self._coverage_warning()
+        warning_html = ("" if warning is None else
+                        f"<p><strong>Warning:</strong> {escape(warning)}</p>")
+        return (
+            f"<p><strong>Photon contributors in {self.photon_window[0]:g}–"
+            f"{self.photon_window[1]:g} MeV</strong></p>"
+            "<table><thead><tr><th>#</th><th>Source</th>"
+            "<th>Contribution</th><th>Share</th></tr></thead>"
+            f"<tbody>{rows}</tbody></table>"
+            f"<p>Total: {self.total:.5e} {escape(self.unit)}</p>"
+            f"{warning_html}")
+
+    def plot(self, *, top: int = 10, ax=None, **kwargs):
+        """Plot the leading source contributions."""
+        if isinstance(top, bool) or top <= 0:
+            raise ValueError("top must be a positive integer")
+        import matplotlib.pyplot as plt
+        selected = self.records[:int(top)][::-1]
+        if ax is None:
+            _, ax = plt.subplots()
+        ax.barh(
+            [self._label(record) for record in selected],
+            [record["contribution"] for record in selected],
+            xerr=[record["standard_error"] for record in selected],
+            **kwargs)
+        ax.set_xlabel(self.unit)
+        ax.set_title(
+            f"Photon contributors, {self.photon_window[0]:g}–"
+            f"{self.photon_window[1]:g} MeV")
+        ax.grid(True, axis="x", alpha=0.25)
+        return ax.figure
+
+
+class _PhotonSourceEvaluator:
+    """Bounded, deterministic-order reduction of native response blocks."""
+
+    def __init__(self, material, energies, flux, edges, samples, seed,
+                 allow_partial, method, chunk_size, memory_budget_bytes=64 << 20):
+        self.material = material
+        self.energies = np.array(energies, dtype=float, copy=True)
+        self.flux = np.array(flux, dtype=float, copy=True)
+        self.edges = np.array(edges, dtype=float, copy=True)
+        for array in (self.energies, self.flux, self.edges):
+            array.setflags(write=False)
+        self.samples = samples
+        self.seed = seed
+        self.allow_partial = allow_partial
+        self.method = method
+        self.chunk_size = chunk_size
+        self.memory_budget_bytes = memory_budget_bytes
+        self._cache_key = None
+        self._cache_blocks = None
+
+    def clear_cache(self):
+        self._cache_key = None
+        self._cache_blocks = None
+
+    def _blocks(self, edges, *, channels=False, component_filter=-1,
+                parent_mt_filter=-1, working_budget=None):
+        n_channels = (sum(len(nuclide.photon_productions())
+                          for nuclide, _ in self.material._components)
+                      if channels else 1)
+        n_bins = len(edges) - 1
+        bytes_per_node = 16 * n_bins * (1 + n_channels if channels else 1) + 24
+        scratch_bytes = 8 * n_bins
+        budget = self.memory_budget_bytes if working_budget is None else working_budget
+        available = budget - scratch_bytes
+        if bytes_per_node > available:
+            raise MemoryError("one photon-response row exceeds memory_budget_bytes")
+        block_size = min(self.chunk_size, available // bytes_per_node)
+        for start in range(0, len(self.energies), block_size):
+            end = min(start + block_size, len(self.energies))
+            response = self.material.photon_response(
+                self.energies[start:end], edges,
+                samples_per_channel=self.samples, seed=self.seed,
+                allow_partial=self.allow_partial,
+                include_channels=channels, method=self.method,
+                _energy_offset=start,
+                _component_filter=component_filter,
+                _parent_mt_filter=parent_mt_filter)
+            yield start, response
+
+    def total(self):
+        weights = _trapezoid_weights(self.energies) * self.flux
+        rates = np.zeros(len(self.edges) - 1)
+        variance = np.zeros_like(rates)
+        status = "verified"
+        aggregate_available = True
+        decoded_rate = 0.0
+        aggregate_rate = 0.0
+        for start, response in self._blocks(self.edges):
+            end = start + len(response.neutron_energies)
+            w = weights[start:end]
+            rates += w @ response.values
+            variance += np.sum((w[:, None] * response.standard_error) ** 2,
+                               axis=0)
+            if response.coverage_status == "inconsistent":
+                status = "inconsistent"
+            elif response.coverage_status == "unverified" and status != "inconsistent":
+                status = "unverified"
+            elif response.coverage_status == "requested_grid_consistent" and status == "verified":
+                status = "requested_grid_consistent"
+            aggregate_available &= response.aggregate_available is True
+            decoded_rate += float(w @ response.accounted_total)
+            aggregate_rate += float(w @ response.production_total)
+        if not aggregate_available:
+            aggregate_rate = None
+        return rates, np.sqrt(variance), status, decoded_rate, aggregate_rate
+
+    def _query_blocks(self, edges, component_filter, parent_mt_filter):
+        key = (tuple(edges), component_filter, parent_mt_filter)
+        if self._cache_key == key and self._cache_blocks is not None:
+            yield from self._cache_blocks
+            return
+        self.clear_cache()
+        retained = []
+        retained_bytes = 0
+        half_budget = self.memory_budget_bytes // 2
+        n_channels = sum(len(nuclide.photon_productions())
+                         for nuclide, _ in self.material._components)
+        n_bins = len(edges) - 1
+        minimum_row = 16 * n_bins * (1 + n_channels) + 24 + 8 * n_bins
+        cache_limit = (self.memory_budget_bytes // 3
+                       if minimum_row <= half_budget else 0)
+        can_cache = True
+        for start, response in self._blocks(
+                edges, channels=True, component_filter=component_filter,
+                parent_mt_filter=parent_mt_filter,
+                working_budget=half_budget if cache_limit else None):
+            if can_cache:
+                size = (response.values.nbytes + response.standard_error.nbytes +
+                        response.channel_values.nbytes +
+                        response.channel_standard_error.nbytes)
+                if retained_bytes + size <= cache_limit:
+                    retained.append((start, response))
+                    retained_bytes += size
+                else:
+                    retained.clear()
+                    can_cache = False
+            yield start, response
+        if can_cache:
+            self._cache_key = key
+            self._cache_blocks = retained
+
+    def contributors(self, *, photon_window, group_by, isotope, reaction_mt,
+                     max_records=100_000):
+        if isinstance(group_by, str):
+            group_by = (group_by,)
+        group_by = tuple(group_by)
+        allowed = {"isotope", "reaction", "neutron_interval", "channel"}
+        if not group_by or len(group_by) != len(set(group_by)) or not set(group_by) <= allowed:
+            raise ValueError("group_by must contain unique isotope, reaction, neutron_interval, or channel axes")
+        if (isinstance(max_records, bool) or
+                not isinstance(max_records, (int, np.integer)) or
+                max_records < 1):
+            raise ValueError("max_records must be a positive integer")
+        if photon_window is None:
+            low, high = float(self.edges[0]), float(self.edges[-1])
+        else:
+            try:
+                low, high = (float(x) for x in photon_window)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("photon_window must be a (low, high) pair") from exc
+        if not (np.isfinite(low) and np.isfinite(high) and
+                self.edges[0] <= low < high <= self.edges[-1]):
+            raise ValueError("photon_window must lie inside source photon edges")
+        # Keep a bin above the requested window so its upper edge remains
+        # exclusive unless it is the source's final inclusive edge.
+        query_edges = [low, high] if high == self.edges[-1] else [low, high, self.edges[-1]]
+        matching_components = [i for i, (nuclide, _) in enumerate(self.material._components)
+                               if isotope in {f"{nuclide.Z}-{nuclide.A}", nuclide.zaid}]
+        component_filter = (matching_components[0]
+                            if isotope is not None and len(matching_components) == 1
+                            else -1)
+        parent_mt_filter = -1 if reaction_mt is None else int(reaction_mt)
+        weights = _trapezoid_weights(self.energies) * self.flux
+        grouped = {}
+        total = 0.0
+        total_variance = 0.0
+        previous = None
+        previous_error = None
+        status = "verified"
+        for start, response in self._query_blocks(
+                query_edges, component_filter, parent_mt_filter):
+            if response.coverage_status == "inconsistent":
+                status = "inconsistent"
+            elif response.coverage_status == "unverified" and status != "inconsistent":
+                status = "unverified"
+            elif response.coverage_status == "requested_grid_consistent" and status == "verified":
+                status = "requested_grid_consistent"
+            values = response.channel_values[:, :, 0]
+            errors = response.channel_standard_error[:, :, 0]
+            metadata = response.channels
+            for j in range(values.shape[1]):
+                k = start + j
+                for c, item in enumerate(metadata):
+                    component = self.material._components[item["component_index"]][0]
+                    isotope_key = f"{component.Z}-{component.A}"
+                    if isotope is not None and isotope not in {isotope_key, item["zaid"]}:
+                        continue
+                    if reaction_mt is not None and int(reaction_mt) != item["parent_mt"]:
+                        continue
+                    identity = {
+                        "isotope": isotope_key,
+                        "reaction": int(item["parent_mt"]),
+                        "channel": (int(item["component_index"]), int(item["channel_index"])),
+                    }
+                    if "neutron_interval" in group_by:
+                        total_variance += (weights[k] * errors[c, j]) ** 2
+                        if k == 0:
+                            continue
+                        interval = (float(self.energies[k - 1]), float(self.energies[k]))
+                        identity["neutron_interval"] = interval
+                        width = self.energies[k] - self.energies[k - 1]
+                        value = 0.5 * width * (
+                            self.flux[k - 1] * previous[c] + self.flux[k] * values[c, j])
+                        # Errors of adjacent intervals share endpoint samples.
+                        variance = (0.5 * width) ** 2 * (
+                            (self.flux[k - 1] * previous_error[c]) ** 2 +
+                            (self.flux[k] * errors[c, j]) ** 2)
+                    else:
+                        value = weights[k] * values[c, j]
+                        variance = (weights[k] * errors[c, j]) ** 2
+                        total_variance += variance
+                    if value == 0.0 and variance == 0.0:
+                        continue
+                    key = tuple(identity[axis] for axis in group_by)
+                    entry = grouped.get(key)
+                    if entry is None:
+                        if len(grouped) >= max_records:
+                            raise MemoryError(
+                                f"attribution exceeds max_records={max_records}; "
+                                "filter by isotope/reaction_mt or use fewer group_by axes")
+                        entry = grouped[key] = [0.0, 0.0, identity]
+                    entry[0] += value
+                    entry[1] += variance
+                    total += value
+                previous = values[:, j].copy()
+                previous_error = errors[:, j].copy()
+        records = []
+        for key, (value, variance, identity) in grouped.items():
+            record = {axis: identity[axis] for axis in group_by}
+            record.update(contribution=float(value),
+                          standard_error=float(np.sqrt(variance)),
+                          fraction=float(value / total) if total > 0 else 0.0)
+            records.append(record)
+        records.sort(key=lambda item: item["contribution"], reverse=True)
+        return PhotonSourceAttribution(
+            photon_window=(low, high), group_by=group_by,
+            records=tuple(records), total=float(total),
+            standard_error=float(np.sqrt(total_variance)),
+            channels_complete=status in {"verified", "requested_grid_consistent"},
+            coverage_status=status)
 
 
 @dataclass(frozen=True)
@@ -1429,22 +1629,34 @@ class PhotonResponse:
     native_grid_consistent: Optional[bool] = None
 
     @property
-    def channels_complete(self) -> bool:
-        """Whether decoded channels pass the native-grid aggregate audit.
+    def coverage_status(self) -> str:
+        """Coverage of decoded channels against the published aggregate.
 
-        Manually constructed responses without native audit metadata retain the
-        previous requested-grid comparison as a compatibility fallback.
+        ``unverified`` means no published aggregate was available. A failed
+        native-grid comparison is ``inconsistent``. Manually constructed
+        responses without audit metadata use the requested grid as a fallback.
         """
+        if self.native_grid_consistent is False:
+            return "inconsistent"
+        if self.aggregate_available is False:
+            return "unverified"
         if self.native_grid_consistent is not None:
-            return bool(self.native_grid_consistent)
-        return bool(np.allclose(
+            return "verified"
+        return "requested_grid_consistent" if np.allclose(
             self.accounted_total, self.production_total,
             rtol=5e-4, atol=1e-14,
-        ))
+        ) else "inconsistent"
+
+    @property
+    def channels_complete(self) -> bool:
+        """Whether an available aggregate agrees with decoded channels."""
+        return self.coverage_status in {"verified", "requested_grid_consistent"}
 
     @property
     def maximum_requested_grid_relative_difference(self) -> float:
         """Largest relative aggregate/channel difference on the requested grid."""
+        if self.aggregate_available is False:
+            return float("nan")
         difference = np.abs(self.accounted_total - self.production_total)
         scale = np.maximum(
             np.abs(self.accounted_total), np.abs(self.production_total)
@@ -1535,6 +1747,12 @@ class PhotonResponse:
         return PhotonSourceSpectrum(
             photon_edges=self.photon_edges.copy(), rates=rates,
             standard_error=error, flux_unit=flux_unit,
+            channels_complete=self.channels_complete,
+            coverage_status=self.coverage_status,
+            decoded_production_rate_density=float(weights @ self.accounted_total),
+            aggregate_production_rate_density=(
+                None if self.aggregate_available is not True
+                else float(weights @ self.production_total)),
         )
 
     def plot(self, *, ax=None, log_norm: bool = True, **kwargs):

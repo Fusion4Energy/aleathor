@@ -1134,6 +1134,59 @@ def test_panel_hides_boundary_only_overlap_from_diagnostic_visuals():
     assert selected_component_outline_data(report, grid, 1)["left"] == [1.0]
 
 
+def test_panel_hides_boundary_only_critical_overlap_but_keeps_supported_one():
+    from types import SimpleNamespace
+
+    from aleathor.viewer.plane import SlicePlane
+    from aleathor.viewer.panel.presentation import (
+        analytic_boundary_data, critical_finding_data,
+        diagnostic_result_catalog)
+    from aleathor.viewer.panel.session import SliceSession
+
+    class Analysis:
+        @staticmethod
+        def coverage_at(x, y, z):
+            if x == 0.0:
+                return {"kind": "overlap"}
+            if abs(x - 10.0) < 1.0:
+                return {"kind": "overlap"}
+            return {"kind": "unique"}
+
+    findings = [{
+        "category": "overlap", "complete": True,
+        "uv": (0.0, 0.0), "after_point": (20.0, 0.0, 0.0),
+        "before_point": (19.9, 0.0, 0.0),
+        "probe_direction": (0.0, 1.0, 0.0), "probe_distance": 0.1,
+        "world_point": (0.0, 0.0, 0.0),
+        "probe_radius": 0.1, "current_cell_id": 1,
+        "after_cell_id": 2, "universe_id": 0, "primary_surface_id": 1,
+        "boundary_pieces": [{"surface_id": 1,
+                             "uv_points": ((0.0, 0.0), (0.0, 1.0))}],
+    }, {
+        "category": "overlap", "complete": True,
+        "uv": (10.0, 0.0), "after_point": (30.0, 0.0, 0.0),
+        "before_point": (29.9, 0.0, 0.0),
+        "probe_direction": (0.0, 1.0, 0.0), "probe_distance": 0.1,
+        "world_point": (10.0, 0.0, 0.0),
+        "probe_radius": 0.1, "current_cell_id": 3,
+        "after_cell_id": 4, "universe_id": 0, "primary_surface_id": 2,
+        "boundary_pieces": [{"surface_id": 2,
+                             "uv_points": ((10.0, 0.0), (10.0, 1.0))}],
+    }]
+    report = {"critical_findings": findings}
+    session = SimpleNamespace(viewer=SimpleNamespace(
+        model=SimpleNamespace(analysis=Analysis())))
+    SliceSession._mark_boundary_only_critical_overlaps(
+        session, report, SlicePlane.from_axis("z"))
+
+    assert findings[0]["visualization_status"] == "boundary_only"
+    assert findings[1]["visualization_status"] == "retained"
+    assert critical_finding_data(report)["finding_index"] == [1]
+    assert analytic_boundary_data(report)["finding_index"] == [1]
+    assert [row["index"] for row in diagnostic_result_catalog(
+        None, report)["rows"]] == [1]
+
+
 def test_panel_diagnostic_boundaries_trace_retained_sampled_components():
     import numpy as np
 

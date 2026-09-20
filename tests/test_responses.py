@@ -5,7 +5,8 @@
 import numpy as np
 import pytest
 
-from aleathor.nucdata import NucMaterial
+from aleathor.nucdata import (NucMaterial, PhotonResponse,
+                             PhotonSourceSpectrum, _PhotonSourceEvaluator)
 from aleathor.experimental.responses import Reaction, NuclearAnalysis, compare_materials
 from aleathor.experimental.spectra import NeutronSpectrum, Spectrum
 
@@ -53,6 +54,126 @@ def fake_material(*components):
     material._components = list(components)
     material._provenance = {}
     return material
+
+
+def test_photon_source_attribution_reconciles_joint_components_and_intervals():
+    class SourceNuclide:
+        def __init__(self, zaid, z, a):
+            self.zaid, self.Z, self.A = zaid, z, a
+
+        def photon_productions(self):
+            return ({"parent_mt": 102},)
+
+    class SourceMaterial:
+        def __init__(self):
+            self.calls = 0
+            self._components = [
+                (SourceNuclide("26056.80c", 26, 56), 1.0),
+                (SourceNuclide("28058.80c", 28, 58), 1.0),
+            ]
+
+        def photon_response(self, energies, edges, **kwargs):
+            self.calls += 1
+            energies = np.asarray(energies)
+            edges = np.asarray(edges)
+            by_channel = kwargs["include_channels"]
+            channel_values = np.zeros((2, len(energies), len(edges) - 1))
+            for c, line in enumerate((1.0, 1.5)):
+                bin_index = np.searchsorted(edges, line, side="right") - 1
+                if line == edges[-1]:
+                    bin_index = len(edges) - 2
+                if 0 <= bin_index < len(edges) - 1:
+                    channel_values[c, :, bin_index] = (
+                        energies if c == 0 else 4.0 - energies)
+            channel_error = np.where(channel_values > 0, 0.1, 0.0)
+            values = channel_values.sum(axis=0)
+            errors = np.sqrt((channel_error ** 2).sum(axis=0))
+            production = values.sum(axis=1)
+            return PhotonResponse(
+                neutron_energies=energies, photon_edges=edges,
+                values=values, standard_error=errors,
+                production_total=production,
+                accounted_total=production,
+                collision_total=np.zeros(len(energies)),
+                samples_per_channel=kwargs["samples_per_channel"],
+                seed=kwargs["seed"],
+                channels=tuple({"component_index": c,
+                                "channel_index": 0,
+                                "parent_mt": 102 if c == 0 else 16,
+                                "zaid": self._components[c][0].zaid}
+                               for c in range(2)) if by_channel else (),
+                channel_values=channel_values if by_channel else None,
+                channel_standard_error=channel_error if by_channel else None,
+                aggregate_available=True,
+                native_grid_consistent=True)
+
+    evaluator = _PhotonSourceEvaluator(
+        SourceMaterial(), np.array([1., 2., 3.]), np.array([1., 2., 1.]),
+        np.array([0., 1., 2.]), 100, 7, False, "hybrid", 1)
+    rates, errors, status, decoded, aggregate = evaluator.total()
+    source = PhotonSourceSpectrum(
+        photon_edges=evaluator.edges, rates=rates,
+        standard_error=errors, channels_complete=status == "verified",
+        coverage_status=status,
+        decoded_production_rate_density=decoded,
+        aggregate_production_rate_density=aggregate,
+        _evaluator=evaluator)
+    np.testing.assert_allclose(source.rates, [0., 12.])
+    assert source.coverage_status == "verified"
+    assert source.decoded_production_rate_density == pytest.approx(12.)
+    assert source.outside_range_rate_density == pytest.approx(0.)
+    assert source.standard_error[1] == pytest.approx(0.3)
+    assert not source.rates.flags.writeable
+    report = source.contributors(group_by=("isotope", "reaction", "neutron_interval"))
+    assert report.total == pytest.approx(source.total_rate_density)
+    assert report.standard_error == pytest.approx(source.standard_error[1])
+    assert len(report.records) == 4
+    assert sum(row["contribution"] for row in report.records) == pytest.approx(12.)
+    assert sorted(row["contribution"] for row in report.records) == [2.5, 2.5, 3.5, 3.5]
+    detailed = source.contributors(
+        group_by=("isotope", "reaction", "channel", "neutron_interval"))
+    detailed_table = detailed.table(top=None)
+    assert "channel 0 (component 1)" in detailed_table
+    assert "E_n 2–3 MeV" in detailed_table
+    cached_calls = evaluator.material.calls
+    grouped = source.contributors(group_by="reaction")
+    assert grouped.total == pytest.approx(report.total)
+    assert evaluator.material.calls == cached_calls
+    assert "MT 102" in grouped.table()
+    assert grouped.to_dicts() == [dict(record) for record in grouped.records]
+    from dataclasses import replace
+    inconsistent = replace(
+        grouped, channels_complete=False, coverage_status="inconsistent")
+    expected_warning = (
+        "Decoded photon-production channels do not reproduce the published "
+        "aggregate within the configured tolerance")
+    assert expected_warning in inconsistent.table()
+    assert expected_warning in inconsistent._repr_html_()
+    source.clear_attribution_cache()
+    source.contributors(group_by="reaction")
+    assert evaluator.material.calls > cached_calls
+    fe = source.contributors(photon_window=(0., 1.), group_by="isotope")
+    assert fe.total == 0.0  # A line at 1 MeV belongs to the next bin.
+    assert fe.records == ()
+    with pytest.raises(MemoryError, match="max_records=1"):
+        source.contributors(
+            photon_window=(1., 2.),
+            group_by=("isotope", "reaction", "neutron_interval"),
+            max_records=1)
+    with pytest.raises(ValueError, match="max_records"):
+        source.contributors(max_records=0)
+    ni = source.contributors(photon_window=(1., 2.), isotope="28-58",
+                             group_by="reaction")
+    assert ni.total == pytest.approx(6.0)
+    assert ni.records[0]["reaction"] == 16
+    constrained = _PhotonSourceEvaluator(
+        evaluator.material, evaluator.energies, evaluator.flux,
+        evaluator.edges, 100, 7, False, "hybrid", 3,
+        memory_budget_bytes=64)
+    with pytest.raises(MemoryError, match="memory_budget_bytes"):
+        constrained.contributors(photon_window=(1., 2.),
+                                 group_by="neutron_interval",
+                                 isotope=None, reaction_mt=None)
 
 
 def test_spectrum_representations_and_energy_conversion():

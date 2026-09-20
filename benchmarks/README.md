@@ -1,5 +1,18 @@
 # Performance benchmarks
 
+`benchmark_photon_source.py` compares the original sampled neutron-to-photon
+response, hybrid deterministic response, bounded source accumulation, and a
+joint isotope/reaction/neutron-interval query using a caller-supplied ACE
+`xsdir` and ZAID. For example:
+
+```bash
+python benchmarks/benchmark_photon_source.py /path/to/xsdir 92235.00c \
+  --points 64 --bins 64 --samples 512 --repeats 5
+```
+
+Use the same pinned ACE tables and machine for before/after timing. The script
+prints numerical reconciliation alongside runtime and peak process RSS.
+
 `benchmark_cell_simplification.py` measures large associative intersections,
 multi-branch union coverage, deterministic worker scaling, and a deliberately
 inconclusive coincident-boundary proof. It also measures a 32-cell,

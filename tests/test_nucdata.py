@@ -4,14 +4,58 @@
 
 """Tests for the nuclear data module."""
 
+import os
+import numpy as np
 import pytest
 import aleathor as ath
 from aleathor.nucdata import (
     XsDir, Nuclide, ThermalScattering, NucMaterial, Multigroup,
     PhotonResponse, PhotonResponseCurve, PhotonSourceSpectrum,
-    PhotonContributionReport,
     parse_zaid, reaction_classify,
 )
+
+
+def test_hybrid_photon_source_on_pinned_njoy07_fixture():
+    path = os.environ.get("ALEATHOR_NJOY07_XSDIR")
+    if not path or not os.path.isfile(path):
+        pytest.skip("set ALEATHOR_NJOY07_XSDIR for the pinned photon fixture")
+    nuclide = Nuclide(XsDir(path), "92235.00c")
+    material = NucMaterial().add(nuclide, 0.01)
+    energies = np.array([1.0, 2.0, 3.0])
+    edges = np.array([0.0, 0.771, 1.0, 3.0, 12.0])
+    flux = np.array([1.0, 2.0, 1.0])
+    response = material.photon_response(
+        energies, edges, method="hybrid", samples_per_channel=128,
+        include_channels=True)
+    line = next(i for i, channel in enumerate(response.channels)
+                if channel["mt"] == 4001)
+    assert response.channel_values[line, 0, 0] == 0.0
+    assert response.channel_values[line, 0, 1] > 0.0
+    assert response.channel_standard_error[line, 0].sum() == 0.0
+    exact = material.photon_response(
+        energies, edges, method="deterministic", samples_per_channel=1)
+    np.testing.assert_allclose(exact.values, response.values, rtol=0, atol=1e-14)
+    assert np.all(exact.standard_error == 0.0)
+
+    from aleathor.experimental.spectra import NeutronSpectrum
+    source = material.photon_source(
+        NeutronSpectrum.pointwise(energies, flux), edges,
+        method="hybrid", samples_per_channel=128, chunk_size=1)
+    np.testing.assert_allclose(source.rates, response.fold(flux).rates,
+                               rtol=0, atol=1e-14)
+    assert source.coverage_status == "verified"
+    assert source.decoded_production_rate_density >= \
+        source.total_rate_density - 1e-12
+    assert source.outside_range_rate_density >= -1e-12
+    assert source.aggregate_production_rate_density is not None
+    joint = source.contributors(
+        group_by=("isotope", "reaction", "neutron_interval"))
+    assert joint.total == pytest.approx(source.total_rate_density)
+    assert len(joint.records) > 0
+    material.add(nuclide, 0.01)
+    after_mutation = source.contributors(
+        group_by=("isotope", "reaction", "neutron_interval"))
+    assert after_mutation.total == pytest.approx(joint.total)
 
 
 class TestParseZaid:
@@ -363,6 +407,77 @@ class TestPhotonResponse:
         assert response.maximum_requested_grid_relative_difference \
             == pytest.approx(0.006)
 
+    def test_source_separates_unverified_channels_and_out_of_range_photons(self):
+        response = PhotonResponse(
+            neutron_energies=np.array([1.0, 2.0, 3.0]),
+            photon_edges=np.array([0.0, 1.0, 2.0]),
+            values=np.array([[1.0, 2.0], [2.0, 4.0], [3.0, 6.0]]),
+            standard_error=np.zeros((3, 2)),
+            production_total=np.array([4.0, 8.0, 12.0]),
+            accounted_total=np.array([4.0, 8.0, 12.0]),
+            collision_total=np.ones(3), samples_per_channel=1, seed=1,
+            aggregate_available=False, native_grid_consistent=True,
+        )
+        assert response.coverage_status == "unverified"
+        assert not response.channels_complete
+        assert np.isnan(response.maximum_requested_grid_relative_difference)
+        source = response.fold(np.ones(3))
+        assert source.coverage_status == "unverified"
+        assert source.total_rate_density == pytest.approx(12.0)
+        assert source.decoded_production_rate_density == pytest.approx(16.0)
+        assert source.outside_range_rate_density == pytest.approx(4.0)
+        assert source.aggregate_production_rate_density is None
+        assert source.aggregate_gap_rate_density is None
+
+        inconsistent = PhotonResponse(
+            neutron_energies=response.neutron_energies,
+            photon_edges=response.photon_edges,
+            values=response.values, standard_error=response.standard_error,
+            production_total=np.array([5.0, 9.0, 13.0]),
+            accounted_total=response.accounted_total,
+            collision_total=response.collision_total,
+            samples_per_channel=1, seed=1,
+            aggregate_available=True, native_grid_consistent=False,
+        )
+        assert inconsistent.coverage_status == "inconsistent"
+        source = inconsistent.fold(np.ones(3))
+        assert source.aggregate_production_rate_density == pytest.approx(18.0)
+        assert source.aggregate_gap_rate_density == pytest.approx(2.0)
+
+    def test_material_allows_unverified_audit_but_rejects_failed_audit(self):
+        class FakeNuclide:
+            def photon_productions(self):
+                return ({"parent_mt": 102},)
+
+        class FakeNative:
+            aggregate_available = False
+            consistent = True
+
+            def photon_response(self, energies, edges, **_kwargs):
+                return {
+                    "values": np.ones((len(energies), len(edges) - 1)),
+                    "standard_error": np.zeros((len(energies), len(edges) - 1)),
+                    "production_total": np.ones(len(energies)),
+                    "accounted_total": np.ones(len(energies)),
+                    "collision_total": np.ones(len(energies)),
+                    "aggregate_available": self.aggregate_available,
+                    "native_grid_consistent": self.consistent,
+                }
+
+        native = FakeNative()
+        material = object.__new__(NucMaterial)
+        material._mat = native
+        material._components = [(FakeNuclide(), 1.0)]
+        response = material.photon_response([1.0, 2.0], [0.0, 1.0])
+        assert response.coverage_status == "unverified"
+        native.aggregate_available = True
+        native.consistent = False
+        with pytest.raises(RuntimeError, match="native ACE energy grid"):
+            material.photon_response([1.0, 2.0], [0.0, 1.0])
+        partial = material.photon_response(
+            [1.0, 2.0], [0.0, 1.0], allow_partial=True)
+        assert partial.coverage_status == "inconsistent"
+
     def test_single_window_collision_yield_masks_zero_total(self):
         import numpy as np
 
@@ -439,60 +554,6 @@ class TestPhotonResponse:
         material.photon_window_responses(
             [1.0], [(0.0, 2.0), (1.0, 3.0)])
         assert len(native.calls) == 3
-
-    def test_user_facing_reaction_contributors(self):
-        import numpy as np
-
-        channels = (
-            {"zaid": "26056.80c", "parent_mt": 102, "channel_index": 0},
-            {"zaid": "26056.80c", "parent_mt": 102, "channel_index": 1},
-            {"zaid": "26056.80c", "parent_mt": 51, "channel_index": 2},
-        )
-
-        class FakeNativeMaterial:
-            def photon_response(self, energies, edges, **kwargs):
-                assert kwargs["by_channel"] is True
-                channel_values = np.array([
-                    [[1.0], [1.0]],
-                    [[2.0], [2.0]],
-                    [[1.0], [3.0]],
-                ])
-                return {
-                    "values": channel_values.sum(axis=0),
-                    "standard_error": np.zeros((2, 1)),
-                    "production_total": np.array([4.0, 6.0]),
-                    "accounted_total": np.array([4.0, 6.0]),
-                    "collision_total": np.ones(2),
-                    "channels": channels,
-                    "channel_values": channel_values,
-                    "channel_standard_error": np.zeros_like(channel_values),
-                }
-
-        class FakeNuclide:
-            def photon_productions(self):
-                return channels
-
-        material = object.__new__(NucMaterial)
-        material._mat = FakeNativeMaterial()
-        material._components = [(FakeNuclide(), 1.0)]
-        report = material.photon_contributors(
-            [1.0, 2.0], (0.9, 1.1), neutron_flux=np.ones(2),
-        )
-
-        assert isinstance(report, PhotonContributionReport)
-        assert report.total == pytest.approx(5.0)
-        assert report.contributors[0].reaction_mt == 102
-        assert report.contributors[0].reaction == "radiative capture (n,γ)"
-        assert report.contributors[0].contribution == pytest.approx(3.0)
-        assert report.contributors[0].fraction == pytest.approx(0.6)
-        assert "60.00%" in report.table()
-        assert report.to_dicts()[0]["channels"] == 2
-
-    def test_contributors_require_flux_for_grid(self):
-        material = object.__new__(NucMaterial)
-        with pytest.raises(ValueError, match="neutron_flux is required"):
-            material.photon_contributors([1.0, 2.0], (0.9, 1.1))
-
 
 class TestMultigroup:
     """Tests for Multigroup (require nuclear data files)."""

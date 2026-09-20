@@ -33,6 +33,11 @@ def _visible_diagnostic_component(component):
                 component.get("status") == "boundary_only")
 
 
+def _visible_critical_finding(finding):
+    return not (finding.get("category") == "overlap" and
+                finding.get("visualization_status") == "boundary_only")
+
+
 DIAGNOSTIC_COLORS = {
     "gap": "#e53935",
     "overlap": "#d81b60",
@@ -927,6 +932,10 @@ def _critical_boundary_data(report, *, finding_filter, maximum_lines):
     data = {name: [] for name in columns}
     findings = list((report or {}).get("critical_findings", ()))
     for indices in critical_finding_groups(findings).values():
+        indices = [item for item in indices
+                   if _visible_critical_finding(findings[item])]
+        if not indices:
+            continue
         index = indices[0]
         finding = findings[index]
         kind = diagnostic_finding_kind(finding)
@@ -1061,6 +1070,10 @@ def critical_finding_data(report, *, finding_filter="All"):
     findings = report.get("critical_findings", ())
     groups = critical_finding_groups(findings)
     for indices in groups.values():
+        indices = [item for item in indices
+                   if _visible_critical_finding(findings[item])]
+        if not indices:
+            continue
         index = indices[0]
         finding = findings[index]
         uv = finding.get("uv")
@@ -1607,6 +1620,10 @@ def diagnostic_result_catalog(report, transition_report, *, finding_filter="All"
     findings = list((transition_report or {}).get("critical_findings", ()))
     families = {}
     for indices in critical_finding_groups(findings).values():
+        indices = [item for item in indices
+                   if _visible_critical_finding(findings[item])]
+        if not indices:
+            continue
         finding = findings[indices[0]]
         family = families.setdefault(critical_family_identity(finding), {
             "groups": [], "indices": [],

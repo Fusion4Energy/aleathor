@@ -1091,20 +1091,31 @@ static int photon_response_bin(const double* edges, npy_intp n_bins,
     return (int)low;
 }
 
-/* Estimate the photon-production response using stratified channel sampling.
- * Each channel's exact production response weights its sampled outgoing
- * energy distribution, so rare reaction selection does not waste samples. */
+
+/* Evaluate each production channel with deterministic bin probabilities when
+ * supported, or stratified energy sampling. Exact production responses weight
+ * both paths, so rare reaction selection does not waste samples. */
 static PyObject* AleaTHORNucMaterial_photon_response(
         AleaTHORNucMaterialObject* self, PyObject* args, PyObject* kwds) {
     static char* kwlist[] = {"neutron_energies", "photon_edges",
-                             "samples_per_channel", "seed", "by_channel", NULL};
+                             "samples_per_channel", "seed", "by_channel",
+                             "deterministic_lines", "energy_offset",
+                             "component_filter", "parent_mt_filter",
+                             "deterministic_only", NULL};
     PyObject* energies_obj;
     PyObject* edges_obj;
     unsigned int samples = 2048;
     unsigned long long seed = 1;
     int by_channel = 0;
-    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OO|IKp", kwlist,
-            &energies_obj, &edges_obj, &samples, &seed, &by_channel))
+    int deterministic_lines = 0;
+    unsigned long long energy_offset = 0;
+    int component_filter = -1;
+    int parent_mt_filter = -1;
+    int deterministic_only = 0;
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "OO|IKppKiip", kwlist,
+            &energies_obj, &edges_obj, &samples, &seed, &by_channel,
+            &deterministic_lines, &energy_offset,
+            &component_filter, &parent_mt_filter, &deterministic_only))
         return NULL;
     if (!self->mat) {
         PyErr_SetString(PyExc_RuntimeError, "Material not initialized");
@@ -1264,8 +1275,9 @@ static PyObject* AleaTHORNucMaterial_photon_response(
         ? (PyArrayObject*)PyArray_ZEROS(3, channel_dims, NPY_DOUBLE, 0)
         : NULL;
     size_t* counts = (size_t*)calloc((size_t)n_bins, sizeof(size_t));
+    double* probabilities = (double*)malloc((size_t)n_bins * sizeof(double));
     if (!values || !variances || !production_total || !accounted_total ||
-        !collision_total || !counts ||
+        !collision_total || !counts || !probabilities ||
         (by_channel && (!channel_values || !channel_variances))) {
         Py_DECREF(energies);
         Py_DECREF(edges);
@@ -1279,6 +1291,7 @@ static PyObject* AleaTHORNucMaterial_photon_response(
         free(channel_offsets);
         free(prepared);
         free(counts);
+        free(probabilities);
         return PyErr_NoMemory();
     }
 
@@ -1301,6 +1314,7 @@ static PyObject* AleaTHORNucMaterial_photon_response(
         double incident_energy = energy_data[e];
         collision_data[e] = alea_nuc_mat_xs_total(self->mat, incident_energy);
         for (int c = 0; c < self->mat->n_components; c++) {
+            if (component_filter >= 0 && c != component_filter) continue;
             const alea_nuc_mat_component_t* component =
                 &self->mat->components[c];
             const alea_nuc_nuclide_t* nuc = component->nuclide;
@@ -1313,6 +1327,8 @@ static PyObject* AleaTHORNucMaterial_photon_response(
             for (int p = 0; p < nuc->n_photon_productions; p++) {
                 const alea_nuc_photon_production_t* production =
                     &nuc->photon_productions[p];
+                if (parent_mt_filter >= 0 &&
+                    production->parent_mt != parent_mt_filter) continue;
                 const alea_nuc_prepared_photon_production_t* sampler =
                     &prepared[channel_offsets[c] + p];
                 double channel_xs =
@@ -1332,13 +1348,44 @@ static PyObject* AleaTHORNucMaterial_photon_response(
                     break;
                 }
 
+                if (deterministic_lines) {
+                    alea_error_t probability_error =
+                        alea_nuc_prepared_photon_bin_probabilities(
+                            sampler, incident_energy, edge_data,
+                            (size_t)n_bins + 1, probabilities);
+                    if (probability_error == ALEA_OK) {
+                        for (npy_intp b = 0; b < n_bins; b++) {
+                            double fraction = probabilities[b];
+                            npy_intp index = e * n_bins + b;
+                            value_data[index] += channel_response * fraction;
+                            if (by_channel) {
+                                npy_intp detailed_index =
+                                    ((channel_offsets[c] + p) * n_energies + e) *
+                                    n_bins + b;
+                                channel_value_data[detailed_index] =
+                                    channel_response * fraction;
+                            }
+                        }
+                        continue;
+                    }
+                    if (probability_error != ALEA_ERR_UNSUPPORTED ||
+                        deterministic_only) {
+                        native_error = probability_error;
+                        error_component = c;
+                        error_production = p;
+                        error_energy = e;
+                        break;
+                    }
+                }
+
                 memset(counts, 0, (size_t)n_bins * sizeof(size_t));
                 const alea_nuc_particle_state_t incident = {
                     ALEA_NUC_PARTICLE_NEUTRON, incident_energy,
                     {0.0, 0.0, 1.0}, 1.0, 0.0
                 };
                 uint64_t stream_seed = (uint64_t)seed ^
-                    photon_response_mix64((uint64_t)e + 1) ^
+                    photon_response_mix64((uint64_t)e +
+                                          (uint64_t)energy_offset + 1) ^
                     photon_response_mix64(((uint64_t)(uint32_t)c << 32) |
                                            (uint32_t)p);
                 for (unsigned int s = 0; s < samples; s++) {
@@ -1347,13 +1394,24 @@ static PyObject* AleaTHORNucMaterial_photon_response(
                         &rng, stream_seed, s, (uint32_t)c, (uint32_t)p,
                         ALEA_NUC_RNG_COLLISION);
                     if (native_error != ALEA_OK) break;
-                    alea_nuc_particle_state_t photon;
-                    native_error = alea_nuc_sample_prepared_photon_production(
-                        sampler, &incident,
-                        alea_nuc_rng_uniform, &rng, &photon);
+                    double emitted_energy;
+                    if (deterministic_lines) {
+                        double mu;
+                        bool correlated;
+                        native_error = alea_nuc_sample_energy_angle_distribution(
+                            production->spectrum, incident_energy,
+                            alea_nuc_rng_uniform, &rng, &emitted_energy,
+                            &mu, &correlated);
+                    } else {
+                        alea_nuc_particle_state_t photon;
+                        native_error = alea_nuc_sample_prepared_photon_production(
+                            sampler, &incident,
+                            alea_nuc_rng_uniform, &rng, &photon);
+                        emitted_energy = photon.energy;
+                    }
                     if (native_error != ALEA_OK) break;
                     int bin = photon_response_bin(edge_data, n_bins,
-                                                  photon.energy);
+                                                  emitted_energy);
                     if (bin >= 0) counts[bin]++;
                 }
                 if (native_error != ALEA_OK) {
@@ -1391,6 +1449,7 @@ static PyObject* AleaTHORNucMaterial_photon_response(
     Py_END_ALLOW_THREADS
 
     free(counts);
+    free(probabilities);
     free(prepared);
     if (restore_sigint(old_handler)) {
         Py_DECREF(energies);
@@ -1417,7 +1476,7 @@ static PyObject* AleaTHORNucMaterial_photon_response(
         Py_XDECREF(channel_variances);
         free(channel_offsets);
         PyErr_Format(PyExc_RuntimeError,
-            "photon response sampling failed at neutron energy index %zd, component %d, production %d: %s",
+            "photon response evaluation failed at neutron energy index %zd, component %d, production %d: %s",
             error_energy, error_component, error_production,
             alea_error_string(native_error));
         return NULL;
@@ -1522,7 +1581,7 @@ static PyMethodDef AleaTHORNucMaterial_methods[] = {
      "sample_nuclide(energy, xi) -> (index, zaid)\n\nSample which nuclide is hit. xi in [0,1)."},
     {"photon_response", (PyCFunction)AleaTHORNucMaterial_photon_response,
      METH_VARARGS | METH_KEYWORDS,
-     "photon_response(neutron_energies, photon_edges, samples_per_channel=2048, seed=1, by_channel=False) -> dict\n\n"
+     "photon_response(neutron_energies, photon_edges, samples_per_channel=2048, seed=1, by_channel=False, deterministic_lines=False) -> dict\n\n"
      "Estimate the macroscopic neutron-to-photon response matrix (cm^-1), "
      "optionally preserving individual channel contributions."},
     {NULL}

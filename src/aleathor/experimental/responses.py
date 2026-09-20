@@ -358,12 +358,10 @@ class NuclearAnalysis:
         return ReactionRateTable(tuple(self.reaction_rate(item) for item in reactions))
 
     def photon_source(self, photon_edges, **kwargs):
-        """Evaluate and fold the existing neutron-to-photon response."""
+        """Evaluate the prompt photon source with bounded working storage."""
         if self.spectrum.representation != "pointwise":
             raise ValueError("photon_source currently requires a pointwise neutron spectrum")
-        response = self.material.photon_response(
-            self.spectrum.energies, photon_edges, **kwargs)
-        return response.fold(self.spectrum.values)
+        return self.material.photon_source(self.spectrum, photon_edges, **kwargs)
 
     def heating(self) -> HeatingResult:
         """Fold ACE heating responses into local power density (W/cm³)."""

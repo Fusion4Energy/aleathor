@@ -1785,53 +1785,94 @@ source.rates                       # photons/cm³/s in each photon bin
 ```
 
 `response.production_total` contains the aggregate response published in the
-ACE table, while `response.accounted_total` is the sum of channels with decoded
+ACE table when available; for components without one, it falls back to the
+decoded sum. `response.accounted_total` is the sum of channels with decoded
 spectra. `response.channels_complete` uses a native-grid audit, so harmless
 off-grid interpolation differences do not imply missing channels. The largest
 difference on the requested grid is available as
 `response.maximum_requested_grid_relative_difference`. A failed native audit is
 rejected unless `allow_partial=True` is requested explicitly. Use
 `nuclide.photon_production_audit()` for the detailed microscopic audit report.
+`response.coverage_status` distinguishes `"verified"`, `"unverified"` (no
+published aggregate to compare against), and `"inconsistent"` (failed audit).
+Unverified responses remain available by default but do not claim complete
+channel coverage. Their requested-grid relative difference is `NaN` because
+there is no independent aggregate reference.
 
 The estimator samples outgoing photon distributions separately for each active
 channel and weights them by their exact production response. Its
 `standard_error` reports sampling error only; it does not represent uncertainty
 in the evaluated nuclear data. The same seed produces deterministic results.
 
-### Which reactions produce the photons?
+For repeated response calculations, pass `method="hybrid"` to integrate
+supported discrete and tabular photon spectra directly and sample remaining
+laws. `method="deterministic"` requires every active law to be integrable and
+raises if one is unsupported. The default `photon_response()` method remains
+`"monte_carlo"` for compatibility.
 
-Use the high-level contributor report for a ranked, human-readable answer. At
-one incident energy, only the energy and photon window are needed:
+When the main result is a source under one pointwise neutron spectrum, use the
+direct source calculation. It processes bounded neutron-energy blocks rather
+than retaining the full response matrix:
 
 ```python
-report = steel.photon_contributors(
-    14.1,
-    photon_window=(0.9, 1.1),  # MeV
+from aleathor.experimental.spectra import NeutronSpectrum
+
+spectrum = NeutronSpectrum.pointwise(neutron_energies, local_flux)
+source = steel.photon_source(spectrum, photon_edges, method="hybrid")
+source.rates  # photons/cm³/s per gamma bin
+source.total_rate_density                    # only inside photon_edges
+source.decoded_production_rate_density       # all decoded gamma energies
+source.outside_range_rate_density            # decoded production outside bins
+source.aggregate_production_rate_density     # None if no published aggregate
+source.aggregate_gap_rate_density           # aggregate minus decoded, or None
+source.coverage_status                       # verified/unverified/inconsistent
+
+report = source.contributors(
+    photon_window=(0.9, 1.1),
+    group_by=("isotope", "reaction", "neutron_interval"),
 )
-print(report)                  # ranked nuclide + reaction table
-report.plot()                  # leading contributions with sampling errors
+report.records  # contribution, fraction, and sampling error for each row
 ```
 
-For a distributed neutron field, provide the matching differential flux. The
-ranking is then based on the folded photon source rather than on an arbitrary
-point of the neutron grid:
+The contributor query evaluates only the selected gamma window. It can also
+group by any combination of `"isotope"`, `"reaction"`,
+`"neutron_interval"`, and `"channel"`, and accepts `isotope=` and
+`reaction_mt=` filters. Neutron intervals are adjacent intervals of the input
+spectrum grid. The source object keeps a snapshot of the material components
+and spectrum, so later additions to the original material do not alter its
+queries. `memory_budget_bytes` limits the working response block; attribution
+queries recompute the selected window rather than storing all joint components.
+The most recent focused response is retained within that budget so switching
+groupings can reuse it. Call `source.clear_attribution_cache()` to release it.
+Attribution output is limited to 100,000 rows by default. For a detailed
+channel-by-neutron-energy breakdown, first identify the leading isotope and
+reaction, then pass them through `isotope=` and `reaction_mt=` before grouping
+by `("channel", "neutron_interval")`. This avoids constructing the product of
+every channel and every neutron interval. Increase `max_records=` explicitly
+only when that larger result is intentional.
+The reported outside-range rate describes gamma-bin coverage. The aggregate
+gap describes nuclear-data channel coverage. They are separate quantities;
+neither is folded into the bin rates or silently normalized away.
+
+### Which reactions produce the photons?
+
+Use the source's contributor report for a ranked, human-readable answer:
 
 ```python
-report = steel.photon_contributors(
-    neutron_energies,
-    photon_window=(0.9, 1.1),
-    neutron_flux=local_flux,   # n/cm²/s/MeV
+report = source.contributors(
+    photon_window=(0.9, 1.1),  # MeV
+    group_by=("isotope", "reaction"),
 )
-report                         # rich table in a notebook
+print(report.table())          # ranked isotope + reaction table
+report.plot()                  # leading contributions with sampling errors
 report.to_dicts()              # plain records for pandas or serialization
 ```
 
-The default groups channels by nuclide and parent neutron reaction. Set
-`group_by="nuclide"` for a composition-level view or `group_by="channel"` for
-the detailed ACE production channels. Each row reports its absolute
-contribution, Monte Carlo standard error, fractional share, MT number, and a
-readable reaction label such as `radiative capture (n,γ)` or
-`inelastic level 4`.
+The default grouping combines isotope and parent neutron reaction. Add
+`"channel"` for individual ACE production channels and
+`"neutron_interval"` to identify the incident-energy intervals responsible
+for a gamma window. Each row reports its absolute contribution, sampling
+standard error, fractional share, and a readable source label.
 
 See `examples/17_neutron_to_photon_response.ipynb` for a complete workflow and
 normalization discussion.

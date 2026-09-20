@@ -2205,6 +2205,7 @@ class SliceSession(param.Parameterized):
                     policy["max_parallel_scratch_bytes"],
                 max_subdivision_depth=subdivision_depth,
                 progress=progress, cancelled=cancelled)
+            self._mark_boundary_only_critical_overlaps(result, plane)
             completed_batches += 1
             if batch_complete is not None:
                 batch_complete(result)
@@ -2319,7 +2320,59 @@ class SliceSession(param.Parameterized):
                 critical_complete=False,
                 critical_stop_reason="cancelled",
                 complete=False)
+        self._mark_boundary_only_critical_overlaps(verification, plane)
         return verification
+
+    def _mark_boundary_only_critical_overlaps(self, report, plane):
+        """Keep point-only overlap claims out of the viewer's issue glyphs."""
+        u_axis, v_axis, _normal = plane.basis()
+        for finding in report.get("critical_findings", ()):
+            if (finding.get("category") != "overlap" or
+                    "visualization_status" in finding):
+                continue
+            # Transition before/after points are universe-local for filled
+            # occurrences. Reconstruct the tested after-side point from the
+            # world-space crossing and its world-space probe direction.
+            point = finding.get("world_point")
+            if (point is not None and
+                    finding.get("before_point") != finding.get("after_point") and
+                    finding.get("probe_direction") is not None):
+                distance = float(finding.get("probe_distance") or 0.0)
+                direction = finding["probe_direction"]
+                point = tuple(float(point[axis]) + distance * float(direction[axis])
+                              for axis in range(3))
+            radius = float(finding.get("probe_radius") or
+                           finding.get("probe_distance") or 0.0)
+            if point is None or not math.isfinite(radius) or radius <= 0.0:
+                continue
+            try:
+                center = self.viewer.model.analysis.coverage_at(*point)
+                if center["kind"] != "overlap":
+                    finding["visualization_status"] = "retained"
+                    continue
+                boundary_only = True
+                for scale in (0.01 * radius, 0.25 * radius, radius):
+                    pair_unique = False
+                    for direction in (u_axis, v_axis):
+                        pair_kinds = []
+                        for sign in (-1.0, 1.0):
+                            probe = tuple(
+                                float(point[axis]) + sign * scale * direction[axis]
+                                for axis in range(3))
+                            pair_kinds.append(
+                                self.viewer.model.analysis.coverage_at(
+                                    *probe)["kind"])
+                        if pair_kinds == ["unique", "unique"]:
+                            pair_unique = True
+                            break
+                    if not pair_unique:
+                        boundary_only = False
+                        break
+                finding["visualization_status"] = (
+                    "boundary_only" if boundary_only else "retained")
+            except (RuntimeError, ValueError):
+                # Unavailable support evidence must not hide a finding.
+                continue
 
     def _transition_diagnostic_policy(self, config):
         """Resolve one opinionated profile within the advanced safety caps."""
