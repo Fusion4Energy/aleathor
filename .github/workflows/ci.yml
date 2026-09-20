@@ -20,22 +20,21 @@ jobs:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
       - name: Enforce upstream binding ownership
-        shell: bash
+        shell: python
         run: |
-          set -euo pipefail
-          if rg --files src/aleathor/_binding 2>/dev/null | rg '\.c$'; then
-            echo "Native binding sources belong in the libalea submodule." >&2
-            exit 1
-          fi
-          if rg -n 'csrc/libalea/src' setup.py; then
-            echo "The extension must compile with only libalea public headers." >&2
-            exit 1
-          fi
-          if ! rg -n 'csrc/libalea/bindings/python/src/pyalea_binding\.c' setup.py; then
-            echo "aleathor must compile libalea's upstream Python binding." >&2
-            exit 1
-          fi
+          from pathlib import Path
+
+          if any(Path("src/aleathor/_binding").rglob("*.c")):
+              raise SystemExit("Native binding sources belong in the libalea submodule.")
+          setup_source = Path("setup.py").read_text(encoding="utf-8")
+          if "csrc/libalea/src" in setup_source:
+              raise SystemExit("The extension must compile with only libalea public headers.")
+          if "csrc/libalea/bindings/python/src/pyalea_binding.c" not in setup_source:
+              raise SystemExit("aleathor must compile libalea's upstream Python binding.")
 
   test-sdist:
     runs-on: ubuntu-latest
