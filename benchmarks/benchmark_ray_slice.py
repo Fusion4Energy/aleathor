@@ -54,7 +54,7 @@ def main():
     os.environ.update(OMP_NUM_THREADS=str(args.workers), OMP_DYNAMIC="FALSE",
                       ALEA_NUM_THREADS=str(args.workers), OPENBLAS_NUM_THREADS="1")
     import aleathor as ath
-    import _alea
+    import pyalea._alea as _alea
 
     model = ath.load(str(args.model))
     plane = ath.SlicePlane.from_axis(args.axis, args.position)

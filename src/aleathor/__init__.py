@@ -169,7 +169,7 @@ def load(filename: str, *, populate_regions: bool = True) -> Model:
 
 # Logging integration (routes C library logs to Python logging module)
 try:
-    import _alea
+    import pyalea._alea as _alea
     # Log level constants
     LOG_NONE = _alea.LOG_NONE
     LOG_ERROR = _alea.LOG_ERROR

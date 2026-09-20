@@ -28,7 +28,7 @@ python -m pip install .\aleathor-<version>-cp313-cp313-win_amd64.whl
 Verify the installed wheel:
 
 ```powershell
-python -c "import aleathor, _alea; print(aleathor.__version__); print(_alea.__file__); print(_alea.PARALLEL_MAX_THREADS)"
+python -c "import aleathor, pyalea; print(aleathor.__version__); print(pyalea._alea.__file__); print(pyalea.PARALLEL_MAX_THREADS)"
 ```
 
 ## Source Builds
@@ -57,6 +57,35 @@ python -m pip install --no-binary aleathor aleathor
 
 ### Build Options
 
+aleathor wheels bundle the native engine and Python binding. Every source
+installation compiles both locally from the included, pinned libalea sources;
+the build never downloads a precompiled pyalea component. Users do not need
+to install pyalea separately. Source archives contain the native sources and
+vendored dependencies; Python build and runtime dependencies must still be
+available in the environment or through pip.
+
+For a locally optimized HPC build from a checkout or unpacked source archive:
+
+```bash
+PORTABLE=0 python -m pip install .
+PORTABLE=0 USE_MPI=1 MPICC=mpicc CC=gcc python -m pip install .
+```
+
+Build on a compute node representative of the target CPUs. To rebuild an
+already installed release from an index, use `--force-reinstall --no-cache-dir
+--no-binary=aleathor` so pip does not reuse an earlier wheel.
+
+Build provenance is bundled with the binding and can be inspected with:
+
+```bash
+python -c "from importlib.resources import files; print(files('pyalea').joinpath('_build_info.json').read_text())"
+```
+
+This records the libalea revision, native build commands, extension compiler,
+Python and NumPy build versions, portability setting, and MPI status. On
+Windows, the portability setting is recorded but GNU `-march=native` does not
+apply. Public release wheels continue to be built from source with `PORTABLE=1`.
+
 These environment variables are read by `setup.py`:
 
 | Variable | Default | Effect |
@@ -64,6 +93,7 @@ These environment variables are read by `setup.py`:
 | `PORTABLE` | `1` | Uses portable release flags. Set `PORTABLE=0` to allow `-march=native` on GNU-style builds. Do not distribute wheels built with `PORTABLE=0`. |
 | `USE_MPI` | `0` | Set to `1` for an MPI-enabled source build on Unix. Release wheels use `0`. |
 | `MPICC` | `mpicc` | MPI compiler wrapper used when `USE_MPI=1`. |
+| `CC` | toolchain default | Unix C compiler command, passed to both the engine and Python extension builds. |
 | `WINDOWS_CLANG_CL` | unset | Windows only. Set to `1` to use `clang-cl` instead of Visual Studio compiler discovery. |
 
 ### Linux
@@ -126,7 +156,7 @@ python -m pip install -e .
 
 `setup.py` runs `csrc\libalea\build-msvc.ps1`, which locates Visual Studio,
 enters the x64 developer environment, builds `libalea_full.lib`, and then lets
-setuptools build the `_alea` extension.
+setuptools build and bundle the `pyalea._alea` extension.
 
 ### Windows with clang-cl
 
@@ -177,7 +207,7 @@ also be enabled.
 From the activated environment:
 
 ```bash
-python -c "import aleathor, _alea; print(aleathor.__version__); print(_alea.PARALLEL_MAX_THREADS)"
+python -c "import aleathor, pyalea; print(aleathor.__version__); print(pyalea.PARALLEL_MAX_THREADS)"
 python -m pip install -e ".[test]"
 python -m pytest tests -x
 ```

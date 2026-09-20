@@ -14,39 +14,41 @@ env:
   MPLBACKEND: Agg
 
 jobs:
-  public-api-boundary:
+  native-binding-ownership:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
-      - name: Enforce libalea public API boundary
+      - name: Enforce upstream binding ownership
         shell: bash
         run: |
           set -euo pipefail
-          if rg -n '#include\s*[<"](core|util|raycast|slice|mcnp|openmc)/' src/aleathor/_binding; then
-            echo "Binding source must not include libalea internal headers." >&2
-            exit 1
-          fi
-          if rg -n 'extern\s+.*\balea_[A-Za-z0-9_]+\s*\(' src/aleathor/_binding; then
-            echo "Binding source must not forward-declare libalea symbols." >&2
-            exit 1
-          fi
-          if rg -n -- '->(segments|hits)' src/aleathor/_binding; then
-            echo "Binding source must not dereference opaque raycast results." >&2
-            exit 1
-          fi
-          if rg -n -- 'model->(sys|owns_sys)' src/aleathor/_binding; then
-            echo "Binding source must use model ownership accessors." >&2
+          if rg --files src/aleathor/_binding 2>/dev/null | rg '\.c$'; then
+            echo "Native binding sources belong in the libalea submodule." >&2
             exit 1
           fi
           if rg -n 'csrc/libalea/src' setup.py; then
             echo "The extension must compile with only libalea public headers." >&2
             exit 1
           fi
+          if ! rg -n 'csrc/libalea/bindings/python/src/pyalea_binding\.c' setup.py; then
+            echo "aleathor must compile libalea's upstream Python binding." >&2
+            exit 1
+          fi
 
   test-sdist:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - {portable: "1", mpi: "0", cc: gcc}
+          - {portable: "0", mpi: "1", cc: clang}
+    env:
+      PORTABLE: ${{ matrix.portable }}
+      USE_MPI: ${{ matrix.mpi }}
+      CC: ${{ matrix.cc }}
+      MPICC: mpicc
     steps:
       - uses: actions/checkout@v7
         with:
@@ -56,11 +58,21 @@ jobs:
           python-version: "3.12"
       - name: Build and install source distribution
         run: |
-          python -m pip install --upgrade build
+          sudo apt-get update
+          sudo apt-get install -y libopenmpi-dev openmpi-bin clang
+          python -m pip install --upgrade build setuptools wheel 'numpy>=2,<3' pytest
+          python -m pytest tests/test_build_policy.py
           python -m build --sdist
-          python -m pip install --force-reinstall "$(find dist -name '*.tar.gz' -print -quit)[test]"
+          source_archive=$(realpath dist/*.tar.gz)
+          build_dir=$(mktemp -d)
+          tar -xzf "$source_archive" -C "$build_dir"
+          # Compile the self-contained archive without fetching build dependencies.
+          python -m build --wheel --no-isolation "$build_dir/aleathor-"* --outdir wheelhouse
+          python scripts/check_distribution.py "$source_archive" wheelhouse/*.whl --portable "$PORTABLE" --mpi "$USE_MPI"
+          python -m pip install --force-reinstall wheelhouse/*.whl
           cd /tmp
-          python -c "import aleathor, _alea; assert aleathor.HAS_NATIVE; assert _alea.PARALLEL_MAX_THREADS >= 1"
+          python -c "import os, aleathor, pyalea; from importlib.resources import files; assert aleathor.HAS_NATIVE; assert pyalea.PARALLEL_MAX_THREADS >= 1; assert hasattr(pyalea, 'cluster_initialize') == (os.environ['USE_MPI'] == '1'); print(files('pyalea').joinpath('_build_info.json').read_text())"
+          python -m pytest "$GITHUB_WORKSPACE/csrc/libalea/bindings/python/tests/test_api.py"
 
   test-linux:
     runs-on: ubuntu-latest
@@ -77,7 +89,7 @@ jobs:
       - name: Install and test
         run: |
           pip install -e ".[test]"
-          python -c "import aleathor, _alea; print(_alea.__file__); assert aleathor.HAS_NATIVE"
+          python -c "import aleathor, pyalea; print(pyalea._alea.__file__); assert aleathor.HAS_NATIVE"
           pytest tests -v
 
   test-macos:
@@ -145,5 +157,5 @@ jobs:
           # All dependencies are provided by conda-forge.  Avoid pip build
           # isolation and dependency resolution, which would contact PyPI.
           python -m pip install --no-build-isolation --no-deps --force-reinstall .
-          python -c "import aleathor, _alea; print(aleathor.__file__); print(_alea.__file__); assert aleathor.HAS_NATIVE; assert _alea.PARALLEL_MAX_THREADS >= 1"
+          python -c "import aleathor, pyalea; print(aleathor.__file__); print(pyalea._alea.__file__); assert aleathor.HAS_NATIVE; assert pyalea.PARALLEL_MAX_THREADS >= 1"
           python -m pytest tests -v

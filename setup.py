@@ -3,8 +3,13 @@
 # SPDX-License-Identifier: EUPL-1.2
 
 from pathlib import Path
-from setuptools import setup, Extension
+from setuptools import setup, Extension, find_packages
 from setuptools.command.build_ext import build_ext
+from setuptools.command.build_py import build_py
+from setuptools.command.sdist import sdist
+import json
+import platform
+import re
 import subprocess
 import os
 import shutil
@@ -18,6 +23,7 @@ IS_MACOS = sys.platform == "darwin"
 WINDOWS_CLANG_CL = os.environ.get("WINDOWS_CLANG_CL", "").strip() == "1"
 USE_MPI = os.environ.get("USE_MPI", "0").strip() == "1"
 MPICC = os.environ.get("MPICC", "mpicc")
+PORTABLE = os.environ.get("PORTABLE", "1").strip() != "0"
 if USE_MPI and IS_WINDOWS:
     raise RuntimeError("USE_MPI=1 is not supported by the Windows build yet")
 
@@ -31,6 +37,29 @@ if IS_WINDOWS and WINDOWS_CLANG_CL:
 # toolchains: libalea_full.a from the GNU Makefile, libalea_full.lib from
 # Makefile.msvc.
 LIB_NAME = "libalea_full.lib" if IS_WINDOWS else "libalea_full.a"
+
+
+def native_source_info(root):
+    """Preserve the native revision when a source archive loses Git metadata."""
+    saved = root / "_native_source.json"
+    if saved.exists():
+        return json.loads(saved.read_text(encoding="utf-8"))
+    vendor = root / "csrc/libalea"
+    if not (vendor / ".git").exists():
+        raise RuntimeError("Missing libalea provenance; use a recursive checkout or aleathor sdist")
+    commit = subprocess.run(
+        ["git", "-C", str(vendor), "rev-parse", "HEAD"],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    return {"libalea_commit": commit}
+
+
+class SourceDistribution(sdist):
+    def make_release_tree(self, base_dir, files):
+        super().make_release_tree(base_dir, files)
+        info = native_source_info(Path(__file__).parent.resolve())
+        (Path(base_dir) / "_native_source.json").write_text(
+            json.dumps(info, indent=2) + "\n", encoding="utf-8")
 
 
 class BuildExtWithLibrary(build_ext):
@@ -48,7 +77,31 @@ class BuildExtWithLibrary(build_ext):
         self._build_c_library()
         # Then build the Python extension (MSVC on Windows, the default
         # CPython toolchain elsewhere).
+        self.force = True  # Source installs rebuild the binding as well as the engine.
         super().run()
+        info = native_source_info(Path(__file__).parent.resolve())
+        info.update({
+            "libalea_version": ".".join(
+                re.search(r"^#define ALEA_VERSION_" + part + r"\s+(\d+)",
+                          (Path(__file__).parent / "csrc/libalea/include/alea.h").read_text(),
+                          re.MULTILINE).group(1)
+                for part in ("MAJOR", "MINOR", "PATCH")
+            ),
+            "build_origin": "source",
+            "portable": PORTABLE,
+            "portable_applies": not IS_WINDOWS,
+            "mpi": USE_MPI,
+            "mpicc": MPICC if USE_MPI else None,
+            "native_build_commands": self.native_build_commands,
+            "extension_compiler": getattr(self.compiler, "compiler_so", None)
+                or getattr(self.compiler, "cc", None),
+            "python_version": platform.python_version(),
+            "numpy_build_version": numpy.__version__,
+            "platform": sys.platform,
+        })
+        target = Path(self.get_ext_fullpath("pyalea._alea")).parent
+        (target / "_build_info.json").write_text(
+            json.dumps(info, indent=2) + "\n", encoding="utf-8")
 
     def build_extensions(self):
         if IS_WINDOWS and WINDOWS_CLANG_CL and self.compiler.compiler_type == "msvc":
@@ -106,15 +159,16 @@ class BuildExtWithLibrary(build_ext):
             args.append("TINYPAR_BACKEND=native")
             args.append("full")
         else:
-            # AleaTHOR always enables libalea's native tinypar backend.
+            # aleathor always enables libalea's native tinypar backend.
             args = ["make", "RELEASE=1", "TINYPAR_BACKEND=native"]
             # Default to portable builds (safe for pip installs); users who
             # want -march=native can set PORTABLE=0.
-            if os.environ.get("PORTABLE", "1").strip() != "0":
-                args.append("PORTABLE=1")
+            args.append(f"PORTABLE={int(PORTABLE)}")
+            args.append("CC=" + os.environ.get("CC", "gcc"))
             args.append("full")
 
         build_env = os.environ.copy()
+        self.native_build_commands = [args.copy()]
 
         print("libalea build command:", " ".join(args))
         clean_args = args[:-1] + ["clean"]
@@ -144,14 +198,26 @@ class BuildExtWithLibrary(build_ext):
             raise RuntimeError(f"Failed to build C library: {result.stderr}")
 
         if USE_MPI:
-            cluster_args = ["make", "RELEASE=1", "TINYPAR_BACKEND=native",
-                            "USE_MPI=1", f"MPICC={MPICC}", "cluster"]
+            cluster_args = args[:-1] + ["USE_MPI=1", f"MPICC={MPICC}", "cluster"]
+            self.native_build_commands.append(cluster_args.copy())
             result = subprocess.run(cluster_args, cwd=str(vendor), env=build_env,
                                     capture_output=True, text=True)
             if result.returncode != 0:
                 raise RuntimeError(f"MPI cluster build failed: {result.stdout}\n{result.stderr}")
 
         print("C library built successfully")
+
+
+class BuildPyWithBundledPyAlea(build_py):
+    """Include libalea's public Python facade in aleathor distributions."""
+
+    def run(self):
+        super().run()
+        source = Path("csrc/libalea/bindings/python/package/pyalea")
+        target = Path(self.build_lib) / "pyalea"
+        self.mkpath(str(target))
+        for name in ("__init__.py", "__init__.pyi", "py.typed"):
+            self.copy_file(str(source / name), str(target / name))
 
 
 def get_extension():
@@ -163,9 +229,10 @@ def get_extension():
     # input, but headers below libalea/src are not part of this contract.
     include_dirs = ["csrc/libalea/include", numpy.get_include()]
     library_dirs = ["csrc/libalea/bin"]
+    binding_root = root / "csrc/libalea/bindings/python"
     binding_dependencies = sorted(
         str(path.relative_to(root))
-        for path in (root / "src/aleathor/_binding").glob("_bind_*.c")
+        for path in (binding_root / "src").glob("_bind_*.c")
     )
     binding_dependencies.extend(sorted(
         str(path.relative_to(root))
@@ -199,7 +266,7 @@ def get_extension():
         link_args.append("-pthread")
 
     if USE_MPI:
-        compile_args.append("-DALEATHOR_USE_MPI=1")
+        compile_args.append("-DPYALEA_USE_MPI=1")
         cluster_path = str(root / "csrc/libalea/bin/libalea_cluster.a")
         # The cluster archive refers to core symbols in libalea_full.a.
         link_args.extend([cluster_path, lib_path])
@@ -223,8 +290,8 @@ def get_extension():
         binding_dependencies.append(str(Path(cluster_path).relative_to(root)))
 
     return Extension(
-        name="_alea",
-        sources=["src/aleathor/_binding/aleathor_binding.c"],
+        name="pyalea._alea",
+        sources=["csrc/libalea/bindings/python/src/pyalea_binding.c"],
         depends=binding_dependencies,
         include_dirs=include_dirs,
         library_dirs=library_dirs,
@@ -235,6 +302,19 @@ def get_extension():
 
 
 setup(
+    packages=find_packages(where="src") + ["pyalea"],
+    package_dir={
+        "": "src",
+        "pyalea": "csrc/libalea/bindings/python/package/pyalea",
+    },
+    package_data={
+        "aleathor.viewer.panel": ["styles.css"],
+        "pyalea": ["*.pyi", "py.typed"],
+    },
     ext_modules=[get_extension()],
-    cmdclass={"build_ext": BuildExtWithLibrary},
+    cmdclass={
+        "build_ext": BuildExtWithLibrary,
+        "build_py": BuildPyWithBundledPyAlea,
+        "sdist": SourceDistribution,
+    },
 )

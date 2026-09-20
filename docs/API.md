@@ -9,7 +9,7 @@ SPDX-License-Identifier: EUPL-1.2
 Every public class, method, and function in aleathor, grouped by what you're trying to do.
 
 **Conventions**:
-- All geometry operations require the C extension (`_alea`). If not installed, `RuntimeError` is raised.
+- All geometry operations require the bundled `pyalea._alea` C extension. If it is unavailable, `RuntimeError` is raised.
 - Cell IDs are MCNP-numbered (positive integers). Cell indices are 0-based internal positions.
 - Methods that query the geometry automatically rebuild the internal C system if changes are pending.
 

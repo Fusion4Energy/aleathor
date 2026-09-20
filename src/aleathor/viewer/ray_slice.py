@@ -243,7 +243,7 @@ def trace_ray_slice(model, plane: SlicePlane, bounds: Bounds, *, n_rays: int = 2
         raise ValueError("ray-slice limits must be non-negative")
     system = getattr(model, "_sys", None)
     if system is None or not hasattr(system, "trace_ray_slice_compact"):
-        raise RuntimeError("the active AleaTHOR native extension lacks compact ray-slice support")
+        raise RuntimeError("the active aleathor native extension lacks compact ray-slice support")
 
     origin, normal, up = _native_plane(plane)
     started = perf_counter()
@@ -278,7 +278,7 @@ def trace_ray_slice_grid(model, plane: SlicePlane, bounds: Bounds, *, nu: int, n
         raise ValueError("ray-slice limits must be non-negative")
     system = getattr(model, "_sys", None)
     if system is None or not hasattr(system, "trace_ray_slice_grid"):
-        raise RuntimeError("the active AleaTHOR native extension lacks ray-slice raster support")
+        raise RuntimeError("the active aleathor native extension lacks ray-slice raster support")
     origin, normal, up = _native_plane(plane)
     grid = system.trace_ray_slice_grid(
         origin, normal, up, u_min, u_max, v_min, v_max, nu, nv,
@@ -363,7 +363,7 @@ def validate_ray_slice(model, plane: SlicePlane, bounds: Bounds, *, n_rays: int 
         coverage_domain = (domain_u_min, domain_u_max)
     system = getattr(model, "_sys", None)
     if system is None or not hasattr(system, "validate_ray_slice_compact"):
-        raise RuntimeError("the active AleaTHOR native extension lacks compact ray-slice validation support")
+        raise RuntimeError("the active aleathor native extension lacks compact ray-slice validation support")
     origin, normal, up = _native_plane(plane)
     started = perf_counter()
     raw = system.validate_ray_slice_compact(

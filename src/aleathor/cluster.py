@@ -9,7 +9,7 @@ import math
 import operator
 from typing import Optional
 
-import _alea
+import pyalea._alea as _alea
 
 from .io import read_mcnp_string, read_openmc_string
 from .model import Model, ValidationResult
@@ -22,7 +22,7 @@ def is_available() -> bool:
 
 def _require_mpi() -> None:
     if not is_available():
-        raise RuntimeError("AleaTHOR was built without MPI; rebuild with USE_MPI=1")
+        raise RuntimeError("aleathor was built without MPI; rebuild with USE_MPI=1")
 
 
 def initialize() -> None:

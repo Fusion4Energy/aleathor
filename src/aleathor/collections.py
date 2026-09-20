@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from .nucdata import NucMaterial
 
 try:
-    import _alea
+    import pyalea._alea as _alea
 except ImportError:
     _alea = None
 
@@ -561,7 +561,7 @@ class Cell:
 
         The operation is local to the cell's own universe. Explicit ``bounds``
         are a caller assertion that the box is a complete proof domain, not a
-        clipping box. ``bounds_verified`` reports whether AleaTHOR could also
+        clipping box. ``bounds_verified`` reports whether aleathor could also
         verify that assertion from conservative support bounds.
         """
         if method != "octree_proof":

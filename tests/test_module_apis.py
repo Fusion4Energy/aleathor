@@ -16,8 +16,22 @@ import sys
 import pytest
 
 
+def test_bundled_pyalea_binding_contract():
+    import pyalea
+
+    assert pyalea.System.__module__ == "pyalea._alea"
+    for method in (
+        "add_transform",
+        "add_inline_transform",
+        "export_mcnp_string",
+        "export_openmc_string",
+        "export_serpent_string",
+    ):
+        assert hasattr(pyalea.System, method)
+
+
 def test_native_parallel_capability_constants():
-    import _alea
+    import pyalea._alea as _alea
 
     assert _alea.PARALLEL_BACKEND == "tinypar"
     assert _alea.PARALLEL_MAX_THREADS >= 1
@@ -31,7 +45,7 @@ def test_parallel_worker_configuration_in_fresh_process():
     environment["ALEA_NUM_THREADS"] = "2"
     script = """
 import aleathor as ath
-import _alea
+import pyalea._alea as _alea
 assert ath.PARALLEL_BACKEND == "tinypar"
 assert ath.parallel_max_threads() == 2
 assert ath.set_parallel_threads(3) == 3
@@ -90,7 +104,7 @@ import signal
 import sys
 import threading
 
-import _alea
+import pyalea._alea as _alea
 import aleathor as ath
 
 directory = Path(sys.argv[1])
@@ -107,7 +121,7 @@ def previous_handler(signum, frame):
 
 signal.signal(signal.SIGINT, previous_handler)
 ath.set_log_level(ath.LOG_ERROR)
-logger = logging.getLogger("aleathor")
+logger = logging.getLogger("pyalea")
 
 def pause_native_call(record):
     index = {"scope-0": 0, "scope-1": 1}.get(record.threadName)

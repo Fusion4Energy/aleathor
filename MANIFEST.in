@@ -7,7 +7,10 @@ recursive-include csrc/libalea/LICENSES *
 include csrc/libalea/REUSE.toml
 include csrc/libalea/vendor/VERSIONS
 recursive-include csrc/libalea/vendor/tinypar *
+recursive-include csrc/libalea/bindings/python/src *.c
+recursive-include csrc/libalea/bindings/python/package/pyalea *.py *.pyi py.typed
 recursive-exclude csrc/libalea/bin *
-recursive-include src/aleathor/_binding *.c
 include LICENSES/*
 include REUSE.toml
+include _native_source.json
+global-exclude *.so *.pyd *.pyc

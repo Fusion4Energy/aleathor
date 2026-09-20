@@ -54,7 +54,7 @@ def main() -> None:
     if min(*args.resolution, args.repeat) < 1 or args.warmup < 0:
         parser.error("resolution and repeat must be positive; warmup must be non-negative")
 
-    import _alea
+    import pyalea._alea as _alea
     import aleathor as ath
 
     model = ath.load(args.model, populate_regions=False)

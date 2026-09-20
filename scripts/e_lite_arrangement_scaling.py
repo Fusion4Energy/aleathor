@@ -10,7 +10,7 @@ from pathlib import Path
 from time import monotonic
 
 import aleathor as ath
-import _alea
+import pyalea._alea as _alea
 
 from e_lite_arrangement_acceptance import target_matches
 from e_lite_bounded_acceptance import (

@@ -53,7 +53,7 @@ def _child_result(args):
         ALEA_NUM_THREADS=str(args.child_worker), OPENBLAS_NUM_THREADS="1")
 
     import aleathor as ath
-    import _alea
+    import pyalea._alea as _alea
     from aleathor.viewer.panel.plot import BokehSlicePlot
     from aleathor.viewer.panel.session import SliceSession
 

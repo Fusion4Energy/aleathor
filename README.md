@@ -318,3 +318,9 @@ Volume results are returned on every rank; rendering and validation results
 are returned on the group root. The initial cluster renderer accepts width,
 height, eye, target, up, and custom colors; the remaining serial render controls
 will follow.
+
+## License
+
+aleathor is licensed under EUPL-1.2. Distributions bundle the libalea engine
+and its pyalea bindings, which are licensed separately under MPL-2.0. Both
+license texts are included in source and binary distributions.

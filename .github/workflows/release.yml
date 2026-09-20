@@ -48,8 +48,8 @@ jobs:
           Write-Host "Built wheel: $($wheel.FullName)"
 
           python -m pip install --force-reinstall $wheel.FullName
-          python -c "import sys, aleathor, _alea; print(sys.executable); print(sys.version); print(aleathor.__version__); print(_alea.__file__); print(_alea.PARALLEL_MAX_THREADS)"
-          python -c "import _alea; assert _alea.PARALLEL_MAX_THREADS >= 1"
+          python -c "import sys, aleathor, pyalea; print(sys.executable); print(sys.version); print(aleathor.__version__); print(pyalea._alea.__file__); print(pyalea.PARALLEL_MAX_THREADS)"
+          python -c "import pyalea; assert pyalea.PARALLEL_MAX_THREADS >= 1"
           python -m pytest tests -x
 
       - uses: actions/upload-artifact@v7

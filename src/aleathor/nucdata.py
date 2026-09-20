@@ -64,7 +64,7 @@ _CAPABILITY_ISSUES = (
 _DERIVED_RESPONSE_MTS = frozenset((*range(201, 208), 301, 444))
 
 try:
-    import _alea
+    import pyalea._alea as _alea
 except ImportError:
     _alea = None
 

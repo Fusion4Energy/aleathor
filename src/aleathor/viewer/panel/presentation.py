@@ -117,9 +117,9 @@ def _lost_particle_assessment(group) -> str:
     kind = group.get("diagnosis_kind")
     subtype = _humanized(group.get("diagnosis_subtype") or group.get("kind"))
     if group.get("geometry_error") is True:
-        return "AleaTHOR reproduced a {} at the reported crossing; treat this as an actionable geometry defect.".format(subtype.lower())
+        return "aleathor reproduced a {} at the reported crossing; treat this as an actionable geometry defect.".format(subtype.lower())
     if group.get("geometry_error") is False:
-        return "AleaTHOR finds a coherent {} in the loaded model from the printed OUTP state. The MCNP loss is not reproduced or explained by this check.".format(subtype.lower())
+        return "aleathor finds a coherent {} in the loaded model from the printed OUTP state. The MCNP loss is not reproduced or explained by this check.".format(subtype.lower())
     if kind == "receipt_rounding_sensitive":
         return "A coherent crossing exists inside the rounding envelope, so the printed OUTP coordinates are not precise enough to confirm a defect."
     if kind == "reported_state_mismatch":
@@ -315,7 +315,7 @@ def _lost_particle_plain_finding(group, record) -> str:
     if subtype == "non_adjacent_transition":
         return (
             "Cell **C{}** ends at surface **S{}**. Immediately across that "
-            "surface AleaTHOR finds **C{}**, but C{} does not declare S{} as "
+            "surface aleathor finds **C{}**, but C{} does not declare S{} as "
             "one of its boundaries.".format(
                 current, surface, after, after, surface))
     if subtype in {"gap", "undefined_fill", "missing_neighbor"}:
@@ -332,7 +332,7 @@ def _lost_particle_plain_finding(group, record) -> str:
                 ": **{}**".format(owner_text) if owner_text else ""))
     if subtype in {"valid", "surface_chain_corner"}:
         return (
-            "AleaTHOR finds a coherent transition from **C{}** to **C{}** at "
+            "aleathor finds a coherent transition from **C{}** to **C{}** at "
             "**S{}**. The lost particle was not reproduced in this model.".format(
                 current, after, surface))
     return _lost_particle_assessment(group)

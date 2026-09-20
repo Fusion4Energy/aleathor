@@ -21,7 +21,7 @@ if TYPE_CHECKING:
 
 # Import the C extension
 try:
-    import _alea
+    import pyalea._alea as _alea
 except ImportError:
     _alea = None
 

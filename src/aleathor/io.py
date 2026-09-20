@@ -22,7 +22,7 @@ from .surfaces import (
 )
 
 try:
-    import _alea
+    import pyalea._alea as _alea
 except ImportError:
     _alea = None
 

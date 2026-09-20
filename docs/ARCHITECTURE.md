@@ -22,12 +22,12 @@ src/aleathor/
     io.py              File I/O (read_mcnp, write_openmc, etc.)
     slicing.py         DRY helper for slice parameter extraction
     plotting.py        matplotlib visualization
-    _binding/
-        aleathor_binding.c   CPython extension entry point
-        _bind_*.c            Binding implementation split by feature area
+csrc/libalea/bindings/python/
+    package/pyalea/    Public native-binding package and type information
+    src/               CPython extension sources owned by libalea
 ```
 
-The C extension (`_alea`) is a CPython module that wraps `libalea` functions into Python-callable methods on a `System` class. The Python `Model` class owns a `System` instance (`model._sys`) and manages the translation between Python objects and C data.
+The `pyalea._alea` C extension wraps `libalea` functions into Python-callable methods on a `System` class. The Python `Model` class owns a `System` instance (`model._sys`) and manages the translation between Python objects and C data.
 
 ## Model State
 
@@ -35,7 +35,7 @@ The `Model` class is C-backed. Geometry cells are pushed into `_sys` as soon as 
 
 ```
 Model                         C side
-├── _sys: _alea.System   ───► cells, CSG nodes, primitives, materials,
+├── _sys: pyalea.System  ───► cells, CSG nodes, primitives, materials,
 │                            fills, universes, and acceleration structures
 ├── _regions: Dict[int, Region]      Python region or imported-region view
 ├── _surfaces: Dict[int, Surface]    Python-created surfaces by ID
@@ -363,7 +363,7 @@ __init__.py  ─── re-exports public API
 
 Dependencies flow downward. `plotting.py` depends on `model.py` (via `Model` type hints) but only through `TYPE_CHECKING` — no runtime import cycle. `slicing.py` similarly uses `TYPE_CHECKING` for the `Model` type.
 
-The C extension (`_alea`) is imported with a try/except in modules that need it. If unavailable, `_alea` is `None` and C-backed operations raise `RuntimeError`.
+The native extension (`pyalea._alea`) is imported with a try/except in modules that need it. If unavailable, `_alea` is `None` internally and C-backed operations raise `RuntimeError`.
 
 ## Build System
 
@@ -375,9 +375,9 @@ The package uses a custom `setup.py` that:
      producing `bin/libalea_full.lib`.
    - Windows conda builds set `WINDOWS_CLANG_CL=1` and use the conda `clang-cl`
      toolchain while still targeting the MSVC ABI.
-2. Builds the CPython extension (`_alea`) linking against the full static
-   library for the active toolchain.
-3. Installs the extension alongside the Python package.
+2. Builds libalea's CPython extension (`pyalea._alea`) linking against the full
+   static library for the active toolchain.
+3. Bundles the upstream `pyalea` package alongside the `aleathor` package.
 
 Aleathor always enables libalea's bundled native tinypar worker backend. The
 Python binding does not link a separate parallel runtime.
@@ -394,7 +394,7 @@ python3 setup.py build_ext --inplace   # Development build
 pip install -e .                        # Editable install
 ```
 
-The C binding uses the Python C API directly (no CFFI, no ctypes, no Cython). `aleathor_binding.c` is the extension entry point and includes feature-focused binding files such as `_bind_core.c`, `_bind_io.c`, `_bind_raycast.c`, `_bind_slice.c`, `_bind_mesh.c`, and `_bind_void.c`.
+The C binding uses the Python C API directly (no CFFI, no ctypes, no Cython). It is maintained in the libalea submodule; `pyalea_binding.c` is the extension entry point and includes feature-focused binding files such as `_bind_core.c`, `_bind_io.c`, `_bind_raycast.c`, `_bind_slice.c`, `_bind_mesh.c`, and `_bind_void.c`.
 
 The binding includes headers for all library modules:
 - `alea.h` — core system, cells, surfaces, CSG operations, simplification
