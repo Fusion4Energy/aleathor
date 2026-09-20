@@ -28,8 +28,6 @@ jobs:
           python-version: "3.12"
       - name: Install docs dependencies
         run: pip install -e ".[docs]"
-      - name: Generate documentation assets
-        run: python scripts/generate_docs_assets.py
       - name: Build documentation
         run: mkdocs build --strict
       - uses: actions/upload-pages-artifact@v5

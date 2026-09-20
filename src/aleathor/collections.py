@@ -19,7 +19,7 @@ from collections.abc import MutableMapping
 import math
 
 if TYPE_CHECKING:
-    from .model import Model, Universe
+    from .model import Model, Transform, Universe
     from .nucdata import NucMaterial
 
 try:
@@ -140,6 +140,7 @@ class Cell:
         temperature: Cell temperature in Kelvin, or None
         universe: Universe this cell belongs to
         fill: Universe ID filling this cell (None if not filled)
+        fill_transform: Transform applied to the fill (None for identity)
         region: Python Region object for Python-built cells; imported cells
             expose a printable C-backed region when available
         importance: Mutable MCNP particle-importance mapping
@@ -150,7 +151,23 @@ class Cell:
     _depth: int = field(default=0, repr=False)
     _info: Optional[Dict[str, Any]] = field(default=None, repr=False, compare=False)
     _cell_id: Optional[int] = field(default=None, repr=False, compare=False)
+    _token: Optional[int] = field(default=None, repr=False, compare=False)
     _undefined_fill: bool = field(default=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        self._model._ensure_sys()
+        if self._token is None:
+            if self._cell_id is None:
+                self._cell_id, self._token = self._model._cell_identity_at(
+                    self._index)
+            else:
+                self._token = self._model._cell_token(self._cell_id)
+
+    def _resolve_index(self) -> int:
+        """Resolve this logical cell identity to its current native slot."""
+        self._model._ensure_sys()
+        self._index, self._cell_id = self._model._resolve_cell_token(self._token)
+        return self._index
 
     @property
     def undefined_fill(self) -> bool:
@@ -174,9 +191,11 @@ class Cell:
     def material(self, value) -> None:
         from .model import Material
         if isinstance(value, Material):
+            if value._model is not self._model:
+                raise ValueError("material belongs to a different model")
             value = value.id
         mat_index = self._model._ensure_material(value)
-        self._model._sys.cell_set_material(self._index, mat_index)
+        self._model._sys.cell_set_material(self._resolve_index(), mat_index)
         self._invalidate_cache()
 
     @property
@@ -186,9 +205,12 @@ class Cell:
 
     @density.setter
     def density(self, value: float) -> None:
+        value = float(value)
+        if not math.isfinite(value):
+            raise ValueError("density must be finite")
         info = self._get_info()
         signed = -abs(value) if info.get('is_mass_density', True) else abs(value)
-        self._model._sys.cell_set_density(self._index, signed)
+        self._model._sys.cell_set_density(self._resolve_index(), signed)
         self._invalidate_cache()
 
     @property
@@ -208,7 +230,7 @@ class Cell:
         info = self._get_info()
         current_density = abs(info['density'])
         signed = -current_density if value == "g/cm3" else current_density
-        self._model._sys.cell_set_density(self._index, signed)
+        self._model._sys.cell_set_density(self._resolve_index(), signed)
         self._invalidate_cache()
 
     @property
@@ -220,12 +242,12 @@ class Cell:
     def temperature(self, value: Optional[float]) -> None:
         self._model._ensure_sys()
         if value is None:
-            self._model._sys.cell_clear_temperature(self._index)
+            self._model._sys.cell_clear_temperature(self._resolve_index())
         else:
             value = float(value)
             if not math.isfinite(value) or value <= 0.0:
                 raise ValueError("temperature must be finite and positive")
-            self._model._sys.cell_set_temperature(self._index, value)
+            self._model._sys.cell_set_temperature(self._resolve_index(), value)
         self._invalidate_cache()
 
     @property
@@ -300,10 +322,23 @@ class Cell:
         """Set the fill. Accepts a universe ID, a Universe/UniverseView object,
         or ``None`` to remove the fill — mirroring how ``material`` accepts a
         Material object."""
+        if (hasattr(value, '_model') and value._model is not None
+                and value._model is not self._model):
+            raise ValueError("universe belongs to a different model")
         fill_id = _coerce_universe_id(value)
-        self._model._sys.set_fill(self._index, fill_id if fill_id is not None else 0, 0)
+        self._model._sys.set_fill(
+            self._resolve_index(), fill_id if fill_id is not None else 0, 0)
         self._invalidate_cache()
         self._model._mark_geometry_changed()
+
+    @property
+    def fill_transform(self) -> Optional['Transform']:
+        """Transform applied to this cell's fill, or ``None`` for identity."""
+        transform_id = self._get_info().get('fill_transform', 0)
+        if transform_id <= 0:
+            return None
+        from .model import Transform
+        return Transform(id=transform_id, _model=self._model)
 
     @property
     def name(self) -> Optional[str]:
@@ -337,7 +372,14 @@ class Cell:
         to define the cell. For models loaded from file, returns a C-backed
         imported Region that can be printed and queried.
         """
-        return self._model._regions.get(self.id)
+        cell_id = self.id
+        region = self._model._regions.get(cell_id)
+        if region is None:
+            from .io import _ImportedRegion
+            region = _ImportedRegion(self._model._sys,
+                                     self._get_info()['root_node'])
+            self._model._regions[cell_id] = region
+        return region
 
     @property
     def importance(self) -> 'ParticleImportance':
@@ -401,7 +443,7 @@ class Cell:
     @comments.setter
     def comments(self, value: Optional[str]) -> None:
         self._model._ensure_sys()
-        self._model._sys.set_comment(self._index, value)
+        self._model._sys.set_comment(self._resolve_index(), value)
         self._invalidate_cache()
 
     @property
@@ -412,7 +454,7 @@ class Cell:
     @inline_comment.setter
     def inline_comment(self, value: Optional[str]) -> None:
         self._model._ensure_sys()
-        self._model._sys.set_inline_comment(self._index, value)
+        self._model._sys.set_inline_comment(self._resolve_index(), value)
         self._invalidate_cache()
 
     def expr(self, style: str = "mcnp") -> str:
@@ -426,9 +468,9 @@ class Cell:
         """
         self._model._ensure_sys()
         if style == "openmc":
-            return self._model._sys.cell_expr(self._index,
+            return self._model._sys.cell_expr(self._resolve_index(),
                                               union_op=" | ", inter_op=" ", compl_op="~")
-        return self._model._sys.cell_expr(self._index)
+        return self._model._sys.cell_expr(self._resolve_index())
 
     def estimate_volume(
         self,
@@ -509,7 +551,7 @@ class Cell:
         info = self._get_info()
         self._model._ensure_sys()
         raw = self._model._sys.estimate_cell_volume(
-            self._index,
+            self._resolve_index(),
             bounds=normalized_bounds,
             relative_tolerance=relative_tolerance,
             absolute_tolerance=absolute_tolerance,
@@ -614,7 +656,7 @@ class Cell:
         info = self._get_info()
         self._model._ensure_sys()
         raw = self._model._sys.simplify_cell_proven(
-            self._index,
+            self._resolve_index(),
             bounds=normalized_bounds,
             apply=apply,
             max_depth=max_depth,
@@ -653,34 +695,47 @@ class Cell:
         )
 
     def _get_info(self) -> Dict[str, Any]:
-        """Get cell info from C system (cached)."""
-        if self._info is None:
-            self._model._ensure_sys()
-            if self._cell_id is not None:
-                resolved = self._model._sys.cell_find(self._cell_id)
-                if resolved is not None:
-                    self._index = resolved
-            self._info = self._model._sys.get_cell_by_index(self._index)
-            if self._cell_id is None:
-                self._cell_id = self._info['cell_id']
+        """Get authoritative cell information from the native system."""
+        # Cell data can be changed through another handle or Model.update_cell;
+        # reading it afresh keeps all handles coherent without per-handle cache
+        # invalidation machinery.
+        self._info = self._model._sys.get_cell_by_index(self._resolve_index())
         return self._info
 
     def _invalidate_cache(self) -> None:
         """Clear cached info (called after cell mutation)."""
         self._info = None
 
-    def fill_with(self, universe, transform: int = 0) -> None:
+    def fill_with(self, universe,
+                  transform: Union[int, 'Transform'] = 0) -> None:
         """Fill this cell with a universe.
 
         Args:
             universe: Universe object or universe ID (int).
-            transform: Transform ID to apply (default 0 = identity).
+            transform: Transform returned by :meth:`Model.add_transform`, or
+                a transform ID. The default ``0`` is the identity transform.
         """
         fill_id = _coerce_universe_id(universe)
+        if (hasattr(universe, '_model') and universe._model is not None
+                and universe._model is not self._model):
+            raise ValueError("universe belongs to a different model")
         if fill_id is None:
             raise ValueError("fill universe must be a positive integer")
 
-        self._model._sys.set_fill(self._index, fill_id, transform)
+        from .model import Transform
+        if isinstance(transform, Transform):
+            if transform._model is not self._model:
+                raise ValueError("transform belongs to a different model")
+            transform_id = transform.id
+        else:
+            if isinstance(transform, bool) or not isinstance(transform, int):
+                raise TypeError(
+                    "transform must be a Transform or non-negative integer ID")
+            if transform < 0:
+                raise ValueError("transform ID must be non-negative")
+            transform_id = transform
+
+        self._model._sys.set_fill(self._resolve_index(), fill_id, transform_id)
         self._invalidate_cache()
         self._model._mark_geometry_changed()
 
@@ -702,13 +757,14 @@ class Cell:
                 that no occurrence of this cell contains the point.
         """
         self._model._ensure_query_caches()
+        target_index = self._resolve_index()
         capacity = 256
         maximum_capacity = 16384
         while True:
             coverage = self._model._sys.find_all_cells_coverage(
                 float(x), float(y), float(z), max_hits=capacity,
                 universe_id=0, universe_depth=-1)
-            if any(int(hit["cell_index"]) == self._index
+            if any(int(hit["cell_index"]) == target_index
                    for hit in coverage["hits"]):
                 return True
             if not coverage["truncated"]:
@@ -773,11 +829,11 @@ class Cell:
 
     def __eq__(self, other: object) -> bool:
         if isinstance(other, Cell):
-            return self._model is other._model and self._index == other._index
+            return self._model is other._model and self._token == other._token
         return False
 
     def __hash__(self) -> int:
-        return hash((id(self._model), self._index))
+        return hash((id(self._model), self._token))
 
 
 class ParticleImportance(MutableMapping):
@@ -846,12 +902,23 @@ class CellCollection:
             indices: Cell indices to include (None = all cells)
         """
         self._model = model
-        self._indices = indices  # None means all cells
+        # A filtered collection is a snapshot of logical identities.  Native
+        # indices compact after deletion and therefore cannot safely be kept.
+        self._tokens = None if indices is None else [
+            model._cell_identity_at(index)[1] for index in indices
+        ]
 
     def _get_indices(self) -> List[int]:
         """Get list of cell indices in this collection."""
-        if self._indices is not None:
-            return self._indices
+        if self._tokens is not None:
+            indices = []
+            for token in self._tokens:
+                try:
+                    index, _ = self._model._resolve_cell_token(token)
+                except ReferenceError:
+                    continue
+                indices.append(index)
+            return indices
         # All cells
         self._model._ensure_sys()
         return list(range(self._model._sys.cell_count))
@@ -883,7 +950,15 @@ class CellCollection:
     def __contains__(self, cell: Cell) -> bool:
         if not isinstance(cell, Cell):
             return False
-        return cell._index in self._get_indices()
+        if cell._model is not self._model:
+            return False
+        if self._tokens is None:
+            try:
+                cell._resolve_index()
+            except ReferenceError:
+                return False
+            return True
+        return cell._token in self._tokens
 
     def __repr__(self) -> str:
         return f"CellCollection({len(self)} cells)"
@@ -1044,16 +1119,19 @@ class CellCollection:
         """
         self._model._ensure_sys()
 
-        if self._indices is None:
+        if self._tokens is None:
             idx = self._model._sys.cell_find(cell_id)
             if idx is None:
                 return None
             return Cell(self._model, idx)
 
-        for idx in self._indices:
-            info = self._model._sys.get_cell_by_index(idx)
-            if info['cell_id'] == cell_id:
-                return Cell(self._model, idx)
+        for token in self._tokens:
+            try:
+                idx, current_id = self._model._resolve_cell_token(token)
+            except ReferenceError:
+                continue
+            if current_id == cell_id:
+                return Cell(self._model, idx, _cell_id=current_id, _token=token)
         return None
 
     def count(self) -> int:
@@ -1219,6 +1297,29 @@ class TraceResult:
         self._model = model
         self._raw_segments = segments
         self._segments: Optional[List[TraceSegment]] = None
+        # Capture logical identities while the trace's native indices and IDs
+        # still describe the model that produced it. Numeric trace fields stay
+        # snapshots; attached Cell handles follow surviving identities only.
+        def capture_token(cell_id, index=None):
+            if index is None and cell_id >= 0:
+                index = model._sys.cell_find(cell_id)
+            if index is None and cell_id >= 0:
+                index = next((i for i in range(model._sys.cell_count)
+                              if model._sys.get_cell_id(i) == cell_id), None)
+            if index is None or index < 0:
+                return None
+            return model._cell_identity_at(index)[1]
+
+        for segment in self._raw_segments:
+            cell_id = segment.get('cell_id', -1)
+            token = capture_token(cell_id)
+            if token is not None:
+                segment['_cell_token'] = token
+            for entry in segment.get('path', ()):
+                path_index = entry.get('cell_index')
+                token = capture_token(entry.get('cell_id', -1), path_index)
+                if token is not None:
+                    entry['_cell_token'] = token
         # Ray geometry — needed for depth-aware plotting (universe_depth lookup
         # of the cell at each segment's midpoint). May be None if the trace
         # was constructed without them.
@@ -1260,20 +1361,30 @@ class TraceResult:
         for seg in self._raw_segments:
             cell_id = seg['cell_id']
             cell = None
-            if cell_id >= 0:
-                # Always use Cell for consistent return type
-                idx = self._model._sys.cell_find(cell_id)
-                if idx is not None:
-                    cell = Cell(self._model, idx)
+            token = seg.get('_cell_token')
+            if token is not None:
+                try:
+                    idx, current_id = self._model._resolve_cell_token(token)
+                except ReferenceError:
+                    pass
+                else:
+                    cell = Cell(self._model, idx, _cell_id=current_id,
+                                _token=token)
 
             path = []
             for entry in seg.get('path', ()):
                 path_cell = None
-                path_index = entry.get('cell_index')
-                if path_index is None and entry['cell_id'] >= 0:
-                    path_index = self._model._sys.cell_find(entry['cell_id'])
-                if path_index is not None and path_index >= 0:
-                    path_cell = Cell(self._model, path_index)
+                path_token = entry.get('_cell_token')
+                if path_token is not None:
+                    try:
+                        path_index, current_id = self._model._resolve_cell_token(
+                            path_token)
+                    except ReferenceError:
+                        pass
+                    else:
+                        path_cell = Cell(
+                            self._model, path_index, _cell_id=current_id,
+                            _token=path_token)
                 path.append(TracePathEntry(
                     cell=path_cell,
                     cell_id=entry['cell_id'],

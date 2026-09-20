@@ -643,6 +643,32 @@ class TestExtractSliceParams:
 # =========================================================================
 
 
+class TestInMemoryExports:
+    """Native string exporters are available from the high-level model."""
+
+    def test_model_export_mcnp_string_with_options(self, simple_model):
+        content = simple_model.to_mcnp_string(
+            deduplicate=False, universe_depth=0, fill_depth=0)
+
+        assert "Cell Cards" in content
+
+    def test_model_export_openmc_string(self, simple_model):
+        content = simple_model.to_openmc_string()
+
+        assert "<geometry>" in content
+
+    def test_write_mcnp_accepts_export_options(self, simple_model, tmp_path):
+        from aleathor import write_mcnp
+
+        filepath = tmp_path / "geometry.inp"
+        write_mcnp(
+            simple_model, filepath,
+            deduplicate=False, universe_depth=0, fill_depth=0)
+
+        assert filepath.exists()
+        assert "Cell Cards" in filepath.read_text()
+
+
 class TestSerpentExport:
     """Test Serpent export bindings are available through the Python API."""
 
@@ -650,6 +676,12 @@ class TestSerpentExport:
         filepath = tmp_path / "geometry.serp"
         simple_model.export_serpent(filepath)
         content = filepath.read_text()
+        assert "cell " in content
+        assert "surf " in content
+
+    def test_model_export_serpent_string(self, simple_model):
+        content = simple_model.to_serpent_string()
+
         assert "cell " in content
         assert "surf " in content
 

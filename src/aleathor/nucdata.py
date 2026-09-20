@@ -2065,3 +2065,8 @@ def material_number_densities(
             densities = [a * density for a in fractions]
 
     return list(zip(nuclides, densities))
+
+
+# Imported at module end so public runtime annotations resolve without a
+# construction-time cycle through the experimental package.
+from .experimental.responses import NuclearAnalysis as NuclearAnalysis

@@ -75,10 +75,10 @@ Example:
 PORTABLE=0 pip install -e .
 ```
 
-For a source build from PyPI:
+For a source build from an unpacked GitHub Release source archive:
 
 ```bash
-PORTABLE=0 pip install --no-binary aleathor aleathor
+PORTABLE=0 python -m pip install --no-cache-dir .
 ```
 
 ## Quick Start

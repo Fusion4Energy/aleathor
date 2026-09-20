@@ -49,10 +49,11 @@ If the repository was cloned without submodules:
 git submodule update --init --recursive
 ```
 
-For a source build from PyPI:
+Alternatively, download and unpack the `.tar.gz` source distribution attached
+to the GitHub Release, then install from that directory:
 
 ```bash
-python -m pip install --no-binary aleathor aleathor
+python -m pip install --no-cache-dir .
 ```
 
 ### Build Options
@@ -163,7 +164,7 @@ setuptools build and bundle the `pyalea._alea` extension.
 `WINDOWS_CLANG_CL=1` selects the MSVC-compatible LLVM compiler and linker.
 For a source build, install:
 
-- Python 3.10 or newer (the supplied conda environment uses Python 3.12).
+- Python 3.12, 3.13, or 3.14.
 - Conda or Miniforge if using the supplied environment file.
 - Visual Studio 2019 or newer, or Visual Studio Build Tools, with the C++ x64
   toolset and a Windows SDK. `clang-cl` needs their MSVC/CRT and SDK headers

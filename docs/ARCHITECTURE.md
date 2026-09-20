@@ -41,8 +41,12 @@ Model                         C side
 ├── _surfaces: Dict[int, Surface]    Python-created surfaces by ID
 ├── _materials: Dict[int, Material]  Material wrappers by material ID
 ├── _names: Dict[int, str]           Python-side cell names
-└── _importances: Dict[int, float]   Python-side importance metadata
+└── cell identity maps               Stable tokens to current native IDs/slots
 ```
+
+Particle importances are authoritative native cell metadata keyed by particle.
+Filtered collections retain stable identity tokens rather than array indices;
+ID operations reconcile the Python maps after the native operation succeeds.
 
 ### When you build geometry in Python
 
@@ -53,7 +57,8 @@ model.add_cell(region=-sphere, material=1, density=10.5)
 1. `region._to_csg(model)` creates or reuses C CSG nodes.
 2. The material is ensured in the C material table.
 3. `_sys.add_cell(...)` creates the C-backed cell immediately.
-4. Python stores metadata such as name, importance, region, and surfaces.
+4. Particle importances are written to the native cell metadata. Python keeps
+   the name, region, and surface references.
 5. A `Cell` view is returned.
 
 ### When you query the geometry
@@ -113,9 +118,25 @@ def _get_or_create_halfspace_node(self, surface, positive):
 
 Each `_surface()` call creates the C primitive and returns both sense nodes. Both are cached. When a cell references `-S5`, the cache returns the `neg_node` directly without creating anything.
 
+Built-in `Surface.evaluate(point)` also uses libalea, through pyalea's checked
+standalone primitive evaluator. It packs the immutable Python surface fields
+directly and does not allocate a `System` or register a surface ID. The result
+is a signed implicit value: its sign defines the halfspace, while its magnitude
+is not promised to be Euclidean distance. Custom `Surface` subclasses retain
+their own Python `evaluate()` implementation.
+
 ## Cell Views
 
-`Cell` (in `collections.py`) is the public API type. It holds a reference to the `Model`, an integer index into the C system's cell array, and optionally the original cell ID so it can resolve itself again after changes. Property access (`cell.material`, `cell.bounds`) reads from the C system. Property setters (`cell.material = 2`, `cell.density = 5.0`, `cell.fill = 10`) update the C system directly.
+`Cell` (in `collections.py`) is the public API type. It holds a reference to the
+`Model` and a stable identity token. The token resolves to the cell's current
+native index and numeric ID on access, so retained handles follow the same cell
+through array compaction and renumbering. Access after removal raises
+`ReferenceError`; reusing the numeric ID creates a different identity.
+
+Property access (`cell.material`, `cell.bounds`) reads current data from the C
+system. Property setters (`cell.material = 2`, `cell.density = 5.0`,
+`cell.fill = 10`) update that system directly. The following sketch omits the
+dataclass fields and initialization details:
 
 ```python
 class Cell:
@@ -123,24 +144,49 @@ class Cell:
         self._model = model
         self._index = index
         self._depth = _depth
+        self._cell_id, self._token = model._cell_identity_at(index)
+
+    def _resolve_index(self):
+        self._index, self._cell_id = self._model._resolve_cell_token(self._token)
+        return self._index
+
+    def _get_info(self):
+        return self._model._sys.get_cell_by_index(self._resolve_index())
 
     @property
     def material(self):
         return self._get_info()['material_id']
 ```
 
+`Cell.contains_local(x, y, z)` passes the cell's CSG root node and universe-local
+coordinates to `pyalea.System.point_inside()`. In libalea, `alea_point_inside()`
+calls `alea_contains_point()`, which evaluates the native CSG tree, including
+primitive halfspaces and boolean operations. A result less than or equal to
+zero counts as inside. Bounding-box rejection and boolean short-circuiting can
+skip unnecessary evaluations. This path does not resolve universe placements.
+
+`Cell.contains(x, y, z)` instead queries native hierarchy coverage from the root
+universe at a world point. It considers all concrete occurrences, including
+competing overlap branches and parent fill cells. See the
+[containment API](API.md#methods) for the coordinate and error contracts.
+
 ## CellCollection
 
-`CellCollection` wraps a list of cell indices and provides filtering:
+`CellCollection` provides a live all-cells view or a selection of stable cell
+identity tokens. Its constructor converts supplied native indices into tokens:
 
 ```python
 class CellCollection:
     def __init__(self, model, indices=None):
         self._model = model
-        self._indices = indices  # None = all cells
+        self._tokens = None if indices is None else [
+            model._cell_identity_at(index)[1] for index in indices
+        ]
 ```
 
-When `indices` is `None`, iteration creates `Cell` objects for all cells (`0` to `cell_count - 1`). Filtering methods return a new `CellCollection` with a subset of indices.
+When the selection is `None`, iteration is a live view of all current cells.
+Filtering methods capture stable cell identities, so native index compaction
+cannot redirect a selection to a different cell. Deleted members are omitted.
 
 The `by_material()` and `by_universe()` filters call C functions (`get_cells_by_material`, etc.) for performance rather than iterating in Python.
 
@@ -149,7 +195,7 @@ The `by_material()` and `by_universe()` filters call C functions (`get_cells_by_
 Ray tracing is delegated entirely to C. The Python side:
 
 1. Normalizes the direction vector
-2. Calls `_sys.raycast()` or `_sys.raycast_cell_aware()`
+2. Calls the native ray tracer (`cell_aware` is a compatibility no-op)
 3. Gets back a list of segment dicts from C
 4. Wraps each in a `TraceSegment` (which lazily creates a `Cell` for the cell)
 
@@ -378,6 +424,10 @@ The package uses a custom `setup.py` that:
 2. Builds libalea's CPython extension (`pyalea._alea`) linking against the full
    static library for the active toolchain.
 3. Bundles the upstream `pyalea` package alongside the `aleathor` package.
+
+Release wheels and the self-contained release source archive are built from
+the same recursive checkout. Installing the source archive always recompiles
+libalea and `pyalea._alea`; `PORTABLE=0` never downloads a precompiled binding.
 
 Aleathor always enables libalea's bundled native tinypar worker backend. The
 Python binding does not link a separate parallel runtime.

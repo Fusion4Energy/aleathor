@@ -498,6 +498,63 @@ class TestSpatialIndexing:
         assert count >= 0
 
 
+class TestFillTransforms:
+    """High-level handles for native universe-fill transforms."""
+
+    @staticmethod
+    def _filled_model():
+        import aleathor as ath
+
+        model = ath.Model()
+        model.add_cell(
+            -ath.Sphere(0, 0, 0, radius=1.5),
+            cell_id=10,
+            material=7,
+            density=1.0,
+            universe=1,
+        )
+        container = model.add_cell(
+            -ath.RPP(-50, 50, -50, 50, -50, 50), cell_id=1)
+        return model, container
+
+    def test_automatic_transform_positions_fill(self):
+        import aleathor as ath
+
+        model, container = self._filled_model()
+        transform = model.add_transform((10.0, 0.0, 0.0))
+
+        assert isinstance(transform, ath.Transform)
+        assert transform.id > 0
+        container.fill_with(model.get_universe(1), transform=transform)
+        assert container.fill_transform == transform
+        assert model.cell_at(10.0, 0.0, 0.0).material == 7
+
+    def test_explicit_transform_id_is_preserved(self):
+        model, container = self._filled_model()
+        transform = model.add_transform(
+            (10.0, 0.0, 0.0), transform_id=41)
+
+        assert transform.id == 41
+        container.fill_with(1, transform=transform)
+        assert model.cell_at(10.0, 0.0, 0.0).material == 7
+
+    def test_transform_must_belong_to_cell_model(self):
+        import aleathor as ath
+
+        model, container = self._filled_model()
+        other_transform = ath.Model().add_transform((1.0, 0.0, 0.0))
+
+        with pytest.raises(ValueError, match="different model"):
+            container.fill_with(1, transform=other_transform)
+
+    @pytest.mark.parametrize("transform", [-1, True, "1"])
+    def test_fill_rejects_invalid_transform_id(self, transform):
+        _, container = self._filled_model()
+
+        with pytest.raises((TypeError, ValueError)):
+            container.fill_with(1, transform=transform)
+
+
 class TestHierarchicalQueries:
     """Smoke tests for the hierarchical (TLAS/BLAS) query acceleration."""
 

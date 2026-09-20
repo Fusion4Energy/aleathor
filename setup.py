@@ -39,7 +39,7 @@ if IS_WINDOWS and WINDOWS_CLANG_CL:
 LIB_NAME = "libalea_full.lib" if IS_WINDOWS else "libalea_full.a"
 
 
-def native_source_info(root):
+def native_source_info(root, *, require_clean=False):
     """Preserve the native revision when a source archive loses Git metadata."""
     saved = root / "_native_source.json"
     if saved.exists():
@@ -47,17 +47,26 @@ def native_source_info(root):
     vendor = root / "csrc/libalea"
     if not (vendor / ".git").exists():
         raise RuntimeError("Missing libalea provenance; use a recursive checkout or aleathor sdist")
+    dirty = subprocess.run(
+        ["git", "-C", str(vendor), "diff", "--quiet", "HEAD", "--"],
+        check=False,
+    ).returncode
+    if dirty and require_clean:
+        raise RuntimeError(
+            "libalea has uncommitted tracked changes; land them upstream and "
+            "update the aleathor submodule pin before building an sdist")
     commit = subprocess.run(
         ["git", "-C", str(vendor), "rev-parse", "HEAD"],
         capture_output=True, text=True, check=True,
     ).stdout.strip()
-    return {"libalea_commit": commit}
+    return {"libalea_commit": commit, "libalea_dirty": bool(dirty)}
 
 
 class SourceDistribution(sdist):
     def make_release_tree(self, base_dir, files):
         super().make_release_tree(base_dir, files)
-        info = native_source_info(Path(__file__).parent.resolve())
+        info = native_source_info(
+            Path(__file__).parent.resolve(), require_clean=True)
         (Path(base_dir) / "_native_source.json").write_text(
             json.dumps(info, indent=2) + "\n", encoding="utf-8")
 

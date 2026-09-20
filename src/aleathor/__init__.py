@@ -68,6 +68,7 @@ from .surfaces import (
 from .model import (
     Model,
     Material,
+    Transform,
     Universe,
     ValidationResult,
     RayCoverageResult,
@@ -277,6 +278,7 @@ __all__ = [
     'ModelSimplificationResult',
     'CellVolumeEstimate',
     'Material',
+    'Transform',
     'Universe',
     'ValidationResult',
     'RayCoverageResult',
@@ -294,7 +296,6 @@ __all__ = [
     'MCNP_LOST_PARTICLE_SCHEMA',
     'MCNP_LOST_PARTICLE_ANALYSIS_SCHEMA',
     # Collections
-    'Cell',
     'CellCollection',
     'TraceResult',
     'TraceSegment',
@@ -360,6 +361,8 @@ __all__ = [
     'RaySliceResult',
     'ColorMapper',
     'SlicePlane',
+    'Viewport2D',
+    'ClipPlane',
     'SliceViewer',
     'Viewer3DState',
     'Viewer3D',

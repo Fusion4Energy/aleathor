@@ -191,6 +191,8 @@ _PRIMITIVE_BUILDERS = {
                             d['v1_x'], d['v1_y'], d['v1_z'],
                             d['v2_x'], d['v2_y'], d['v2_z'],
                             d['v3_x'], d['v3_y'], d['v3_z'], surface_id=sid),
+    16: lambda d, sid: Sphere(d['center_x'], d['center_y'], d['center_z'],
+                             d['radius'], surface_id=sid),
     17: lambda d, sid: TRC(d['base_x'], d['base_y'], d['base_z'],
                             d['height_x'], d['height_y'], d['height_z'],
                             d['base_radius'], d['top_radius'], surface_id=sid),
@@ -205,6 +207,11 @@ _PRIMITIVE_BUILDERS = {
                             d['v1_x'], d['v1_y'], d['v1_z'],
                             d['v2_x'], d['v2_y'], d['v2_z'],
                             d['v3_x'], d['v3_y'], d['v3_z'], surface_id=sid),
+    21: lambda d, sid: RHP(d['base_x'], d['base_y'], d['base_z'],
+                            d['height_x'], d['height_y'], d['height_z'],
+                            d['r1_x'], d['r1_y'], d['r1_z'],
+                            d['r2_x'], d['r2_y'], d['r2_z'],
+                            d['r3_x'], d['r3_y'], d['r3_z'], surface_id=sid),
 }
 
 
@@ -219,7 +226,10 @@ def _build_surface_from_node(sys, surface_id: int) -> Optional[Surface]:
     builder = _PRIMITIVE_BUILDERS.get(data.get('type'))
     if builder is None:
         return None
-    return builder(data, surface_id)
+    surface = builder(data, surface_id)
+    boundary = sys.surface_get_boundary(surface_id)
+    object.__setattr__(surface, 'boundary', boundary)
+    return surface
 
 
 def _populate_regions(model: Model, sys) -> None:
@@ -237,14 +247,25 @@ def _populate_regions(model: Model, sys) -> None:
         model._regions[cell_id] = region
 
 
-def write_mcnp(model: Model, filename: Union[str, Path]) -> None:
+def write_mcnp(model: Model, filename: Union[str, Path], *,
+               deduplicate: bool = True,
+               universe_depth: int = -1,
+               fill_depth: int = 0) -> None:
     """Write model to MCNP format.
 
     Args:
         model: Model to export.
         filename: Output file path.
+        deduplicate: Deduplicate geometrically equivalent surfaces.
+        universe_depth: Universe filter passed to the MCNP exporter.
+        fill_depth: Fill expansion depth passed to the MCNP exporter.
     """
-    model.export_mcnp(filename)
+    model.export_mcnp(
+        filename,
+        deduplicate=deduplicate,
+        universe_depth=universe_depth,
+        fill_depth=fill_depth,
+    )
 
 
 def write_openmc(model: Model, filename: Union[str, Path]) -> None:
@@ -346,6 +367,11 @@ class _ImportedRegion(Region):
         return self.tree.get_surfaces()
 
     def _to_csg(self, model):
+        model._ensure_sys()
+        if model._sys is not self._sys:
+            raise ValueError(
+                "an imported region belongs to a different model and cannot "
+                "be reused without rebuilding its geometry")
         return self._node_id
 
     def __repr__(self):

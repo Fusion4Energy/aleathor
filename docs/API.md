@@ -95,6 +95,10 @@ model.backend.config        # Dict[str, Any]: system configuration (getter/sette
 model.backend.volume_path_count  # int: concrete hierarchical volume paths
 ```
 
+`Model.title` is Python-side descriptive metadata used by representations and
+plotting. Native text exporters currently emit their own format header; setting
+`Model.title` does not change that header.
+
 ---
 
 ## Cell Management
@@ -111,7 +115,8 @@ model.add_cell(
     name: str = None,
     universe: int = 0,
     fill: int = None,          # Universe to fill with
-    importance: float = 1.0,
+    importance: Mapping[str, float] = None,
+    temperature: float = None,
 ) -> Cell
 ```
 
@@ -134,7 +139,7 @@ model.update_cell(
     material: int = None,     # None = keep current
     density: float = None,
     density_unit: str = None,
-    importance: float = None,
+    importance: Mapping[str, float] = None,
 ) -> Cell
 ```
 
@@ -147,6 +152,17 @@ model.remove_cell(cell_id: int) -> None
 ```
 
 Remove cell by ID. No-op if not found.
+
+`Cell` handles identify a model-owned cell rather than a native array slot.
+They survive cell-index compaction and ID renumbering, and their hash remains
+stable. A handle retained after removal raises `ReferenceError`; creating a new
+cell with the same numeric ID does not revive it. `model.cells` is live, while
+`filter()`, `exclude()`, `where()`, and `take()` capture a fixed selection of
+identities and omit members that are later deleted.
+
+Imported/native-backed regions belong to their source model. Passing one to
+`add_cell()` on another model raises `ValueError`; rebuild the geometry from
+ordinary Python surfaces when cross-model reuse is needed.
 
 ---
 
@@ -477,7 +493,7 @@ model.trace(
     start: Tuple[float, float, float] = None,
     end: Tuple[float, float, float] = None,
     max_distance: float = 0,       # 0 = infinite
-    cell_aware: bool = False,      # Faster for large models
+    cell_aware: bool = False,      # Accepted compatibility no-op
 ) -> TraceResult
 ```
 
@@ -488,7 +504,8 @@ Trace a ray through the geometry. Call in one of two ways:
 
 The direction is normalized internally. In point-to-point mode, `max_distance` is set automatically.
 
-Cell-aware tracing tests only surfaces belonging to the current cell at each step, which is faster for models with many surfaces.
+`cell_aware` is retained for source compatibility but currently selects the
+same native tracing implementation. It does not promise a performance change.
 
 ---
 
@@ -659,7 +676,8 @@ model.plot(
     origin=None, normal=None, up=None, # Arbitrary plane
     bounds=None,                       # (min1, max1, min2, max2)
     show_colors: bool = True,
-    color_by: str = "cell",           # cell, material, density, universe, fill, importance
+    color_by: str = "cell",           # cell, material, density, universe, fill,
+                                      # importance:neutron/photon/electron
     show_colorbar: bool = False,
     colorbar_orientation: str = "horizontal",
     show_legend: bool = False,
@@ -691,7 +709,15 @@ Use `title="..."` to override the automatic slice title, or `title=""` to suppre
 For raster exports, `save` preserves the requested `resolution` in the plotted
 slice rather than limiting it to the on-screen Matplotlib DPI.
 
-Use `color_by` to choose the filled-region values: `"cell"` (default), `"material"`, `"density"`, `"universe"`, `"fill"`, or `"importance"`. Categorical fields (`"cell"`, `"material"`, `"universe"`, `"fill"`) are remapped to dense palette indices so sparse IDs do not collapse onto the same matplotlib color. Use `show_legend=True` for categorical fields. Use `show_colorbar=True` for continuous fields (`"density"`, `"importance"`) and overlays; colorbars are horizontal by default.
+Use `color_by` to choose the filled-region values: `"cell"` (default),
+`"material"`, `"density"`, `"universe"`, `"fill"`,
+`"importance:neutron"`, `"importance:photon"`, or
+`"importance:electron"`. Categorical fields (`"cell"`, `"material"`,
+`"universe"`, `"fill"`) are remapped to dense palette indices so sparse IDs
+do not collapse onto the same matplotlib color. Use `show_legend=True` for
+categorical fields. Use `show_colorbar=True` for continuous fields (`"density"`
+and the particle-specific importance fields) and overlays; colorbars are
+horizontal by default.
 
 These values come from the sampled cell selected by `universe_depth`: `-1` means the innermost/deepest cell, `0` means the root cell, and positive depths select that hierarchy level.
 
@@ -878,7 +904,13 @@ intervals are the natural object to inspect.
 ### model.export_mcnp
 
 ```python
-model.export_mcnp(filename: str) -> None
+model.export_mcnp(
+    filename: str,
+    *,
+    deduplicate: bool = True,
+    universe_depth: int = -1,
+    fill_depth: int = 0,
+) -> None
 ```
 
 ### model.export_openmc
@@ -904,15 +936,45 @@ Auto-detects format from extension. `.xml` = OpenMC, `.serp`/`.sss`/`.serpent` =
 ### model.to_mcnp_string
 
 ```python
-model.to_mcnp_string() -> str
+model.to_mcnp_string(
+    *,
+    deduplicate: bool = True,
+    universe_depth: int = -1,
+    fill_depth: int = 0,
+) -> str
 ```
 
-Generate MCNP input file contents as a string.
+Generate MCNP input directly in memory. The MCNP options have the same meaning
+as on `export_mcnp()`.
+
+### model.to_openmc_string / model.to_serpent_string
+
+```python
+model.to_openmc_string() -> str
+model.to_serpent_string() -> str
+```
+
+Generate OpenMC XML or Serpent input directly in memory.
+
+Surface boundaries accept `"transmissive"`, `"reflective"`, and `"vacuum"`.
+MCNP and OpenMC exports preserve the supported native boundary metadata.
+Serpent's current exporter has no faithful per-surface mapping, so exporting a
+model containing a non-transmissive boundary raises `ValueError` instead of
+silently discarding it. Imported `white` or `periodic` boundaries remain
+visible on reconstructed surface views and round-trip through their native
+source formats, but cannot be assigned by the stabilized Python constructor.
 
 ### File-level I/O functions
 
 ```python
-ath.write_mcnp(model, filename) -> None
+ath.write_mcnp(
+    model,
+    filename,
+    *,
+    deduplicate=True,
+    universe_depth=-1,
+    fill_depth=0,
+) -> None
 ath.write_openmc(model, filename) -> None
 ath.write_serpent(model, filename) -> None
 ```
@@ -1037,6 +1099,25 @@ IDs are sentinels. `export_adaptive` writes leaf cells as an unstructured Gmsh
 ---
 
 ## Geometry Transforms
+
+### Universe-fill transforms
+
+```python
+transform = model.add_transform(
+    (10.0, 0.0, 0.0),       # MCNP translation/rotation value sequence
+    transform_id=None,       # Auto-assign and deduplicate by default
+    degrees=False,
+)
+cell.fill_with(universe, transform=transform)
+```
+
+`add_transform()` returns a model-bound `Transform` handle. An explicit
+positive `transform_id` creates or replaces that numbered MCNP transform;
+omitting it lets the backend assign an ID and reuse an identical transform.
+`fill_with()` continues to accept a numeric transform ID for compatibility,
+with `0` meaning the identity transform. A handle from another model is
+rejected. `cell.fill_transform` returns the active handle, or `None` when the
+fill uses the identity transform.
 
 ### Renumbering
 
@@ -1337,7 +1418,7 @@ cell.name: Optional[str]  # Cell name                        [read-write]
 cell.bounds: Tuple[float, float, float, float, float, float]  # Bounding box
 cell.is_void: bool        # True if material == 0
 cell.is_filled: bool      # True if fill is set
-cell.importance: float    # Particle importance               [read-write]
+cell.importance: MutableMapping[str, float]  # neutron/photon/electron [read-write]
 cell.depth: int           # Hierarchy depth (0 = root)
 cell.region               # Region or _ImportedRegion
 ```
@@ -1406,8 +1487,10 @@ this cell. If hierarchy evidence reaches the internal safety cap before a
 negative answer can be established, it raises `RuntimeError` rather than
 returning a false negative.
 
-`contains_local()` directly evaluates the cell's CSG expression using
-coordinates in the cell's own universe. It does not apply placement transforms,
+`contains_local()` evaluates the cell's CSG expression in libalea through
+`pyalea.System.point_inside()`, using coordinates in the cell's own universe.
+The native CSG result is inside when it is less than or equal to zero, including
+the boundary. It does not apply placement transforms,
 resolve fills or lattices, or consider competing cells. Use it for the geometry
 of a reusable cell definition and `contains()` for concrete world-space
 placements.
@@ -1472,7 +1555,12 @@ collection.exclude(**kwargs) -> CellCollection    # inverse of filter
 collection.where(predicate) -> CellCollection     # arbitrary callable predicate
 ```
 
-`filter` and `exclude` accept the following fields: `material`, `universe`, `fill`, `density`, `importance`, `name`, `is_void`, `is_filled`. Suffix the field with one of `__eq` (default), `__ne`, `__gt`, `__ge`, `__lt`, `__le`, `__in`, `__between`, `__startswith`, `__endswith`, `__contains` for non-equality operators.
+`filter` and `exclude` accept the following fields: `material`, `universe`,
+`fill`, `density`, `importance:neutron`, `importance:photon`,
+`importance:electron`, `name`, `is_void`, and `is_filled`. Suffix the field with
+one of `__eq` (default), `__ne`, `__gt`, `__ge`, `__lt`, `__le`, `__in`,
+`__between`, `__startswith`, `__endswith`, or `__contains` for non-equality
+operators.
 
 The `material` field accepts either an integer ID or a `Material` object. `fill=None` matches cells with no fill (mirroring `cell.fill`); use `exclude(fill=None)` for "any fill".
 
@@ -1483,6 +1571,7 @@ model.cells.filter(material=fuel_mat)            # by Material object
 model.cells.filter(material__in=[1, 2])           # multi-value
 model.cells.filter(universe=0, material=1)        # AND
 model.cells.filter(density__between=(5, 15))
+model.cells.filter(**{"importance:neutron__lt": 1.0})
 model.cells.filter(name__startswith="fuel_")
 model.cells.exclude(material=0)                   # non-void
 model.cells.where(lambda c: c.is_filled and c.name)
@@ -1579,8 +1668,19 @@ All surfaces inherit from `Surface` and support:
 +surface    # Positive halfspace (outside)
 surface.interior()  # Same as -surface
 surface.exterior()  # Same as +surface
-surface.evaluate(point)  # Signed distance function
+surface.evaluate(point)  # Signed implicit function
 ```
+
+Built-in surface evaluation is provided by libalea through the bundled
+`pyalea` binding. Negative and positive values identify the two halfspaces and
+zero identifies the boundary. The magnitude is not generally a Euclidean
+distance and can use different units for different surface types. Standalone
+evaluation does not create or mutate a `Model`.
+
+Invalid geometry, non-finite values, and incorrect parameter or point sequence
+lengths raise `ValueError`. Non-sequence inputs or elements that cannot be
+converted to numbers raise `TypeError`. If finite inputs produce a non-finite
+native result, evaluation raises `ArithmeticError`.
 
 ### Primitives
 

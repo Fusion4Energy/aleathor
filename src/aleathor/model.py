@@ -355,57 +355,11 @@ class Material:
 
     def __eq__(self, other: object) -> bool:
         if isinstance(other, Material):
-            return self._model is other._model and self._id == other._id
+            return self._model is other._model and self._index == other._index
         return False
 
     def __hash__(self) -> int:
-        return hash((id(self._model), self._id))
-
-
-@dataclass
-class _CellData:
-    """Internal cell data storage.
-
-    A cell is a region of space with a specific material assignment.
-    This is the internal dataclass; users interact via :class:`Cell`
-    (in ``collections.py``).
-
-    Attributes:
-        id: Cell number (must be positive).
-        region: CSG region defining the cell geometry.
-        material: Material number (0 for void).
-        density: Material density (always positive).
-        density_unit: Density unit — ``"g/cm3"`` or ``"atoms/b-cm"``.
-        name: Optional cell name.
-        universe: Universe this cell belongs to.
-        fill: Universe to fill this cell with.
-        fill_transform: Transform to apply to fill.
-        importance: MCNP particle-importance mapping.
-    """
-    id: int
-    region: 'Region'
-    material: int = 0
-    density: float = 0.0
-    density_unit: str = "g/cm3"
-    name: Optional[str] = None
-    universe: int = 0
-    fill: Optional[int] = None
-    fill_transform: Optional[int] = None
-    importance: Dict[str, float] = field(default_factory=dict)
-
-    def __post_init__(self):
-        if self.id <= 0:
-            raise ValueError("Cell ID must be positive")
-
-    @property
-    def is_void(self) -> bool:
-        """Check if cell is void (no material)."""
-        return self.material == 0
-
-    @property
-    def is_filled(self) -> bool:
-        """Check if cell is filled with another universe."""
-        return self.fill is not None
+        return hash((id(self._model), self._index))
 
 
 class SliceApi:
@@ -1464,31 +1418,106 @@ class IdApi:
     def __init__(self, model: 'Model'):
         self._model = model
 
+    @staticmethod
+    def _positive_int(name, value):
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise TypeError(f"{name} must be an integer")
+        if value <= 0 or value > 2_147_483_647:
+            raise ValueError(f"{name} must be between 1 and 2147483647")
+        return value
+
+    @staticmethod
+    def _validate_offset(ids, offset):
+        if isinstance(offset, bool) or not isinstance(offset, int):
+            raise TypeError("offset must be an integer")
+        if any(not 1 <= value + offset <= 2_147_483_647 for value in ids):
+            raise ValueError("offset would move an ID outside the positive int range")
+
     def renumber_cells(self, start_id=1):
+        start_id = self._positive_int("start_id", start_id)
         self._model._ensure_sys()
+        if start_id + self._model._sys.cell_count - 1 > 2_147_483_647:
+            raise ValueError("renumbering would overflow the cell ID range")
+        old_ids = [self._model._sys.get_cell_id(i)
+                   for i in range(self._model._sys.cell_count)]
         result = self._model._sys.renumber_cells(start_id)
+        new_ids = [self._model._sys.get_cell_id(i)
+                   for i in range(self._model._sys.cell_count)]
+        self._model._remap_cell_ids(dict(zip(old_ids, new_ids)))
         self._model._mark_geometry_changed()
         return result
 
     def renumber_surfaces(self, start_id=1):
+        start_id = self._positive_int("start_id", start_id)
         self._model._ensure_sys()
+        if start_id + self._model._sys.surface_count - 1 > 2_147_483_647:
+            raise ValueError("renumbering would overflow the surface ID range")
+        old_ids = list(self._model._sys.get_surface_ids())
+        old_views = self._model.surfaces
         result = self._model._sys.renumber_surfaces(start_id)
+        self._model._refresh_native_geometry_views()
+        new_ids = list(self._model._sys.get_surface_ids())
+        new_views = self._model.surfaces
+        for old_id, new_id in zip(old_ids, new_ids):
+            if old_id in old_views and new_id in new_views:
+                object.__setattr__(new_views[new_id], 'name', old_views[old_id].name)
         self._model._mark_geometry_changed()
         return result
 
     def offset_cells(self, offset):
         self._model._ensure_sys()
+        old_ids = [self._model._sys.get_cell_id(i)
+                   for i in range(self._model._sys.cell_count)]
+        self._validate_offset(old_ids, offset)
         self._model._sys.offset_cell_ids(offset)
+        new_ids = [self._model._sys.get_cell_id(i)
+                   for i in range(self._model._sys.cell_count)]
+        self._model._remap_cell_ids(dict(zip(old_ids, new_ids)))
         self._model._mark_geometry_changed()
 
     def offset_surfaces(self, offset):
         self._model._ensure_sys()
+        old_ids = list(self._model._sys.get_surface_ids())
+        self._validate_offset(old_ids, offset)
+        old_views = self._model.surfaces
         self._model._sys.offset_surface_ids(offset)
+        self._model._refresh_native_geometry_views()
+        new_views = self._model.surfaces
+        for old_id in old_ids:
+            new_id = old_id + offset
+            if old_id in old_views and new_id in new_views:
+                object.__setattr__(new_views[new_id], 'name', old_views[old_id].name)
         self._model._mark_geometry_changed()
 
     def offset_materials(self, offset):
         self._model._ensure_sys()
+        count = self._model._sys.material_count()
+        old_ids = [self._model._sys.material_get_id(i) for i in range(count)]
+        mixture_count = self._model._sys.mixture_count()
+        old_mixture_ids = [self._model._sys.mixture_get_id(i)
+                           for i in range(mixture_count)]
+        self._validate_offset(old_ids + old_mixture_ids, offset)
         self._model._sys.offset_material_ids(offset)
+        new_ids = [self._model._sys.material_get_id(i) for i in range(count)]
+        wrappers = self._model._materials
+        rebuilt = {}
+        for index, (old_id, new_id) in enumerate(zip(old_ids, new_ids)):
+            material = wrappers.get(old_id)
+            if material is not None:
+                material._id = new_id
+                material._index = index
+                rebuilt[new_id] = material
+        self._model._materials = rebuilt
+        self._model._material_index_map = {
+            material_id: index for index, material_id in enumerate(new_ids)
+        }
+        new_mixture_ids = [self._model._sys.mixture_get_id(i)
+                           for i in range(mixture_count)]
+        self._model._mixture_names = {
+            new_id: self._model._mixture_names[old_id]
+            for old_id, new_id in zip(old_mixture_ids, new_mixture_ids)
+            if old_id in self._model._mixture_names
+        }
 
 
 class RepairApi:
@@ -1500,6 +1529,7 @@ class RepairApi:
     def flatten_universe(self, universe_id: int) -> None:
         self._model._ensure_sys()
         self._model._sys.flatten_universe(universe_id)
+        self._model._refresh_native_geometry_views()
         self._model._mark_geometry_changed()
 
     def simplify(
@@ -1537,6 +1567,7 @@ class RepairApi:
                     "selectors, bounds, and apply are only valid for "
                     "method='octree_proof'")
             result = self._model._sys.simplify_all_cells()
+            self._model._refresh_native_geometry_views()
             self._model._mark_geometry_changed()
             return result
         if method != "octree_proof":
@@ -1714,12 +1745,14 @@ class RepairApi:
     def split_union_cells(self):
         self._model._ensure_sys()
         result = self._model._sys.split_union_cells()
+        self._model._refresh_native_geometry_views()
         self._model._mark_geometry_changed()
         return result
 
     def expand_macrobodies(self):
         self._model._ensure_sys()
         result = self._model._sys.expand_macrobodies()
+        self._model._refresh_native_geometry_views()
         self._model._mark_geometry_changed()
         return result
 
@@ -1817,6 +1850,7 @@ class VoidApi:
             raise ValueError("VoidResult belongs to a different Model")
         added = voids._c_result.add_cells()
         if added:
+            model._refresh_native_geometry_views()
             model._mark_geometry_changed()
         return added
 
@@ -1830,6 +1864,7 @@ class VoidApi:
             raise ValueError("VoidResult belongs to a different Model")
         added = voids._c_result.add_graveyard()
         if added:
+            model._refresh_native_geometry_views()
             model._mark_geometry_changed()
         return added
 
@@ -4176,6 +4211,19 @@ class Universe:
             universe_depth=universe_depth, max_hits=max_hits)
 
 
+@dataclass(frozen=True)
+class Transform:
+    """Model-bound handle to an MCNP geometry transform.
+
+    Transform values are supplied to :meth:`Model.add_transform` using MCNP's
+    three-to-thirteen-value transform representation.  Pass this handle to
+    :meth:`Cell.fill_with`; its numeric :attr:`id` remains available when an
+    external format requires the underlying transform number.
+    """
+    id: int
+    _model: 'Model' = field(repr=False)
+
+
 class Model:
     """Complete geometry model.
 
@@ -4237,6 +4285,14 @@ class Model:
         self._geometry_revision_listeners = {}
         self._next_geometry_revision_listener = 0
 
+        # Cell wrappers must identify a logical cell, never a mutable native
+        # array slot.  Numeric IDs may change during a supported renumbering,
+        # so the model owns a separate, monotonic identity token.
+        self._cell_token_by_id: Dict[int, int] = {}
+        self._cell_id_by_token: Dict[int, int] = {}
+        self._cell_index_by_token: Dict[int, int] = {}
+        self._next_cell_token = 0
+
         # Material MCNP ID -> C material index mapping
         self._material_index_map: Dict[int, int] = {}
         self._mixture_names: Dict[int, str] = {}  # mixture_id -> name
@@ -4290,6 +4346,84 @@ class Model:
                 raise RuntimeError("C extension not available")
             self._sys = _alea.System()
 
+    def _cell_token(self, cell_id: int) -> int:
+        """Return the stable identity token for a live native cell ID."""
+        token = self._cell_token_by_id.get(cell_id)
+        if token is None:
+            self._next_cell_token += 1
+            token = self._next_cell_token
+            self._cell_token_by_id[cell_id] = token
+            self._cell_id_by_token[token] = cell_id
+        return token
+
+    def _cell_identity_at(self, index: int) -> Tuple[int, int]:
+        """Capture ``(cell_id, token)`` before returning a public handle."""
+        self._ensure_sys()
+        cell_id = self._sys.get_cell_id(index)
+        token = self._cell_token(cell_id)
+        self._cell_index_by_token[token] = index
+        return cell_id, token
+
+    def _resolve_cell_token(self, token: int) -> Tuple[int, int]:
+        """Resolve a stable token to its current native ``(index, ID)``."""
+        cell_id = self._cell_id_by_token.get(token)
+        if cell_id is None:
+            raise ReferenceError("cell has been removed from its model")
+        index = self._cell_index_by_token.get(token)
+        if (index is None or index < 0 or index >= self._sys.cell_count
+                or self._sys.get_cell_id(index) != cell_id):
+            index = self._sys.cell_find(cell_id)
+        # Some derived native systems do not have their ID lookup prepared.
+        # Fall back only when the cached O(1) slot and native lookup both miss.
+        if index is None:
+            index = next((i for i in range(self._sys.cell_count)
+                          if self._sys.get_cell_id(i) == cell_id), None)
+        if index is None:
+            # A native structural operation removed the cell.  Retire the
+            # identity so reuse of its number cannot revive an old handle.
+            self._cell_id_by_token.pop(token, None)
+            self._cell_index_by_token.pop(token, None)
+            if self._cell_token_by_id.get(cell_id) == token:
+                self._cell_token_by_id.pop(cell_id, None)
+            raise ReferenceError("cell has been removed from its model")
+        self._cell_index_by_token[token] = index
+        return index, cell_id
+
+    def _retire_cell_id(self, cell_id: int) -> None:
+        token = self._cell_token_by_id.pop(cell_id, None)
+        if token is not None:
+            self._cell_id_by_token.pop(token, None)
+            self._cell_index_by_token.pop(token, None)
+
+    def _remap_cell_ids(self, mapping: Mapping[int, int]) -> None:
+        """Reconcile stable cell identities and ID-keyed Python metadata."""
+        old_tokens = dict(self._cell_token_by_id)
+        for old_id, new_id in mapping.items():
+            token = old_tokens.get(old_id)
+            if token is not None:
+                self._cell_token_by_id.pop(old_id, None)
+                self._cell_token_by_id[new_id] = token
+                self._cell_id_by_token[token] = new_id
+
+        def remap_keys(values):
+            return {mapping.get(key, key): value for key, value in values.items()}
+
+        self._names = remap_keys(self._names)
+        self._regions = remap_keys(self._regions)
+
+    def _refresh_native_geometry_views(self) -> None:
+        """Discard Python geometry views invalidated by a native rewrite."""
+        self._surfaces.clear()
+        self._halfspace_node_cache.clear()
+        self._regions.clear()
+        if self._sys is None:
+            return
+        from .io import _ImportedRegion
+        for index in range(self._sys.cell_count):
+            info = self._sys.get_cell_by_index(index)
+            self._regions[info['cell_id']] = _ImportedRegion(
+                self._sys, info['root_node'])
+
     def _ensure_query_caches(self):
         """Ensure C system exists and query acceleration caches are built.
 
@@ -4312,6 +4446,10 @@ class Model:
         Returns the C material index for the given MCNP material ID.
         Returns -1 for void (material_id == 0) or mixtures.
         """
+        if isinstance(material_id, bool) or not isinstance(material_id, int):
+            raise TypeError("material must be an integer ID or Material")
+        if material_id < 0:
+            raise ValueError("material ID must be non-negative")
         if material_id == 0:
             return -1
         # Mixtures are separate — don't register as material
@@ -4326,6 +4464,31 @@ class Model:
             )
         return self._material_index_map[material_id]
 
+    @staticmethod
+    def _surface_signature(surface: 'Surface') -> Tuple[Any, ...]:
+        from .surfaces import Plane
+        if isinstance(surface, Plane):
+            return (Plane, (surface.a, surface.b, surface.c, surface.d),
+                    surface.boundary)
+        return (type(surface), tuple(surface._get_params()), surface.boundary)
+
+    def _validate_surface_definition(self, surface: 'Surface') -> None:
+        """Reject reuse of a surface ID for a different definition."""
+        existing = self._surfaces.get(surface.id)
+        if existing is None and self._sys is not None:
+            native_ids = self._sys.get_surface_ids()
+            if surface.id in native_ids:
+                from .io import _build_surface_from_node
+                existing = _build_surface_from_node(self._sys, surface.id)
+                if existing is not None:
+                    self._surfaces[surface.id] = existing
+        if (existing is not None
+                and self._surface_signature(existing)
+                != self._surface_signature(surface)):
+            raise ValueError(
+                f"surface ID {surface.id} is already registered with a "
+                "different geometry or boundary condition")
+
     def _get_or_create_halfspace_node(self, surface: 'Surface', positive: bool) -> int:
         """Get or create a CSG node for a halfspace (surface + sense).
 
@@ -4333,6 +4496,7 @@ class Model:
         positive and negative halfspace nodes, properly registered for raycast.
         """
         self._ensure_sys()
+        self._validate_surface_definition(surface)
 
         cache_key = (surface.id, positive)
         if cache_key in self._halfspace_node_cache:
@@ -4370,15 +4534,18 @@ class Model:
             )
         elif isinstance(surface, ZCone):
             _, pos_node, neg_node = self._sys.cone_z_surface(
-                surface.id, surface.x0, surface.y0, surface.z0, surface.t_sq
+                surface.id, surface.x0, surface.y0, surface.z0, surface.t_sq,
+                surface.sheet
             )
         elif isinstance(surface, XCone):
             _, pos_node, neg_node = self._sys.cone_x_surface(
-                surface.id, surface.x0, surface.y0, surface.z0, surface.t_sq
+                surface.id, surface.x0, surface.y0, surface.z0, surface.t_sq,
+                surface.sheet
             )
         elif isinstance(surface, YCone):
             _, pos_node, neg_node = self._sys.cone_y_surface(
-                surface.id, surface.x0, surface.y0, surface.z0, surface.t_sq
+                surface.id, surface.x0, surface.y0, surface.z0, surface.t_sq,
+                surface.sheet
             )
         elif isinstance(surface, ZTorus):
             _, pos_node, neg_node = self._sys.torus_z_surface(
@@ -4470,10 +4637,12 @@ class Model:
         else:
             raise NotImplementedError(f"Surface type {type(surface)} not yet supported")
 
+        self._sys.surface_set_boundary(surface.id, surface.boundary)
+
         # Cache both nodes for this surface
         self._halfspace_node_cache[(surface.id, True)] = pos_node
         self._halfspace_node_cache[(surface.id, False)] = neg_node
-        self._surfaces[surface.id] = surface
+        self._surfaces.setdefault(surface.id, surface)
 
         return pos_node if positive else neg_node
 
@@ -4501,6 +4670,8 @@ class Model:
                 raise TypeError(f"{particle} importance must be numeric") from exc
             if not math.isfinite(value):
                 raise ValueError(f"{particle} importance must be finite")
+            if value < 0.0:
+                raise ValueError(f"{particle} importance must be non-negative")
             normalized[particle] = value
         return normalized
 
@@ -4515,6 +4686,8 @@ class Model:
             raise TypeError(f"{particle} importance must be numeric") from exc
         if not math.isfinite(importance):
             raise ValueError(f"{particle} importance must be finite")
+        if importance < 0.0:
+            raise ValueError(f"{particle} importance must be non-negative")
         if self._sys is not None:
             index = self._sys.cell_find(cell_id)
             if index is not None:
@@ -4561,13 +4734,24 @@ class Model:
             raise ValueError(
                 f"density_unit must be 'g/cm3' or 'atoms/b-cm', got {density_unit!r}"
             )
+        try:
+            density = float(density)
+        except (TypeError, ValueError) as exc:
+            raise TypeError("density must be numeric") from exc
+        if not math.isfinite(density):
+            raise ValueError("density must be finite")
         if temperature is not None:
             temperature = float(temperature)
             if not math.isfinite(temperature) or temperature <= 0.0:
                 raise ValueError("temperature must be finite and positive")
         # Accept a Universe object or universe ID (like material below).
+        if (hasattr(fill, '_model') and fill._model is not None
+                and fill._model is not self):
+            raise ValueError("fill universe belongs to a different model")
         fill = _coerce_universe_id(fill)
         if not isinstance(universe, int) and hasattr(universe, 'id'):
+            if universe._model is not None and universe._model is not self:
+                raise ValueError("universe belongs to a different model")
             universe = universe.id
         if isinstance(universe, bool) or not isinstance(universe, int):
             raise TypeError("universe must be a non-negative integer or Universe object")
@@ -4577,6 +4761,8 @@ class Model:
 
         # Accept Material object or int
         if isinstance(material, Material):
+            if material._model is not self:
+                raise ValueError("material belongs to a different model")
             material = material.id
 
         self._ensure_sys()
@@ -4588,9 +4774,22 @@ class Model:
             for i in range(self._sys.cell_count):
                 existing_ids.add(self._sys.get_cell_id(i))
             cell_id = max(existing_ids, default=0) + 1
+        else:
+            if isinstance(cell_id, bool) or not isinstance(cell_id, int):
+                raise TypeError("cell_id must be a positive integer or None")
+            if cell_id <= 0 or cell_id > 2_147_483_647:
+                raise ValueError("cell_id must be between 1 and 2147483647")
+            if (self._sys.cell_find(cell_id) is not None
+                    or any(self._sys.get_cell_id(i) == cell_id
+                           for i in range(self._sys.cell_count))):
+                raise ValueError(f"cell ID {cell_id} is already in use")
 
         # Register material in C
         mat_index = self._ensure_material(material)
+
+        # Reject all ID conflicts before creating any native surface or cell.
+        for surface in region.get_surfaces():
+            self._validate_surface_definition(surface)
 
         # Build CSG node from Python Region
         node_id = region._to_csg(self)
@@ -4624,7 +4823,7 @@ class Model:
 
         # Track surfaces
         for surface in region.get_surfaces():
-            self._surfaces[surface.id] = surface
+            self._surfaces.setdefault(surface.id, surface)
 
         self._mark_geometry_changed()
         return Cell(self, index)
@@ -4660,6 +4859,8 @@ class Model:
             raise ValueError("cells must contain at least one component cell")
 
         if not isinstance(universe, int) and hasattr(universe, 'id'):
+            if universe._model is not None and universe._model is not self:
+                raise ValueError("universe belongs to a different model")
             universe = universe.id
         if isinstance(universe, bool) or not isinstance(universe, int) or universe < 0:
             raise ValueError("universe must be a non-negative integer or Universe object")
@@ -4741,17 +4942,24 @@ class Model:
             spec["importance"] = self._normalize_importance(spec.get("importance"))
             fill = spec.get("fill")
             if fill is not None:
+                if (hasattr(fill, '_model') and fill._model is not None
+                        and fill._model is not self):
+                    raise ValueError("fill universe belongs to a different model")
                 spec["fill"] = _coerce_universe_id(fill)
 
             # Material registration and CSG creation happen before any target
             # geometry is rewritten.
             material = spec.get("material", 0)
             if isinstance(material, Material):
+                if material._model is not self:
+                    raise ValueError("material belongs to a different model")
                 material = material.id
                 spec["material"] = material
             if isinstance(material, bool) or not isinstance(material, int):
                 raise TypeError("component material must be an integer or Material")
             self._ensure_material(material)
+            for surface in region.get_surfaces():
+                self._validate_surface_definition(surface)
             roots.append(region._to_csg(self))
 
         current = roots
@@ -4791,6 +4999,7 @@ class Model:
                 self._names.pop(cell_id, None)
                 self._regions.pop(cell_id, None)
                 self._remove_cell_importance(cell_id)
+                self._retire_cell_id(cell_id)
             raise
 
         target_ids_after = {
@@ -4803,6 +5012,7 @@ class Model:
             self._names.pop(cell_id, None)
             self._regions.pop(cell_id, None)
             self._remove_cell_importance(cell_id)
+            self._retire_cell_id(cell_id)
 
         # Surviving old cells now have native difference/simplified roots.
         # Replace their Python-side regions so Cell.region cannot expose the
@@ -4861,6 +5071,7 @@ class Model:
         idx = self._sys.cell_find(cell_id)
         if idx is not None:
             self._sys.cell_remove(idx)
+            self._retire_cell_id(cell_id)
             self._names.pop(cell_id, None)
             self._remove_cell_importance(cell_id)
             self._regions.pop(cell_id, None)
@@ -4896,6 +5107,8 @@ class Model:
 
         if material is not None:
             if isinstance(material, Material):
+                if material._model is not self:
+                    raise ValueError("material belongs to a different model")
                 material = material.id
             mat_index = self._ensure_material(material)
             self._sys.cell_set_material(idx, mat_index)
@@ -4957,9 +5170,11 @@ class Model:
         walked once to collect the set of surface IDs, then each Surface
         is rebuilt from `node_primitive_data`.
         """
-        if not self._surfaces and self._sys is not None and self._sys.surface_count > 0:
+        if self._sys is not None and self._sys.surface_count > 0:
             from .io import _build_surface_from_node
             for sid in self._sys.get_surface_ids():
+                if sid in self._surfaces:
+                    continue
                 surf = _build_surface_from_node(self._sys, sid)
                 if surf is not None:
                     self._surfaces[sid] = surf
@@ -5112,6 +5327,45 @@ class Model:
         return mix_id
 
     # =========================================================================
+    # Transform Management
+    # =========================================================================
+
+    def add_transform(self, values: Sequence[float], *,
+                      transform_id: Optional[int] = None,
+                      degrees: bool = False) -> Transform:
+        """Create a transform for a universe fill.
+
+        Args:
+            values: MCNP transform sequence containing three translation
+                values followed, optionally, by rotation values and the
+                coordinate-system flag (three to thirteen values total).
+            transform_id: Explicit positive MCNP transform number. When
+                omitted, the backend assigns an ID and deduplicates identical
+                transforms. Supplying an existing ID replaces that transform.
+            degrees: Interpret rotation values as angles in degrees instead
+                of direction cosines.
+
+        Returns:
+            A model-bound :class:`Transform` accepted by
+            :meth:`Cell.fill_with`.
+        """
+        if transform_id is not None:
+            if isinstance(transform_id, bool) or not isinstance(transform_id, int):
+                raise TypeError(
+                    "transform_id must be a positive integer or None")
+            if transform_id <= 0:
+                raise ValueError("transform_id must be positive")
+
+        self._ensure_sys()
+        if transform_id is None:
+            assigned_id = self._sys.add_inline_transform(values, degrees=degrees)
+        else:
+            assigned_id = self._sys.add_transform(
+                transform_id, values, degrees=degrees)
+        self._mark_geometry_changed()
+        return Transform(id=assigned_id, _model=self)
+
+    # =========================================================================
     # Universe Management
     # =========================================================================
 
@@ -5216,15 +5470,45 @@ class Model:
             if self._sys.material_element_count(i) > 0:
                 self._sys.material_expand_elements(i)
 
-    def export_mcnp(self, filename: Union[str, Path]) -> None:
+    def _check_export_boundaries(self, target: str) -> None:
+        """Reject boundary semantics unsupported by an export target."""
+        if target != "serpent":
+            return
+        unsupported = {
+            surface_id: self._sys.surface_get_boundary(surface_id)
+            for surface_id in self._sys.get_surface_ids()
+            if self._sys.surface_get_boundary(surface_id) != "transmissive"
+        }
+        if unsupported:
+            details = ", ".join(
+                f"{surface_id}={boundary}"
+                for surface_id, boundary in sorted(unsupported.items()))
+            raise ValueError(
+                "Serpent export cannot faithfully represent per-surface "
+                f"boundary conditions ({details})")
+
+    def export_mcnp(self, filename: Union[str, Path], *,
+                    deduplicate: bool = True,
+                    universe_depth: int = -1,
+                    fill_depth: int = 0) -> None:
         """Export model to MCNP format.
 
         Args:
             filename: Output file path.
+            deduplicate: Deduplicate geometrically equivalent surfaces.
+            universe_depth: Universe filter (``-1`` for all, ``0`` for the
+                base universe, or a positive maximum depth).
+            fill_depth: Fill expansion depth (``0`` for none, ``-1`` to
+                flatten fully, or a positive maximum depth).
         """
         self._ensure_sys()
         self._expand_all_elements()
-        self._sys.export_mcnp(str(filename))
+        self._sys.export_mcnp(
+            str(filename),
+            deduplicate=deduplicate,
+            universe_depth=universe_depth,
+            fill_depth=fill_depth,
+        )
 
     def export_openmc(self, filename: Union[str, Path]) -> None:
         """Export model to OpenMC XML format.
@@ -5243,31 +5527,45 @@ class Model:
             filename: Output file path.
         """
         self._ensure_sys()
+        self._check_export_boundaries("serpent")
         self._expand_all_elements()
         self._sys.export_serpent(str(filename))
 
-    def to_mcnp_string(self) -> str:
+    def to_mcnp_string(self, *, deduplicate: bool = True,
+                       universe_depth: int = -1,
+                       fill_depth: int = 0) -> str:
         """Generate MCNP input as string.
+
+        Args:
+            deduplicate: Deduplicate geometrically equivalent surfaces.
+            universe_depth: Universe filter (``-1`` for all, ``0`` for the
+                base universe, or a positive maximum depth).
+            fill_depth: Fill expansion depth (``0`` for none, ``-1`` to
+                flatten fully, or a positive maximum depth).
 
         Returns:
             MCNP input file contents.
         """
         self._ensure_sys()
-        # The native exporter opens the path itself.  Close the temporary file
-        # first so that it can be reopened on Windows, where NamedTemporaryFile
-        # otherwise keeps an exclusive handle to the file.
-        import os
-        import tempfile
-        with tempfile.NamedTemporaryFile(mode='w', suffix='.inp', delete=False) as f:
-            temporary_path = f.name
+        self._expand_all_elements()
+        return self._sys.export_mcnp_string(
+            deduplicate=deduplicate,
+            universe_depth=universe_depth,
+            fill_depth=fill_depth,
+        )
 
-        try:
-            self.export_mcnp(temporary_path)
-            with open(temporary_path, 'r') as rf:
-                content = rf.read()
-            return content
-        finally:
-            os.unlink(temporary_path)
+    def to_openmc_string(self) -> str:
+        """Generate OpenMC geometry XML as a string."""
+        self._ensure_sys()
+        self._expand_all_elements()
+        return self._sys.export_openmc_string()
+
+    def to_serpent_string(self) -> str:
+        """Generate Serpent input as a string."""
+        self._ensure_sys()
+        self._check_export_boundaries("serpent")
+        self._expand_all_elements()
+        return self._sys.export_serpent_string()
 
     # =========================================================================
     # Mesh Export
@@ -5290,7 +5588,9 @@ class Model:
             for i in range(self._sys.cell_count):
                 info = self._sys.get_cell_by_index(i)
                 mat_id = info.get('material_id', 0)
-                if mat_id > 0 and mat_id not in self._materials:
+                if (mat_id > 0
+                        and self._sys.find_material_by_id(mat_id) is None
+                        and self._sys.find_mixture_by_id(mat_id) is None):
                     issues.append(f"Cell {info['cell_id']} uses undefined material {mat_id}")
 
         # Check for overlaps
@@ -5500,7 +5800,7 @@ class Model:
             # Trace between points
             result = model.trace(start=(0,0,0), end=(100,0,0))
 
-            # Cell-aware trace (faster)
+            # Compatibility argument (currently the same native tracer)
             result = model.trace(origin=(0,0,0), direction=(1,0,0), cell_aware=True)
 
             # Iterate segments
@@ -5857,3 +6157,16 @@ class Model:
         """Plot three orthogonal views (XY, XZ, YZ)."""
         from .plotting import plot_views as _plot_views
         return _plot_views(self, bounds=bounds, save=save, **kwargs)
+
+
+# Resolve public forward annotations after all mutually dependent classes are
+# defined. This keeps ``typing.get_type_hints`` usable without import cycles
+# during class construction.
+from .geometry import Region as Region
+from .surfaces import Surface as Surface
+from .nucdata import NucMaterial as NucMaterial
+from . import collections as _collections_module
+
+_collections_module.Model = Model
+_collections_module.Transform = Transform
+_collections_module.NucMaterial = NucMaterial

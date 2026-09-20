@@ -39,6 +39,8 @@ def main():
                        for name in names)
         info = json.loads(wheel.read("pyalea/_build_info.json"))
         assert info["libalea_commit"] == source["libalea_commit"]
+        assert not source.get("libalea_dirty", False)
+        assert not info.get("libalea_dirty", False)
         assert len(info["libalea_commit"]) == 40
         assert info["libalea_version"]
         assert info["build_origin"] == "source"

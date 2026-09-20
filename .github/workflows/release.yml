@@ -16,6 +16,68 @@ env:
   USE_MPI: "0"
 
 jobs:
+  build-source-distribution:
+    name: self-contained source distribution
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Build and inspect source distribution
+        env:
+          TAG_NAME: ${{ github.event.release.tag_name }}
+        run: |
+          python -m pip install --upgrade pip build setuptools wheel 'numpy>=2,<3'
+          python - <<'PY'
+          import os
+          import tomllib
+          from pathlib import Path
+
+          metadata = tomllib.loads(Path("pyproject.toml").read_text())
+          version = metadata["project"]["version"]
+          tag = os.environ["TAG_NAME"].removeprefix("v")
+          assert tag == version, f"release tag {tag!r} != package version {version!r}"
+          package_source = Path("src/aleathor/__init__.py").read_text()
+          assert f'__version__ = "{version}"' in package_source
+          PY
+          python -m build --sdist
+          python - <<'PY'
+          import tarfile
+          from pathlib import Path
+
+          archive = next(Path("dist").glob("*.tar.gz"))
+          with tarfile.open(archive) as source:
+              names = source.getnames()
+          required = (
+              "/_native_source.json",
+              "/csrc/libalea/Makefile",
+              "/csrc/libalea/include/alea.h",
+              "/csrc/libalea/bindings/python/src/pyalea_binding.c",
+              "/csrc/libalea/vendor/tinypar/src/tinypar.c",
+          )
+          for suffix in required:
+              assert any(name.endswith(suffix) for name in names), suffix
+          assert not any(name.endswith((".so", ".pyd", ".pyc")) for name in names)
+          PY
+          source_archive=$(realpath dist/*.tar.gz)
+          build_dir=$(mktemp -d)
+          tar -xzf "$source_archive" -C "$build_dir"
+          PORTABLE=1 python -m build --wheel --no-isolation \
+            "$build_dir/aleathor-"* --outdir source-wheel-check
+          python scripts/check_distribution.py "$source_archive" \
+            source-wheel-check/*.whl --portable 1 --mpi 0
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-source
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
   build-msvc-windows:
     name: msvc wheel (windows, py${{ matrix.python-version }})
     runs-on: windows-latest
@@ -95,7 +157,7 @@ jobs:
           if-no-files-found: error
 
   upload-github-release-assets:
-    needs: [build-msvc-windows, build-unix-wheels]
+    needs: [build-source-distribution, build-msvc-windows, build-unix-wheels]
     runs-on: ubuntu-latest
     permissions:
       contents: write

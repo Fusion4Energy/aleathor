@@ -13,7 +13,21 @@ to get regions.
 from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Tuple, Optional
+from functools import wraps
 import math
+import pyalea as _pyalea
+
+
+def _native_evaluate(primitive: str, parameters: Tuple[float, ...],
+                     point: Tuple[float, float, float]) -> float:
+    """Evaluate a built-in surface through libalea's checked public API."""
+    evaluator = getattr(_pyalea, 'primitive_evaluate', None)
+    if evaluator is None:
+        raise RuntimeError(
+            "pyalea does not provide primitive_evaluate; rebuild aleathor "
+            "against its bundled libalea sources")
+    return evaluator(getattr(_pyalea, f"PRIMITIVE_{primitive}"),
+                     parameters, point)
 
 
 class Surface(ABC):
@@ -49,11 +63,19 @@ class Surface(ABC):
             boundary: Boundary condition type.
             surface_id: Optional explicit surface ID.
         """
+        if boundary not in {'transmissive', 'reflective', 'vacuum'}:
+            raise ValueError(
+                "boundary must be 'transmissive', 'reflective', or 'vacuum'")
         self.name = name
         self.boundary = boundary
 
         if surface_id is not None:
+            if isinstance(surface_id, bool) or not isinstance(surface_id, int):
+                raise TypeError("surface_id must be a positive integer")
+            if surface_id <= 0:
+                raise ValueError("surface_id must be a positive integer")
             self.id = surface_id
+            Surface._next_id = max(Surface._next_id, surface_id + 1)
         else:
             self.id = Surface._next_id
             Surface._next_id += 1
@@ -62,6 +84,7 @@ class Surface(ABC):
         super().__init_subclass__(**kwargs)
         original_init = cls.__init__
 
+        @wraps(original_init)
         def frozen_init(self, *args, **kw):
             object.__setattr__(self, '_init_depth', getattr(self, '_init_depth', 0) + 1)
             try:
@@ -84,10 +107,11 @@ class Surface(ABC):
 
     @abstractmethod
     def evaluate(self, point: Tuple[float, float, float]) -> float:
-        """Evaluate surface equation at point.
+        """Evaluate the signed implicit function at a point.
 
         Returns positive value if point is on positive side,
         negative if on negative side, zero if on surface.
+        The magnitude is not generally a Euclidean distance.
         """
         pass
 
@@ -169,8 +193,8 @@ class Plane(Surface):
         self.d = d / norm
 
     def evaluate(self, point: Tuple[float, float, float]) -> float:
-        x, y, z = point
-        return self.a * x + self.b * y + self.c * z - self.d
+        return _native_evaluate(
+            'PLANE', (self.a, self.b, self.c, -self.d), point)
 
     def _get_type(self) -> str:
         return 'P'
@@ -257,9 +281,8 @@ class Sphere(Surface):
         self.radius = radius
 
     def evaluate(self, point: Tuple[float, float, float]) -> float:
-        x, y, z = point
-        dx, dy, dz = x - self.x0, y - self.y0, z - self.z0
-        return dx*dx + dy*dy + dz*dz - self.radius*self.radius
+        return _native_evaluate(
+            'SPHERE', (self.x0, self.y0, self.z0, self.radius), point)
 
     def _get_type(self) -> str:
         if abs(self.x0) < 1e-10 and abs(self.y0) < 1e-10 and abs(self.z0) < 1e-10:
@@ -290,9 +313,8 @@ class XCylinder(Surface):
         self.radius = radius
 
     def evaluate(self, point: Tuple[float, float, float]) -> float:
-        x, y, z = point
-        dy, dz = y - self.y0, z - self.z0
-        return dy*dy + dz*dz - self.radius*self.radius
+        return _native_evaluate(
+            'CYLINDER_X', (self.y0, self.z0, self.radius), point)
 
     def _get_type(self) -> str:
         if abs(self.y0) < 1e-10 and abs(self.z0) < 1e-10:
@@ -323,9 +345,8 @@ class YCylinder(Surface):
         self.radius = radius
 
     def evaluate(self, point: Tuple[float, float, float]) -> float:
-        x, y, z = point
-        dx, dz = x - self.x0, z - self.z0
-        return dx*dx + dz*dz - self.radius*self.radius
+        return _native_evaluate(
+            'CYLINDER_Y', (self.x0, self.z0, self.radius), point)
 
     def _get_type(self) -> str:
         if abs(self.x0) < 1e-10 and abs(self.z0) < 1e-10:
@@ -356,9 +377,8 @@ class ZCylinder(Surface):
         self.radius = radius
 
     def evaluate(self, point: Tuple[float, float, float]) -> float:
-        x, y, z = point
-        dx, dy = x - self.x0, y - self.y0
-        return dx*dx + dy*dy - self.radius*self.radius
+        return _native_evaluate(
+            'CYLINDER_Z', (self.x0, self.y0, self.radius), point)
 
     def _get_type(self) -> str:
         if abs(self.x0) < 1e-10 and abs(self.y0) < 1e-10:
@@ -383,14 +403,17 @@ class XCone(Surface):
             sheet: Sheet selection (+1, -1, or 0 for both).
         """
         super().__init__(name=name, **kwargs)
+        if t_sq < 0:
+            raise ValueError("cone t_sq must be non-negative")
+        if sheet not in (-1, 0, 1):
+            raise ValueError("cone sheet must be -1, 0, or 1")
         self.x0, self.y0, self.z0 = x0, y0, z0
         self.t_sq = t_sq
         self.sheet = sheet
 
     def evaluate(self, point: Tuple[float, float, float]) -> float:
-        x, y, z = point
-        dx, dy, dz = x - self.x0, y - self.y0, z - self.z0
-        return dy*dy + dz*dz - self.t_sq * dx*dx
+        return _native_evaluate(
+            'CONE_X', (self.x0, self.y0, self.z0, self.t_sq, self.sheet), point)
 
     def _get_type(self) -> str:
         return 'KX'
@@ -403,16 +426,19 @@ class YCone(Surface):
     """Cone along Y axis."""
 
     def __init__(self, x0: float, y0: float, z0: float, t_sq: float,
-                 sheet: int = 0, name: Optional[str] = None, **kwargs):
+        sheet: int = 0, name: Optional[str] = None, **kwargs):
         super().__init__(name=name, **kwargs)
+        if t_sq < 0:
+            raise ValueError("cone t_sq must be non-negative")
+        if sheet not in (-1, 0, 1):
+            raise ValueError("cone sheet must be -1, 0, or 1")
         self.x0, self.y0, self.z0 = x0, y0, z0
         self.t_sq = t_sq
         self.sheet = sheet
 
     def evaluate(self, point: Tuple[float, float, float]) -> float:
-        x, y, z = point
-        dx, dy, dz = x - self.x0, y - self.y0, z - self.z0
-        return dx*dx + dz*dz - self.t_sq * dy*dy
+        return _native_evaluate(
+            'CONE_Y', (self.x0, self.y0, self.z0, self.t_sq, self.sheet), point)
 
     def _get_type(self) -> str:
         return 'KY'
@@ -425,16 +451,19 @@ class ZCone(Surface):
     """Cone along Z axis."""
 
     def __init__(self, x0: float, y0: float, z0: float, t_sq: float,
-                 sheet: int = 0, name: Optional[str] = None, **kwargs):
+        sheet: int = 0, name: Optional[str] = None, **kwargs):
         super().__init__(name=name, **kwargs)
+        if t_sq < 0:
+            raise ValueError("cone t_sq must be non-negative")
+        if sheet not in (-1, 0, 1):
+            raise ValueError("cone sheet must be -1, 0, or 1")
         self.x0, self.y0, self.z0 = x0, y0, z0
         self.t_sq = t_sq
         self.sheet = sheet
 
     def evaluate(self, point: Tuple[float, float, float]) -> float:
-        x, y, z = point
-        dx, dy, dz = x - self.x0, y - self.y0, z - self.z0
-        return dx*dx + dy*dy - self.t_sq * dz*dz
+        return _native_evaluate(
+            'CONE_Z', (self.x0, self.y0, self.z0, self.t_sq, self.sheet), point)
 
     def _get_type(self) -> str:
         return 'KZ'
@@ -468,20 +497,9 @@ class RPP(Surface):
         self.zmin, self.zmax = zmin, zmax
 
     def evaluate(self, point: Tuple[float, float, float]) -> float:
-        """For RPP, negative = inside, positive = outside."""
-        x, y, z = point
-        # Distance to nearest face (negative if inside)
-        dx = max(self.xmin - x, x - self.xmax, 0)
-        dy = max(self.ymin - y, y - self.ymax, 0)
-        dz = max(self.zmin - z, z - self.zmax, 0)
-
-        if dx == 0 and dy == 0 and dz == 0:
-            # Inside: return negative of distance to nearest face
-            return -min(x - self.xmin, self.xmax - x,
-                       y - self.ymin, self.ymax - y,
-                       z - self.zmin, self.zmax - z)
-        # Outside: return positive distance
-        return math.sqrt(dx*dx + dy*dy + dz*dz)
+        return _native_evaluate(
+            'RPP', (self.xmin, self.xmax, self.ymin, self.ymax,
+                    self.zmin, self.zmax), point)
 
     def _get_type(self) -> str:
         return 'RPP'
@@ -538,30 +556,10 @@ class RCC(Surface):
         self._height = h
 
     def evaluate(self, point: Tuple[float, float, float]) -> float:
-        """Evaluate RCC: negative inside, positive outside."""
-        x, y, z = point
-        # Vector from base to point
-        px, py, pz = x - self.base_x, y - self.base_y, z - self.base_z
-
-        # Project onto axis
-        ax, ay, az = self._axis
-        proj = px*ax + py*ay + pz*az
-
-        # Check axial bounds
-        if proj < 0:
-            # Below base
-            return abs(proj)
-        elif proj > self._height:
-            # Above top
-            return proj - self._height
-
-        # Radial distance
-        rx = px - proj * ax
-        ry = py - proj * ay
-        rz = pz - proj * az
-        r = math.sqrt(rx*rx + ry*ry + rz*rz)
-
-        return r - self.radius
+        return _native_evaluate(
+            'RCC', (self.base_x, self.base_y, self.base_z,
+                    self.height_x, self.height_y, self.height_z,
+                    self.radius), point)
 
     def _get_type(self) -> str:
         return 'RCC'
@@ -596,10 +594,9 @@ class ZTorus(Surface):
         self.minor_radius = minor_radius
 
     def evaluate(self, point: Tuple[float, float, float]) -> float:
-        x, y, z = point
-        dx, dy, dz = x - self.x0, y - self.y0, z - self.z0
-        rho = math.sqrt(dx*dx + dy*dy)
-        return (rho - self.major_radius)**2 + dz*dz - self.minor_radius**2
+        return _native_evaluate(
+            'TORUS_Z', (self.x0, self.y0, self.z0,
+                        self.major_radius, self.minor_radius), point)
 
     def _get_type(self) -> str:
         return 'TZ'
@@ -622,10 +619,9 @@ class XTorus(Surface):
         self.minor_radius = minor_radius
 
     def evaluate(self, point: Tuple[float, float, float]) -> float:
-        x, y, z = point
-        dx, dy, dz = x - self.x0, y - self.y0, z - self.z0
-        rho = math.sqrt(dy*dy + dz*dz)
-        return (rho - self.major_radius)**2 + dx*dx - self.minor_radius**2
+        return _native_evaluate(
+            'TORUS_X', (self.x0, self.y0, self.z0,
+                        self.major_radius, self.minor_radius), point)
 
     def _get_type(self) -> str:
         return 'TX'
@@ -648,10 +644,9 @@ class YTorus(Surface):
         self.minor_radius = minor_radius
 
     def evaluate(self, point: Tuple[float, float, float]) -> float:
-        x, y, z = point
-        dx, dy, dz = x - self.x0, y - self.y0, z - self.z0
-        rho = math.sqrt(dx*dx + dz*dz)
-        return (rho - self.major_radius)**2 + dy*dy - self.minor_radius**2
+        return _native_evaluate(
+            'TORUS_Y', (self.x0, self.y0, self.z0,
+                        self.major_radius, self.minor_radius), point)
 
     def _get_type(self) -> str:
         return 'TY'
@@ -687,10 +682,9 @@ class Quadric(Surface):
         self.K = K
 
     def evaluate(self, point: Tuple[float, float, float]) -> float:
-        x, y, z = point
-        return (self.A*x*x + self.B*y*y + self.C*z*z +
-                self.D*x*y + self.E*y*z + self.F*z*x +
-                self.G*x + self.H*y + self.J*z + self.K)
+        return _native_evaluate(
+            'QUADRIC', (self.A, self.B, self.C, self.D, self.E, self.F,
+                        self.G, self.H, self.J, self.K), point)
 
     def _get_type(self) -> str:
         return 'GQ'
@@ -732,26 +726,10 @@ class TRC(Surface):
         self._axis = (height_x/h, height_y/h, height_z/h)
 
     def evaluate(self, point: Tuple[float, float, float]) -> float:
-        x, y, z = point
-        px, py, pz = x - self.base_x, y - self.base_y, z - self.base_z
-        ax, ay, az = self._axis
-        proj = px*ax + py*ay + pz*az
-
-        if proj < 0:
-            return abs(proj)
-        elif proj > self._height:
-            return proj - self._height
-
-        # Interpolate radius
-        t = proj / self._height
-        r_at_proj = self.base_radius + t * (self.top_radius - self.base_radius)
-
-        rx = px - proj * ax
-        ry = py - proj * ay
-        rz = pz - proj * az
-        r = math.sqrt(rx*rx + ry*ry + rz*rz)
-
-        return r - r_at_proj
+        return _native_evaluate(
+            'TRC', (self.base_x, self.base_y, self.base_z,
+                    self.height_x, self.height_y, self.height_z,
+                    self.base_radius, self.top_radius), point)
 
     def _get_type(self) -> str:
         return 'TRC'
@@ -793,13 +771,10 @@ class ELL(Surface):
             raise ValueError("Major axis must be longer than distance between foci")
 
     def evaluate(self, point: Tuple[float, float, float]) -> float:
-        x, y, z = point
-        # Distance to first focus
-        d1 = math.sqrt((x-self.v1_x)**2 + (y-self.v1_y)**2 + (z-self.v1_z)**2)
-        # Distance to second focus
-        d2 = math.sqrt((x-self.v2_x)**2 + (y-self.v2_y)**2 + (z-self.v2_z)**2)
-        # Ellipsoid: d1 + d2 = major_axis_len
-        return d1 + d2 - self.major_axis_len
+        return _native_evaluate(
+            'ELL', (self.v1_x, self.v1_y, self.v1_z,
+                    self.v2_x, self.v2_y, self.v2_z,
+                    self.major_axis_len), point)
 
     def _get_type(self) -> str:
         return 'ELL'
@@ -837,29 +812,23 @@ class REC(Surface):
         self._height = math.sqrt(height_x**2 + height_y**2 + height_z**2)
         self._a = math.sqrt(axis1_x**2 + axis1_y**2 + axis1_z**2)
         self._b = math.sqrt(axis2_x**2 + axis2_y**2 + axis2_z**2)
+        if min(self._height, self._a, self._b) < 1e-10:
+            raise ValueError("REC height and ellipse axes must be non-zero")
+        h = (height_x, height_y, height_z)
+        a = (axis1_x, axis1_y, axis1_z)
+        b = (axis2_x, axis2_y, axis2_z)
+        scale = self._height * max(self._a, self._b)
+        if (abs(sum(x*y for x, y in zip(h, a))) > 1e-9 * scale
+                or abs(sum(x*y for x, y in zip(h, b))) > 1e-9 * scale
+                or abs(sum(x*y for x, y in zip(a, b))) > 1e-9*self._a*self._b):
+            raise ValueError("REC height and ellipse axes must be perpendicular")
 
     def evaluate(self, point: Tuple[float, float, float]) -> float:
-        # Simplified evaluation - full implementation would project onto ellipse plane
-        x, y, z = point
-        px, py, pz = x - self.base_x, y - self.base_y, z - self.base_z
-
-        # Normalize height axis
-        h = self._height
-        if h < 1e-10:
-            return 1.0  # Degenerate
-        hx, hy, hz = self.height_x/h, self.height_y/h, self.height_z/h
-
-        # Project onto axis
-        proj = px*hx + py*hy + pz*hz
-        if proj < 0 or proj > h:
-            return abs(proj - h/2) - h/2
-
-        # This is a simplified radial check
-        rx = px - proj * hx
-        ry = py - proj * hy
-        rz = pz - proj * hz
-        r = math.sqrt(rx*rx + ry*ry + rz*rz)
-        return r - max(self._a, self._b)
+        return _native_evaluate(
+            'REC', (self.base_x, self.base_y, self.base_z,
+                    self.height_x, self.height_y, self.height_z,
+                    self.axis1_x, self.axis1_y, self.axis1_z,
+                    self.axis2_x, self.axis2_y, self.axis2_z), point)
 
     def _get_type(self) -> str:
         return 'REC'
@@ -894,10 +863,22 @@ class WED(Surface):
         self.v1_x, self.v1_y, self.v1_z = v1_x, v1_y, v1_z
         self.v2_x, self.v2_y, self.v2_z = v2_x, v2_y, v2_z
         self.v3_x, self.v3_y, self.v3_z = v3_x, v3_y, v3_z
+        vectors = [(v1_x, v1_y, v1_z), (v2_x, v2_y, v2_z),
+                   (v3_x, v3_y, v3_z)]
+        self._lengths = tuple(math.sqrt(sum(x*x for x in v)) for v in vectors)
+        if min(self._lengths) < 1e-10:
+            raise ValueError("WED edge vectors must be non-zero")
+        for i, j in ((0, 1), (0, 2), (1, 2)):
+            dot = sum(a*b for a, b in zip(vectors[i], vectors[j]))
+            if abs(dot) > 1e-9*self._lengths[i]*self._lengths[j]:
+                raise ValueError("WED edge vectors must be perpendicular")
 
     def evaluate(self, point: Tuple[float, float, float]) -> float:
-        # Simplified - returns approximate signed distance
-        return 0.0  # Proper evaluation requires half-plane checks
+        return _native_evaluate(
+            'WED', (self.vertex_x, self.vertex_y, self.vertex_z,
+                    self.v1_x, self.v1_y, self.v1_z,
+                    self.v2_x, self.v2_y, self.v2_z,
+                    self.v3_x, self.v3_y, self.v3_z), point)
 
     def _get_type(self) -> str:
         return 'WED'
@@ -913,7 +894,7 @@ class RHP(Surface):
     """Right Hexagonal Prism macrobody.
 
     A hexagonal prism defined by base center, height vector, and
-    three vectors from center to vertices (every other vertex).
+    up to three vectors from its axis to opposite facet pairs.
     """
 
     def __init__(self, base_x: float, base_y: float, base_z: float,
@@ -926,7 +907,8 @@ class RHP(Surface):
         Args:
             base_x, base_y, base_z: Base center point.
             height_x, height_y, height_z: Height vector.
-            r1, r2, r3: Vectors from center to alternating vertices.
+            r1, r2, r3: Axis-to-facet-center vectors. For a regular hexagon,
+                r2 and r3 may be zero and are derived from r1.
         """
         super().__init__(name=name, **kwargs)
         self.base_x, self.base_y, self.base_z = base_x, base_y, base_z
@@ -934,10 +916,18 @@ class RHP(Surface):
         self.r1_x, self.r1_y, self.r1_z = r1_x, r1_y, r1_z
         self.r2_x, self.r2_y, self.r2_z = r2_x, r2_y, r2_z
         self.r3_x, self.r3_y, self.r3_z = r3_x, r3_y, r3_z
+        if math.sqrt(height_x**2 + height_y**2 + height_z**2) < 1e-10:
+            raise ValueError("RHP height vector must be non-zero")
+        if math.sqrt(r1_x**2 + r1_y**2 + r1_z**2) < 1e-10:
+            raise ValueError("RHP first radial vector must be non-zero")
 
     def evaluate(self, point: Tuple[float, float, float]) -> float:
-        # Simplified - returns approximate signed distance
-        return 0.0  # Proper evaluation requires half-plane checks
+        return _native_evaluate(
+            'RHP', (self.base_x, self.base_y, self.base_z,
+                    self.height_x, self.height_y, self.height_z,
+                    self.r1_x, self.r1_y, self.r1_z,
+                    self.r2_x, self.r2_y, self.r2_z,
+                    self.r3_x, self.r3_y, self.r3_z), point)
 
     def _get_type(self) -> str:
         return 'RHP'
@@ -972,10 +962,22 @@ class Box(Surface):
         self.v1_x, self.v1_y, self.v1_z = v1_x, v1_y, v1_z
         self.v2_x, self.v2_y, self.v2_z = v2_x, v2_y, v2_z
         self.v3_x, self.v3_y, self.v3_z = v3_x, v3_y, v3_z
+        vectors = [(v1_x, v1_y, v1_z), (v2_x, v2_y, v2_z),
+                   (v3_x, v3_y, v3_z)]
+        self._lengths = tuple(math.sqrt(sum(x*x for x in v)) for v in vectors)
+        if min(self._lengths) < 1e-10:
+            raise ValueError("BOX edge vectors must be non-zero")
+        for i, j in ((0, 1), (0, 2), (1, 2)):
+            dot = sum(a*b for a, b in zip(vectors[i], vectors[j]))
+            if abs(dot) > 1e-9*self._lengths[i]*self._lengths[j]:
+                raise ValueError("BOX edge vectors must be perpendicular")
 
     def evaluate(self, point: Tuple[float, float, float]) -> float:
-        # Simplified - returns approximate signed distance
-        return 0.0  # Proper evaluation requires half-plane checks
+        return _native_evaluate(
+            'BOX', (self.corner_x, self.corner_y, self.corner_z,
+                    self.v1_x, self.v1_y, self.v1_z,
+                    self.v2_x, self.v2_y, self.v2_z,
+                    self.v3_x, self.v3_y, self.v3_z), point)
 
     def _get_type(self) -> str:
         return 'BOX'

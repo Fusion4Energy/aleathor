@@ -103,9 +103,7 @@ class SlicePlane:
         if self.axis == "z":
             return (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)
         if self.axis == "y":
-            # Match the public X/Z display convention.  The negative normal
-            # keeps right = up x normal for this basis.
-            return (1.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.0, -1.0, 0.0)
+            return (1.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.0, 1.0, 0.0)
         if self.axis == "x":
             return (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0)
         if self.origin is None or self.normal is None:

@@ -246,7 +246,8 @@ print(trace.materials_hit())
 print(trace.cells_hit())
 ```
 
-For large models, `cell_aware=True` can be faster:
+`cell_aware=True` remains accepted for compatibility, but currently uses the
+same native tracer and does not provide a separate performance mode:
 
 ```python
 trace = model.trace(start=(-10, 0, 0), end=(10, 0, 0), cell_aware=True)
@@ -350,7 +351,7 @@ refined = model.slice.refine_tile_coverage(grid)
 report = model.slice.diagnostic_components(refined)
 ```
 
-For an interactive investigation, open `model.viewer()` and expand **Geometry
+For an interactive investigation, open `ath.viewer(model)` and expand **Geometry
 issues**. Each completed check is retained for the notebook session. Changing
 slice hides an incompatible check without deleting it; returning to that plane
 restores the latest compatible evidence. Selecting a finding renders its local

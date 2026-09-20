@@ -144,7 +144,12 @@ cell = model.add_cell(
 |------|---------|--------|
 | `Cell` | Mutable view backed by the C system | `model.add_cell()`, `model.get_cell()`, `model.cell_at()`, iteration |
 
-When you **build** geometry in Python, cells are pushed to the C backend immediately and Python keeps metadata such as names, regions, and importances in side dictionaries. When you **query** geometry, the C system returns cell indices that are wrapped as `Cell` objects.
+When you **build** geometry in Python, cells and particle importances are pushed
+to the C backend. Python keeps names and region and surface references on the
+`Model`. When you **query** geometry, the C system returns cell indices that are
+wrapped as `Cell` objects with stable identities. Retained handles follow their
+cells across renumbering and array compaction; access after removal raises
+`ReferenceError`, even if another cell later reuses the same numeric ID.
 
 `Cell` is the public API type. It provides access to all cell properties, with mutation support for key fields:
 
@@ -171,7 +176,10 @@ cell.density = 5.0
 model.update_cell(10, material=2, density=5.0)  # Also works
 ```
 
-Cell property setters update the C backend directly. Python-side metadata such as `name` and `importance` is stored on the `Model`.
+Cell property setters update the C backend directly. Particle importance is a
+mutable mapping backed by native metadata, for example
+`cell.importance['neutron'] = 1.0`. Cell names remain Python-side metadata on the
+`Model`.
 
 ## Universes
 
@@ -260,7 +268,11 @@ mix_id = model.add_mixture([1, 2], [0.7, 0.3], name="fuel-steel-mix")
 The `Model` class manages C-backed geometry plus Python-side metadata:
 
 1. **C system**: the compiled geometry in `model._sys`, used for all queries
-2. **Python metadata**: names, importances, Python-created surfaces, and inspectable region wrappers
+2. **Python metadata**: names, Python-created surfaces, and inspectable region wrappers
+
+Particle importances live in libalea's MCNP metadata sidecar, which is kept in
+step with the native cell array as cells are added, copied, removed, or
+reordered.
 
 ### Query preparation
 
