@@ -51,7 +51,7 @@ def test_unsupported_page_remains_unresolved_and_is_not_clean():
     model = ath.Model("curved")
     model.add_cell(region=-ath.Sphere(0, 0, 0, radius=2), material=0)
     with model.analysis.slice_error_scan(
-            axis="z", value=0, required_bounds=(-3, 3, -3, 3)) as scan:
+            axis="z", value=0, required_bounds=(-2, 2, -2, 2)) as scan:
         scan.run_page(0)
         report = scan.report()
     assert report["finished"]
@@ -59,6 +59,74 @@ def test_unsupported_page_remains_unresolved_and_is_not_clean():
     assert report["unresolved_page_count"] == 1
     assert not report["certified_clean"]
     assert slice_error_overlay(report)["unresolved"]
+
+
+def test_isolated_sphere_draws_verified_circle_with_bounded_error():
+    model = ath.Model("circular gap")
+    model.add_cell(region=-ath.Sphere(0, 0, 0, radius=0.5), material=0)
+    with model.analysis.slice_error_scan(
+            axis="z", value=0, required_bounds=(-1, 1, -1, 1)) as scan:
+        scan.run_page(0)
+        report = scan.report()
+    assert report["scope_classified"]
+    assert not report["certified_clean"]
+    assert report["defect_circle_count"] == 1
+    overlay = slice_error_overlay(report, max_circle_error=0.001)
+    assert overlay["lines"]
+    assert all(item["scope"] == "verified_circle_drawing"
+               for item in overlay["lines"])
+    assert max(item["drawing_error"] for item in overlay["lines"]) <= 0.002
+    limited = slice_error_overlay(report, maximum_lines=12,
+                                  max_circle_error=0.001)
+    assert limited["lines"] == []
+    assert limited["omitted_lines"] > 0
+
+
+def test_tiled_sphere_draws_only_arcs_inside_each_page():
+    model = ath.Model("tiled circular gap")
+    model.add_cell(region=-ath.Sphere(0, 0, 0, radius=0.75), material=0)
+    with model.analysis.slice_error_scan(
+            axis="z", value=0, required_bounds=(-1, 1, -1, 1),
+            tile_columns=2, tile_rows=2) as scan:
+        for index in range(4):
+            scan.run_page(index)
+        report = scan.report()
+    assert report["scope_classified"]
+    assert report["defect_circle_count"] == 4
+    overlay = slice_error_overlay(report, max_circle_error=0.001)
+    assert overlay["lines"]
+    assert not overlay["omitted_lines"]
+    for line in overlay["lines"]:
+        page = report["pages"][line["page_index"]]
+        lo, hi = (page["receipt"]["core_uv_min"],
+                  page["receipt"]["core_uv_max"])
+        for point in line["uv_start"], line["uv_end"]:
+            assert lo[0] <= point[0] <= hi[0]
+            assert lo[1] <= point[1] <= hi[1]
+    fine = len(overlay["lines"])
+    coarse = len(slice_error_overlay(report, max_circle_error=0.01)["lines"])
+    assert fine > coarse
+
+
+def test_crossing_spheres_draw_overlap_and_gap_arcs_separately():
+    model = ath.Model("crossing spheres")
+    model.add_cell(region=-ath.Sphere(-0.3, 0, 0, radius=0.6), material=0)
+    model.add_cell(region=-ath.Sphere(0.3, 0, 0, radius=0.6), material=0)
+    with model.analysis.slice_error_scan(
+            axis="z", value=0, required_bounds=(-1, 1, -1, 1)) as scan:
+        scan.run_page(0)
+        report = scan.report()
+    assert report["scope_classified"]
+    assert report["defect_circle_count"] == 4
+    assert not report["certified_clean"]
+    arcs = report["pages"][0]["circles"]
+    assert len(arcs) == 4
+    assert sum(arc["inside_kind"] == "overlap" for arc in arcs) == 2
+    assert sum(arc["outside_kind"] == "gap" for arc in arcs) == 2
+    overlay = slice_error_overlay(report, max_circle_error=0.001)
+    assert overlay["lines"] and not overlay["omitted_lines"]
+    assert {line["kind"] for line in overlay["lines"]} == {"gap", "overlap"}
+    assert all(line["drawing_error"] < 0.002 for line in overlay["lines"])
 
 
 def test_matplotlib_draws_each_verified_interval_without_joining():

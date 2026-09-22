@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from math import isfinite
+from math import acos, atan2, ceil, cos, isfinite, pi, sin, sqrt
 from typing import Any, Dict, Optional
 
 
@@ -85,8 +85,8 @@ class SliceErrorScan:
             self._geometry_generation = geometry_generation
         elif geometry_generation != self._geometry_generation:
             raise RuntimeError("geometry changed during slice error scan")
-        count = sum(len(page[key]) for key in
-                    ("intervals", "regions", "context_findings"))
+        count = sum(len(page.get(key, ())) for key in
+                    ("intervals", "circles", "regions", "context_findings"))
         self._defect_intervals_by_page[index] = sum(
             any(interval[side] in ("gap", "overlap") for side in
                 ("negative_side_kind", "positive_side_kind"))
@@ -96,7 +96,7 @@ class SliceErrorScan:
             self._retained_records += count
         else:
             retained = {
-                "receipt": receipt, "intervals": [], "regions": [],
+                "receipt": receipt, "intervals": [], "circles": [], "regions": [],
                 "context_findings": [], "unresolved": page["unresolved"]}
             self._omitted_by_page[index] = count
         self._pages[index] = retained
@@ -108,8 +108,8 @@ class SliceErrorScan:
         previous = self._pages.pop(index, None)
         if previous is not None:
             self._retained_records -= sum(
-                len(previous[key]) for key in
-                ("intervals", "regions", "context_findings"))
+                len(previous.get(key, ())) for key in
+                ("intervals", "circles", "regions", "context_findings"))
         self._receipts.pop(index, None)
         self._omitted_by_page.pop(index, None)
         self._defect_intervals_by_page.pop(index, None)
@@ -121,6 +121,8 @@ class SliceErrorScan:
             item["requested_work_complete"] and item["scope_classified"] and
             item["output_complete"] for item in receipts)
         defects = sum(int(item["region_count"]) for item in receipts)
+        defect_circles = sum(int(item.get("verified_circle_count", 0))
+                             for item in receipts)
         defect_intervals = sum(self._defect_intervals_by_page.values())
         unresolved_pages = sum(not item["scope_classified"] for item in receipts)
         omitted = sum(self._omitted_by_page.values())
@@ -137,8 +139,10 @@ class SliceErrorScan:
             "failed_pages": dict(self._failures),
             "finished": finished,
             "scope_classified": classified,
-            "certified_clean": classified and defects == 0 and defect_intervals == 0,
+            "certified_clean": (classified and defects == 0 and
+                                defect_circles == 0 and defect_intervals == 0),
             "defect_region_count": defects,
+            "defect_circle_count": defect_circles,
             "defect_interval_count": defect_intervals,
             "unresolved_page_count": unresolved_pages,
             "omitted_display_records": omitted,
@@ -158,11 +162,15 @@ class SliceErrorScan:
 
 
 def slice_error_overlay(report: Dict[str, Any],
-                        *, maximum_lines=20000) -> Dict[str, Any]:
+                        *, maximum_lines=20000,
+                        max_circle_error=0.002) -> Dict[str, Any]:
     """Shape only retained native evidence; never bridge separate intervals."""
     maximum_lines = int(maximum_lines)
     if maximum_lines < 0:
         raise ValueError("maximum_lines must be non-negative")
+    max_circle_error = float(max_circle_error)
+    if not isfinite(max_circle_error) or max_circle_error <= 0:
+        raise ValueError("max_circle_error must be finite and positive")
     lines, regions, unresolved = [], [], []
     omitted_lines = 0
     query_id = report.get("query_id")
@@ -196,6 +204,93 @@ def slice_error_overlay(report: Dict[str, Any],
                     list(interval["positive_owner_cell_ids"]),
                 "page_index": index,
             })
+        for circle in page.get("circles", ()):
+            if circle.get("evidence_scope") != "verified_circle":
+                continue
+            kind = next((side for side in (
+                circle["inside_kind"], circle["outside_kind"])
+                if side in ("gap", "overlap")), None)
+            if kind is None:
+                continue
+            radius = float(circle["radius"])
+            center_u, center_v = map(float, circle["center_uv"])
+            uncertainty = float(circle["geometry_uncertainty"])
+            if (not all(map(isfinite, (radius, center_u, center_v,
+                                      uncertainty))) or radius <= 0 or
+                    uncertainty < 0):
+                raise ValueError("invalid verified circle geometry")
+            core_lo, core_hi = receipt["core_uv_min"], receipt["core_uv_max"]
+            tau = 2.0 * pi
+            start_angle = float(circle.get("start_angle", 0.0))
+            end_angle = float(circle.get("end_angle", tau))
+            if (not isfinite(start_angle) or not isfinite(end_angle) or
+                    start_angle < 0 or end_angle <= start_angle or
+                    end_angle - start_angle > tau + 1e-12):
+                raise ValueError("invalid verified circle arc")
+            events = [start_angle, end_angle]
+            def add_event(theta):
+                theta %= tau
+                if theta < start_angle:
+                    theta += tau
+                if start_angle < theta < end_angle:
+                    events.append(theta)
+            for edge in core_lo[0], core_hi[0]:
+                offset = float(edge) - center_u
+                if abs(offset) < radius:
+                    height = sqrt(max(0.0, radius * radius - offset * offset))
+                    add_event(atan2(height, offset))
+                    add_event(atan2(-height, offset))
+            for edge in core_lo[1], core_hi[1]:
+                offset = float(edge) - center_v
+                if abs(offset) < radius:
+                    width = sqrt(max(0.0, radius * radius - offset * offset))
+                    add_event(atan2(offset, width))
+                    add_event(atan2(offset, -width))
+            events = sorted(set(events))
+            arcs = []
+            for start, end in zip(events, events[1:]):
+                midpoint = (start + end) * 0.5
+                u = center_u + radius * cos(midpoint)
+                v = center_v + radius * sin(midpoint)
+                if (core_lo[0] < u < core_hi[0] and
+                        core_lo[1] < v < core_hi[1]):
+                    arcs.append((start, end))
+            if not arcs:
+                omitted_lines += 1
+                continue
+            def point(theta):
+                u = center_u + radius * cos(theta)
+                v = center_v + radius * sin(theta)
+                return (min(max(u, core_lo[0]), core_hi[0]),
+                        min(max(v, core_lo[1]), core_hi[1]))
+            angle = acos(max(0.0,
+                1.0 - min(max_circle_error / radius, 1.0)))
+            counts = [max(1, ceil((end - start) / (2.0 * angle)))
+                      if angle > 0 else maximum_lines + 1
+                      for start, end in arcs]
+            if len(arcs) == 1 and arcs[0] == (0.0, tau):
+                counts[0] = max(12, counts[0])
+            if sum(counts) > maximum_lines - len(lines):
+                omitted_lines += sum(counts)
+                continue
+            for (start, end), segments in zip(arcs, counts):
+                drawing_error = radius * (
+                    1.0 - cos((end - start) / (2.0 * segments)))
+                for segment in range(segments):
+                    a = start + (end - start) * segment / segments
+                    b = start + (end - start) * (segment + 1) / segments
+                    lines.append({
+                        "kind": kind, "scope": "verified_circle_drawing",
+                        "uv_start": point(a), "uv_end": point(b),
+                        "endpoint_uncertainty": (uncertainty, uncertainty),
+                        "drawing_error": drawing_error + 2 * uncertainty,
+                        "surface_id": circle["surface_id"],
+                        "inside_owner_cell_ids":
+                            list(circle["inside_owner_cell_ids"]),
+                        "outside_owner_cell_ids":
+                            list(circle["outside_owner_cell_ids"]),
+                        "page_index": index,
+                    })
         for region in page["regions"]:
             polygon = region["polygon_uv"] or [
                 (region["uv_min"][0], region["uv_min"][1]),
