@@ -59,7 +59,8 @@ def test_return_shape(clean_model):
     assert isinstance(result, ath.ValidationResult)
     # Stats keys present.
     for key in ("crossings_checked", "adjacency_hits", "exact_queries",
-                "ambiguous_crossings", "truncated"):
+                "ambiguous_crossings", "incomplete_rays",
+                "incomplete_slice_samples", "truncated"):
         assert key in result.stats
     assert result.incomplete is False
     assert isinstance(result.errors, list)
@@ -73,13 +74,35 @@ def test_error_dict_fields(overlap_model):
     for key in ("type", "type_id", "previous_cell_id", "found_cell_id",
                 "expected_neighbor_cell_id", "surface_id", "universe_depth",
                 "crossing_point", "sample_point", "direction", "t", "offset",
-                "flags", "flag_names"):
+                "flags", "flag_names", "cause", "cause_id"):
         assert key in err
     assert isinstance(err["crossing_point"], tuple) and len(err["crossing_point"]) == 3
     assert isinstance(err["sample_point"], tuple) and len(err["sample_point"]) == 3
     assert isinstance(err["direction"], tuple) and len(err["direction"]) == 3
     assert isinstance(err["flag_names"], list)
     assert err["type"] in ath.ValidationResult.ERROR_TYPES
+
+
+def test_breakpoint_budget_reports_incomplete_ray(clean_model):
+    result = clean_model.analysis.validate_ray(
+        (-10.0, 0.0, 0.0), (1.0, 0.0, 0.0),
+        t_max=20.0, max_breakpoints=1)
+    assert result.incomplete is True
+    assert result.stats["incomplete_rays"] == 1
+    assert result.stats["incomplete_slice_samples"] == 0
+    error = result.filter("incomplete_ray")[0]
+    assert error["cause_id"] != 0
+    assert isinstance(error["cause"], str) and error["cause"]
+    assert result.component_report()["incomplete"] is True
+
+
+def test_incomplete_status_uses_counters_and_retained_findings():
+    assert ath.ValidationResult({"incomplete_rays": 1}).incomplete is True
+    assert ath.ValidationResult({"incomplete_slice_samples": 1}).incomplete is True
+    assert ath.ValidationResult({"errors": [
+        {"type": "incomplete_ray"}]}).incomplete is True
+    assert ath.ValidationResult({"errors": [
+        {"type": "incomplete_slice_sample"}]}).incomplete is True
 
 
 # ---------------------------------------------------------------------------
@@ -418,6 +441,7 @@ def test_transition_slice_screen_streams_findings_with_explicit_limits():
                 "boundary_evidence_truncated"} <= finding.keys()
         assert finding["boundary_pieces"]
         assert "source" in finding["boundary_pieces"][0]["roles"]
+        assert finding["boundary_pieces"][0]["evidence_scope"] == "context"
     assert critical["critical_boundary_evidence_count"] <= \
         critical["critical_finding_count"]
     assert "omitted_critical_boundary_evidence_count" in critical
@@ -1151,6 +1175,7 @@ def test_validation_error_lines_shape(overlap_model):
     lines = ath.validation_error_lines(res, axis="z", value=0.0)
     assert len(lines) >= 1
     for seg in lines:
+        assert seg["evidence_scope"] == "sampled"
         assert seg["curve_type"] == "polygon"
         assert seg["closed"] is False
         assert seg["type"] in ("overlap", "gap")
@@ -1230,6 +1255,63 @@ def test_validation_error_lines_accepts_raw_dict(overlap_model):
         axis="z", value=0.0, bounds=(-10, 10, -10, 10), allow_exterior_void=True)
     lines = ath.validation_error_lines(res.data, axis="z", value=0.0)
     assert len(lines) >= 1
+
+
+def test_validation_error_lines_do_not_turn_incomplete_or_transition_into_gap():
+    events = [
+        "incomplete_slice_sample", "incomplete_ray", "missing_neighbor",
+        "non_adjacent_transition", "future_diagnostic",
+    ]
+    result = {"errors": [
+        {"type": event, "curve_index": 0, "component_index": 0,
+         "uv": (float(index), 0.0), "t": float(index),
+         "surface_id": 7}
+        for index, event in enumerate(events)]}
+    assert ath.validation_error_lines(result) == []
+
+
+def test_validation_error_lines_keep_ambiguous_samples_unresolved():
+    result = {"errors": [
+        {"type": "ambiguous_boundary", "curve_index": 0,
+         "component_index": 0, "uv": (float(index), 0.0),
+         "t": float(index), "surface_id": 7}
+        for index in range(3)]}
+    assert ath.validation_error_lines(result) == []
+    lines = ath.validation_error_lines(result, include_ambiguous=True)
+    assert lines
+    assert all(line["type"] == "unresolved" and
+               line["evidence_scope"] == "sampled" for line in lines)
+
+
+def test_validation_error_lines_split_at_intervening_evidence():
+    event_types = [
+        "overlap_after_crossing", "overlap_after_crossing",
+        "incomplete_slice_sample", "overlap_after_crossing",
+        "overlap_after_crossing", "undefined_after_crossing",
+        "overlap_after_crossing", "overlap_after_crossing",
+    ]
+    result = {"errors": [
+        {"type": event_type, "curve_index": 0, "component_index": 0,
+         "uv": (float(index), 0.0), "t": float(index),
+         "surface_id": 7}
+        for index, event_type in enumerate(event_types)]}
+    lines = ath.validation_error_lines(result)
+    assert [line["vertices"] for line in lines] == [
+        [(0.0, 0.0), (1.0, 0.0)],
+        [(3.0, 0.0), (4.0, 0.0)],
+        [(6.0, 0.0), (7.0, 0.0)],
+    ]
+    assert all(line["type"] == "overlap" for line in lines)
+
+
+def test_validation_error_lines_omit_surface_with_unordered_incomplete_event():
+    result = {"errors": [
+        {"type": "undefined_after_crossing", "surface_id": 7,
+         "crossing_point": (float(index), 0.0, 0.0)}
+        for index in (0, 1, 2)] + [
+        {"type": "incomplete_slice_sample", "surface_id": 7,
+         "sample_point": (0.5, 0.0, 0.0)}]}
+    assert ath.validation_error_lines(result, axis="z", value=0.0) == []
 
 
 def test_explicit_validator_overlay_draws_lines(overlap_model):

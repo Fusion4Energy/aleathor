@@ -925,7 +925,7 @@ def _diagnostic_boundary_data_single(report, grid, *, scope,
 
 
 def _critical_boundary_data(report, *, finding_filter, maximum_lines):
-    """Shape retained analytic boundary pieces for grouped critical findings."""
+    """Shape contextual curves near witnesses, without claiming defect extent."""
     columns = ("xs", "ys", "color", "alpha", "width", "label", "kind",
                "component_index", "finding_index", "finding_indices",
                "sample_indices", "scope", "complete")
@@ -942,7 +942,7 @@ def _critical_boundary_data(report, *, finding_filter, maximum_lines):
         if not diagnostic_filter_matches(kind, finding_filter):
             continue
         confirmed = kind != "unresolved"
-        color = "#d32f2f" if confirmed else "#f9a825"
+        color = "#607d8b" if confirmed else "#f9a825"
         retained = {}
         for sample_index in indices:
             sample = findings[sample_index]
@@ -972,7 +972,7 @@ def _critical_boundary_data(report, *, finding_filter, maximum_lines):
             data["color"].append(color); data["alpha"].append(0.95)
             data["width"].append(2.5 if confirmed else 2.0)
             data["label"].append(
-                "{} {} boundary · U{} · C{} → C{} · S{}".format(
+                "{} {} boundary context (extent unchecked) · U{} · C{} → C{} · S{}".format(
                     "Confirmed" if confirmed else "Unresolved",
                     diagnostic_display_label(sample.get(
                         "subtype", sample.get("category", "transition"))),
@@ -1300,7 +1300,7 @@ def selected_critical_evidence_data(report, index, plane, *, display_span):
     finding = findings[index]
     finding_kind = diagnostic_finding_kind(finding)
     boundary_color = (
-        "#f9a825" if finding_kind == "unresolved" else "#d32f2f")
+        "#f9a825" if finding_kind == "unresolved" else "#607d8b")
     uv = finding.get("uv")
     direction = finding.get("probe_direction")
     if uv is None or len(uv) != 2:
@@ -1331,7 +1331,7 @@ def selected_critical_evidence_data(report, index, plane, *, display_span):
         data["boundary"]["color"].append(boundary_color)
         data["boundary"]["dash"].append("dotted")
         data["boundary"]["width"].append(3.5)
-        data["boundary"]["label"].append("S{} · {} active boundary".format(
+        data["boundary"]["label"].append("S{} · {} active boundary context (extent unchecked)".format(
             piece.get("surface_id", "?"),
             "/".join(roles) if roles else "retained"))
 

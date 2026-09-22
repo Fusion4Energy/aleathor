@@ -1877,7 +1877,8 @@ class ValidationResult:
     adds convenience accessors. Error entries are plain dicts with keys such as
     ``type``, ``previous_cell_id``, ``found_cell_id``,
     ``expected_neighbor_cell_id``, ``surface_id``, ``crossing_point``,
-    ``sample_point``, ``direction`` and ``universe_depth``.
+    ``sample_point``, ``direction``, ``universe_depth``, and the native
+    ``cause``/``cause_id`` when a sample is incomplete.
     """
 
     #: Error type names emitted by the validator, in enum order.
@@ -1888,6 +1889,8 @@ class ValidationResult:
         "missing_neighbor",
         "ambiguous_boundary",
         "interior_gap",
+        "incomplete_ray",
+        "incomplete_slice_sample",
     )
 
     def __init__(self, data: Dict[str, Any]):
@@ -1905,8 +1908,17 @@ class ValidationResult:
 
     @property
     def incomplete(self) -> bool:
-        """True when a collection or analytical sampling budget limited evidence."""
-        return self.truncated or bool(self.data.get("sample_limited_curves", 0))
+        """True when any requested validation sample could not finish."""
+        if (self.truncated or self.data.get("sample_limited_curves", 0) or
+                self.data.get("incomplete_rays", 0) or
+                self.data.get("incomplete_slice_samples", 0)):
+            return True
+        if ("incomplete_rays" in self.data and
+                "incomplete_slice_samples" in self.data):
+            return False
+        return any(error.get("type") in
+                   {"incomplete_ray", "incomplete_slice_sample"}
+                   for error in self.errors)
 
     @property
     def stats(self) -> Dict[str, Any]:
@@ -1949,6 +1961,8 @@ class ValidationResult:
             return "overlap", None, "boundary_sample"
         if event_type in ("undefined_after_crossing", "interior_gap"):
             return "gap", "unowned", "boundary_sample"
+        if event_type in ("incomplete_ray", "incomplete_slice_sample"):
+            return "inconclusive", event_type, "inconclusive"
         if event_type == "ambiguous_boundary":
             subtype = ("viewport_edge" if "viewport_edge" in
                        error.get("flag_names", ()) else "boundary")
@@ -1998,6 +2012,7 @@ class ValidationResult:
             if not isinstance(max_components, int) or max_components < 0:
                 raise ValueError("max_components must be a non-negative integer or None")
 
+        validation_incomplete = self.incomplete
         grouped: Dict[Tuple[Any, ...], List[Dict[str, Any]]] = {}
         for error in self.errors:
             grouped.setdefault(self._component_signature(error), []).append(error)
@@ -2032,7 +2047,7 @@ class ValidationResult:
                     name: sum(error.get("type") == name for error in errors)
                     for name in names
                 },
-                "validation_incomplete": self.incomplete,
+                "validation_incomplete": validation_incomplete,
                 "validation_sample_limited_curves": self.data.get(
                     "sample_limited_curves", 0),
                 "world_bounds": tuple(
@@ -2056,7 +2071,7 @@ class ValidationResult:
             "raw_sample_count": len(self.errors),
             "truncated": self.truncated,
             "sample_limited_curves": self.data.get("sample_limited_curves", 0),
-            "incomplete": self.incomplete,
+            "incomplete": validation_incomplete,
         }
 
     def components(self, *, max_components: Optional[int] = None) -> List[Dict[str, Any]]:
@@ -2339,6 +2354,7 @@ _REFINABLE_ARRANGEMENT_STOP_REASONS = frozenset({
     "max_critical_findings",
     "max_curve_pairs",
     "max_critical_sector_witnesses",
+    "numerical_unresolved",
 })
 
 
@@ -2490,6 +2506,9 @@ class AnalysisApi:
             (1 << 0, "source"), (1 << 1, "primary"),
             (1 << 2, "connecting"))
         for piece in result.get("boundary_pieces", ()):
+            # Older pyalea builds have no scope field. These are retained
+            # curves near a witness, never classified defect intervals.
+            piece.setdefault("evidence_scope", "context")
             piece["roles"] = tuple(
                 name for flag, name in role_names
                 if int(piece.get("role_flags", 0)) & flag)
@@ -2862,7 +2881,7 @@ class AnalysisApi:
 
     def _validator_options(self, *, ray_count, seed, universe_depth, strict,
                            allow_exterior_void, max_errors, max_samples_per_signature,
-                           max_crossings, sample_offset, t_max,
+                           max_crossings, max_breakpoints, sample_offset, t_max,
                            domain_bounds=None, max_samples_per_curve: int = 512) -> Dict[str, Any]:
         options = {
             "ray_count": ray_count,
@@ -2874,6 +2893,7 @@ class AnalysisApi:
             "max_samples_per_signature": max_samples_per_signature,
             "max_samples_per_curve": max_samples_per_curve,
             "max_crossings": max_crossings,
+            "max_breakpoints": max_breakpoints,
             "sample_offset": sample_offset,
             "t_max": t_max,
         }
@@ -2892,7 +2912,9 @@ class AnalysisApi:
                           allow_exterior_void: bool = False,
                           max_errors: int = 10000,
                           max_samples_per_signature: int = 4,
-                          max_crossings: int = 0, sample_offset: float = 0.0,
+                          max_crossings: int = 0,
+                          max_breakpoints: int = 0,
+                          sample_offset: float = 0.0,
                           t_max: float = 0.0,
                           domain_bounds: Optional[Tuple[float, float, float,
                                                         float, float, float]] = None
@@ -2906,6 +2928,8 @@ class AnalysisApi:
         always uses occurrence-aware hierarchy traversal.
 
         Args:
+            max_breakpoints: Maximum raw crossings checked per ray. Zero uses
+                libalea's default. Reaching the limit reports an incomplete ray.
             domain_bounds: Closed world-space AABB
                 ``(min_x, max_x, min_y, max_y, min_z, max_z)`` inside which
                 unowned space is an ``interior_gap`` finding. Without it,
@@ -2918,7 +2942,8 @@ class AnalysisApi:
             ray_count=ray_count, seed=seed, universe_depth=universe_depth,
             strict=strict, allow_exterior_void=allow_exterior_void,
             max_errors=max_errors, max_samples_per_signature=max_samples_per_signature,
-            max_crossings=max_crossings, sample_offset=sample_offset, t_max=t_max,
+            max_crossings=max_crossings, max_breakpoints=max_breakpoints,
+            sample_offset=sample_offset, t_max=t_max,
             domain_bounds=domain_bounds)
         return ValidationResult(model._sys.validate_geometry(options=opts))
 
@@ -2928,13 +2953,16 @@ class AnalysisApi:
                      strict: bool = True, allow_exterior_void: bool = False,
                      max_errors: int = 10000,
                      max_samples_per_signature: int = 4,
-                     max_crossings: int = 0, sample_offset: float = 0.0,
+                     max_crossings: int = 0,
+                     max_breakpoints: int = 0,
+                     sample_offset: float = 0.0,
                      domain_bounds: Optional[Tuple[float, float, float,
                                                    float, float, float]] = None
                      ) -> ValidationResult:
         """Validate geometry along a single ray from ``origin`` in ``direction``.
 
-        ``domain_bounds`` has the same meaning as in :meth:`validate_geometry`.
+        ``domain_bounds`` and ``max_breakpoints`` have the same meaning as in
+        :meth:`validate_geometry`.
         """
         model = self._model
         model._ensure_query_caches()
@@ -2942,7 +2970,7 @@ class AnalysisApi:
             ray_count=0, seed=0, universe_depth=universe_depth, strict=strict,
             allow_exterior_void=allow_exterior_void, max_errors=max_errors,
             max_samples_per_signature=max_samples_per_signature,
-            max_crossings=max_crossings,
+            max_crossings=max_crossings, max_breakpoints=max_breakpoints,
             sample_offset=sample_offset, t_max=t_max, domain_bounds=domain_bounds)
         ox, oy, oz = origin
         dx, dy, dz = direction
@@ -2992,7 +3020,7 @@ class AnalysisApi:
             ray_count=0, seed=0, universe_depth=universe_depth, strict=strict,
             allow_exterior_void=allow_exterior_void, max_errors=max_errors,
             max_samples_per_signature=max_samples_per_signature,
-            max_crossings=0, sample_offset=sample_offset,
+            max_crossings=0, max_breakpoints=0, sample_offset=sample_offset,
             t_max=0.0, domain_bounds=domain_bounds,
             max_samples_per_curve=max_samples_per_curve)
         u_min, u_max, v_min, v_max = bounds
@@ -3074,8 +3102,10 @@ class AnalysisApi:
         intersection families and exhausted active-boundary test budgets are
         retained conservatively as whole curves. Check the independent
         ``critical_complete`` receipt before interpreting a clean critical
-        result. Critical findings also retain bounded samples of the exact
-        finite active boundary pieces used by the native classifier. The
+        pass. This receipt reports completion of the requested critical probes;
+        it does not certify ownership throughout every face of the slice or
+        along a retained curve piece. Critical findings also retain bounded
+        samples of finite active boundary pieces as contextual geometry. The
         independent ``max_critical_boundary_evidence`` cap limits only this
         visualization evidence; exhausting it does not make classification
         incomplete. ``occurrence_discovery="exhaustive"`` opts into bounded

@@ -1231,6 +1231,8 @@ def test_panel_diagnostic_boundaries_trace_retained_sampled_components():
     assert data["finding_index"][-1] == 0
     assert data["scope"][-1] == "critical"
     assert "#d32f2f" in data["color"]
+    assert data["color"][-1] == "#607d8b"
+    assert "context (extent unchecked)" in data["label"][-1]
     assert "#f9a825" in data["color"]
     assert all(xs[0] == xs[1] or ys[0] == ys[1]
                for xs, ys in zip(data["xs"], data["ys"]))
@@ -1683,7 +1685,7 @@ def test_bokeh_diagnostic_navigator_selection_and_focus_are_presentation_only(
     assert plot.selected_evidence_tile.data["left"] == [-0.1]
     assert plot.selected_evidence_boundary.data["xs"] == [[-0.1, 0.1]]
     assert plot.selected_evidence_boundary.data["label"] == [
-        "S3 · source/primary active boundary"]
+        "S3 · source/primary active boundary context (extent unchecked)"]
     assert plot.selected_component_outline.data["left"] == []
     assert plot.arrangement_completion.data["status"] == ["verified"]
     assert (plot.figure.x_range.start, plot.figure.x_range.end,
@@ -1728,7 +1730,7 @@ def test_selected_critical_evidence_projects_world_probe_into_arbitrary_plane():
     }
     assert data["boundary"]["xs"] == [[1.5, 2.5]]
     assert data["boundary"]["label"] == [
-        "S44 · source/connecting active boundary"]
+        "S44 · source/connecting active boundary context (extent unchecked)"]
 
 
 def test_selected_cell_overlay_uses_cached_cell_ids_without_resampling():

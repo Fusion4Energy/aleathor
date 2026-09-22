@@ -1647,20 +1647,27 @@ def _draw_grid_contours(ax, ids: np.ndarray, errors: Optional[np.ndarray],
 
 def _draw_error_lines(ax, error_lines, overlap_color: str, undefined_color: str,
                       contour_width: float, error_contour_style: str) -> None:
-    """Render analytical error line segments returned by the C slice checker."""
+    """Render error-line evidence, keeping unresolved samples separate."""
     from matplotlib.collections import LineCollection
     from matplotlib.patches import Arc
 
-    linestyle = '--' if error_contour_style == 'dashed' else '-'
+    linestyle = {'dashed': '--', 'dotted': ':', 'solid': '-'}.get(
+        error_contour_style, error_contour_style)
     lw = max(contour_width * 1.4, 1.2)
 
     overlap_segs = []
     undefined_segs = []
+    unresolved_segs = []
     arcs = []
 
     for seg in error_lines:
-        is_overlap = seg.get('type') == 'overlap'
-        color = overlap_color if is_overlap else undefined_color
+        kind = seg.get('type')
+        if kind not in ('overlap', 'gap', 'unresolved'):
+            continue
+        color = (overlap_color if kind == 'overlap' else
+                 '#f9a825' if kind == 'unresolved' else undefined_color)
+        target = (overlap_segs if kind == 'overlap' else
+                  unresolved_segs if kind == 'unresolved' else undefined_segs)
         ctype = seg.get('curve_type', 'none')
         t0 = float(seg.get('t_start', 0.0))
         t1 = float(seg.get('t_end', 0.0))
@@ -1670,7 +1677,7 @@ def _draw_error_lines(ax, error_lines, overlap_color: str, undefined_color: str,
             dx, dy = seg['direction']
             p0 = (px + dx * t0, py + dy * t0)
             p1 = (px + dx * t1, py + dy * t1)
-            (overlap_segs if is_overlap else undefined_segs).append((p0, p1))
+            target.append((p0, p1))
         elif ctype in ('circle', 'arc'):
             cx, cy = seg['center']
             r = float(seg['radius'])
@@ -1693,7 +1700,7 @@ def _draw_error_lines(ax, error_lines, overlap_color: str, undefined_color: str,
                 px, py = seg[key]
                 p0 = (px + dx * t0, py + dy * t0)
                 p1 = (px + dx * t1, py + dy * t1)
-                (overlap_segs if is_overlap else undefined_segs).append((p0, p1))
+                target.append((p0, p1))
         elif ctype == 'polygon':
             verts = seg.get('vertices', [])
             closed = seg.get('closed', False)
@@ -1705,13 +1712,16 @@ def _draw_error_lines(ax, error_lines, overlap_color: str, undefined_color: str,
                            min(int(np.ceil(t1)), edge_count)):
                 v0 = verts[k]
                 v1 = verts[(k + 1) % n]
-                (overlap_segs if is_overlap else undefined_segs).append((v0, v1))
+                target.append((v0, v1))
 
     if overlap_segs:
         ax.add_collection(LineCollection(overlap_segs, colors=overlap_color,
                                          linewidths=lw, linestyles=linestyle))
     if undefined_segs:
         ax.add_collection(LineCollection(undefined_segs, colors=undefined_color,
+                                         linewidths=lw, linestyles=linestyle))
+    if unresolved_segs:
+        ax.add_collection(LineCollection(unresolved_segs, colors='#f9a825',
                                          linewidths=lw, linestyles=linestyle))
     for arc in arcs:
         ax.add_patch(arc)
@@ -1871,16 +1881,13 @@ def plot_validation_components(ax, result, *, axis=None, value=None, origin=None
     return ax
 
 
-# Map validator error types to the two error-line kinds understood by
-# _draw_error_lines ('overlap' -> overlap_color, anything else -> undefined).
-# Ambiguous boundaries are warnings, not definite errors, so they are excluded
-# unless explicitly requested.
+# Only ownership findings can support gap/overlap overlays.  In particular,
+# incomplete samples and unexpected future event types must never turn into
+# apparent gaps.  Transition failures and ambiguous crossings are separate
+# diagnostics, not evidence that the adjacent region is unowned.
 _VALIDATION_LINE_KIND = {
     "overlap_after_crossing": "overlap",
     "undefined_after_crossing": "gap",
-    "missing_neighbor": "gap",
-    "non_adjacent_transition": "gap",
-    "ambiguous_boundary": None,
 }
 
 
@@ -1982,16 +1989,15 @@ def validation_error_lines(result, *, axis=None, value=None, origin=None,
                            include_ambiguous=False):
     """Reconstruct slice ``error_lines`` from geometry-validator events.
 
-    Converts the point events from :meth:`AnalysisApi.validate_slice` into the
-    same segment dictionaries produced by the C slice checker, so they can be
-    drawn by the normal error-line renderer. This makes the validator the
-    single source of truth for slice error overlays instead of separate
-    plotting-specific logic.
+    Connects retained validator witnesses for display. The resulting polylines
+    have ``evidence_scope='sampled'``: their intermediate points and endpoints
+    have not been verified as the full extent of a geometry error.
 
     Slice events carry curve provenance (``curve_index``, the curve parameter
     ``t``, and the slice-plane coordinate ``uv``). When present, events are
-    grouped by curve, ordered along the curve by ``t``, and split into segments
-    on parameter gaps -- a robust, curve-type-agnostic reconstruction. For
+    grouped by curve, ordered along the curve by ``t``, and split at other
+    event kinds and parameter gaps. This cannot detect an unexamined clean
+    section between retained witnesses. For
     results lacking that provenance (e.g. an older build), the function falls
     back to projecting ``crossing_point`` and chaining nearest neighbours.
 
@@ -2005,8 +2011,8 @@ def validation_error_lines(result, *, axis=None, value=None, origin=None,
         threshold: Max parameter (or distance, in the fallback) gap joined into
             one polyline. If ``None``, estimated from the sampling spacing.
         threshold_factor: Multiplier applied to the estimated spacing.
-        include_ambiguous: Include ``ambiguous_boundary`` events as undefined
-            lines (off by default; they are warnings, not definite errors).
+        include_ambiguous: Include ``ambiguous_boundary`` events as unresolved
+            lines (off by default). They are not gap findings.
 
     Returns:
         A list of error-line dicts compatible with the slice ``error_lines``
@@ -2017,51 +2023,82 @@ def validation_error_lines(result, *, axis=None, value=None, origin=None,
     errors = result.errors if hasattr(result, "errors") else result.get("errors", [])
 
     def kind_of(err):
-        k = _VALIDATION_LINE_KIND.get(err.get("type"), "gap")
-        if k is None:
-            return "gap" if include_ambiguous else None
-        return k
+        event_type = err.get("type")
+        if event_type == "ambiguous_boundary":
+            return "unresolved" if include_ambiguous else None
+        return _VALIDATION_LINE_KIND.get(event_type)
+
+    if not any(kind_of(event) is not None for event in errors):
+        return []
+
+    # An event without curve ordering cannot be placed within a witness run.
+    # Suppress reconstructed lines on its surface (or all lines if even the
+    # surface is unknown) rather than silently bridging unknown evidence.
+    unordered_blockers = [
+        event for event in errors
+        if kind_of(event) is None and
+        (event.get("curve_index") is None or event.get("uv") is None)]
+    if any(event.get("surface_id") is None for event in unordered_blockers):
+        return []
+    blocked_surfaces = {event["surface_id"] for event in unordered_blockers}
 
     # Prefer the curve-provenance path when slice events carry curve_index/uv.
-    has_provenance = any(e.get("curve_index") is not None and e.get("uv") is not None
-                         for e in errors)
+    has_provenance = any(
+        kind_of(e) is not None and e.get("curve_index") is not None and
+        e.get("uv") is not None for e in errors)
 
     error_lines = []
     if has_provenance:
-        # Group by (curve_index, component_index, kind); order by curve param t.
-        # curve_index maps 1:1 to a boundary curve, so surface_id/primitive_id
-        # are constant within a group and captured from the first event.
-        groups: Dict[Tuple[int, int, str], list] = {}
+        # Retain every event on each curve. Incomplete, clean, or otherwise
+        # unclassified evidence interrupts a sampled error run.
+        groups: Dict[Tuple[int, int], list] = {}
         meta: Dict[int, Tuple[Any, Any]] = {}
         for err in errors:
             kind = kind_of(err)
-            if kind is None or err.get("curve_index") is None or err.get("uv") is None:
+            if err.get("curve_index") is None or err.get("uv") is None:
                 continue
             ci = err["curve_index"]
-            key = (ci, err.get("component_index", 0), kind)
+            key = (ci, err.get("component_index", 0))
             uv = err["uv"]
             groups.setdefault(key, []).append((err.get("t", 0.0),
-                                               (float(uv[0]), float(uv[1]))))
+                                               (float(uv[0]), float(uv[1])), kind))
             meta.setdefault(ci, (err.get("surface_id"), err.get("primitive_id")))
-        for (ci, _comp, kind), items in groups.items():
+        for (ci, _comp), items in groups.items():
             items.sort(key=lambda it: it[0])
-            ts = [it[0] for it in items]
-            pts = [it[1] for it in items]
             surface_id, primitive_id = meta.get(ci, (None, None))
-            for run in _split_runs_by_t_gap(ts, pts, threshold, threshold_factor):
-                if len(run) < 2:
-                    continue
-                error_lines.append({
-                    "type": "overlap" if kind == "overlap" else "gap",
-                    "curve_type": "polygon",
-                    "vertices": run,
-                    "closed": False,
-                    "t_start": 0.0,
-                    "t_end": float(len(run) - 1),
-                    "surface_id": surface_id,
-                    "primitive_id": primitive_id,
-                    "curve_index": ci,
-                })
+            if surface_id in blocked_surfaces:
+                continue
+            runs = []
+            current_kind = None
+            current = []
+            for t, uv, kind in items:
+                if kind != current_kind or kind is None:
+                    if current:
+                        runs.append((current_kind, current))
+                    current = []
+                    current_kind = kind
+                if kind is not None:
+                    current.append((t, uv))
+            if current:
+                runs.append((current_kind, current))
+            for kind, samples in runs:
+                ts = [sample[0] for sample in samples]
+                pts = [sample[1] for sample in samples]
+                for run in _split_runs_by_t_gap(ts, pts, threshold, threshold_factor):
+                    if len(run) < 2:
+                        continue
+                    error_lines.append({
+                        "type": kind,
+                        "evidence_scope": "sampled",
+                        "curve_type": "polygon",
+                        "vertices": run,
+                        "closed": False,
+                        "t_start": 0.0,
+                        "t_end": float(len(run) - 1),
+                        "surface_id": surface_id,
+                        "primitive_id": primitive_id,
+                        "curve_index": ci,
+                    })
         return error_lines
 
     # Fallback: project crossing/sample points and chain nearest neighbours.
@@ -2080,6 +2117,8 @@ def validation_error_lines(result, *, axis=None, value=None, origin=None,
         groups2.setdefault((sid, kind), []).append(uv)
         prim2.setdefault(sid, err.get("primitive_id"))
     for (surface_id, kind), pts in groups2.items():
+        if surface_id in blocked_surfaces:
+            continue
         if len(pts) < 2:
             continue
         thr = threshold
@@ -2092,7 +2131,8 @@ def validation_error_lines(result, *, axis=None, value=None, origin=None,
             if len(poly) < 2:
                 continue
             error_lines.append({
-                "type": "overlap" if kind == "overlap" else "gap",
+                "type": kind,
+                "evidence_scope": "sampled",
                 "curve_type": "polygon",
                 "vertices": poly,
                 "closed": False,
@@ -2108,13 +2148,14 @@ def validation_error_lines(result, *, axis=None, value=None, origin=None,
 def plot_validation_error_lines(ax, result, *, axis=None, value=None,
                                 origin=None, normal=None, up=None,
                                 overlap_color="red", undefined_color="orange",
-                                contour_width=0.5, error_contour_style="solid",
+                                contour_width=0.5, error_contour_style="dotted",
                                 **kwargs):
     """Draw validator-derived slice error lines on existing axes.
 
     Convenience wrapper that runs :func:`validation_error_lines` and renders
-    the result with the standard error-line renderer. Extra keyword arguments
-    are forwarded to :func:`validation_error_lines`.
+    the sampled result as dotted lines. Their extents are inferred from witness
+    spacing, not verified intervals. Extra keyword arguments are forwarded to
+    :func:`validation_error_lines`.
     """
     if not HAS_MATPLOTLIB:
         raise ImportError("matplotlib is required for plotting")
