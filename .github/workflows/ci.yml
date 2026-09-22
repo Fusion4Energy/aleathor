@@ -72,7 +72,8 @@ jobs:
           cd /tmp
           python -c "import os, aleathor, pyalea; from importlib.resources import files; assert aleathor.HAS_NATIVE; assert pyalea.PARALLEL_MAX_THREADS >= 1; assert hasattr(pyalea, 'cluster_initialize') == (os.environ['USE_MPI'] == '1'); print(files('pyalea').joinpath('_build_info.json').read_text())"
           if [ "$USE_MPI" = "1" ]; then
-            mpiexec -n 2 python "$GITHUB_WORKSPACE/tests/cluster_mpi_smoke.py"
+            mpiexec --oversubscribe -n 2 \
+              python "$GITHUB_WORKSPACE/tests/cluster_mpi_smoke.py"
           fi
           python -m pytest "$GITHUB_WORKSPACE/csrc/libalea/bindings/python/tests/test_api.py"
 

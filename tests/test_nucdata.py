@@ -107,14 +107,14 @@ class TestXsDir:
         """Try to find an xsdir file. Skip test if not available."""
         import os
         paths = [
-            os.environ.get("DATAPATH", ""),
+            os.environ.get("ALEATHOR_DATAPATH", ""),
             os.path.expanduser("~/nuclear_data/xsdir"),
             "/opt/nuclear_data/xsdir",
         ]
         for p in paths:
             if p and os.path.exists(p):
                 return p
-        pytest.skip("No xsdir file found (set DATAPATH env var)")
+        pytest.skip("No xsdir file found (set ALEATHOR_DATAPATH env var)")
 
     def test_load(self, xsdir_path):
         xsdir = XsDir(xsdir_path)
@@ -158,9 +158,9 @@ class TestNuclide:
     @pytest.fixture
     def xsdir(self):
         import os
-        path = os.environ.get("DATAPATH", "")
+        path = os.environ.get("ALEATHOR_DATAPATH", "")
         if not path or not os.path.exists(path):
-            pytest.skip("No xsdir file found (set DATAPATH env var)")
+            pytest.skip("No xsdir file found (set ALEATHOR_DATAPATH env var)")
         return XsDir(path)
 
     @pytest.fixture
@@ -308,9 +308,9 @@ class TestNucMaterial:
     @pytest.fixture
     def xsdir(self):
         import os
-        path = os.environ.get("DATAPATH", "")
+        path = os.environ.get("ALEATHOR_DATAPATH", "")
         if not path or not os.path.exists(path):
-            pytest.skip("No xsdir file found (set DATAPATH env var)")
+            pytest.skip("No xsdir file found (set ALEATHOR_DATAPATH env var)")
         return XsDir(path)
 
     def test_create(self):
@@ -561,9 +561,9 @@ class TestMultigroup:
     @pytest.fixture
     def xsdir(self):
         import os
-        path = os.environ.get("DATAPATH", "")
+        path = os.environ.get("ALEATHOR_DATAPATH", "")
         if not path or not os.path.exists(path):
-            pytest.skip("No xsdir file found (set DATAPATH env var)")
+            pytest.skip("No xsdir file found (set ALEATHOR_DATAPATH env var)")
         return XsDir(path)
 
     def test_create(self):
@@ -879,9 +879,9 @@ class TestMaterialNumberDensities:
     @pytest.fixture
     def xsdir_path(self):
         import os
-        path = os.environ.get("DATAPATH", "")
+        path = os.environ.get("ALEATHOR_DATAPATH", "")
         if not path or not os.path.exists(path):
-            pytest.skip("No xsdir file found (set DATAPATH env var)")
+            pytest.skip("No xsdir file found (set ALEATHOR_DATAPATH env var)")
         return path
 
     def test_element_resolution_does_not_mutate_material(self, monkeypatch):
