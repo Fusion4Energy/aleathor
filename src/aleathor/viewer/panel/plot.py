@@ -27,6 +27,7 @@ from .presentation import (analytic_boundary_data, arrangement_completion_data, 
                            selected_cell_overlay_data,
                            selected_component_outline_data,
                            selected_critical_evidence_data, validation_data)
+from .presentation import verified_slice_data
 
 
 class BokehSlicePlot:
@@ -39,6 +40,9 @@ class BokehSlicePlot:
         self.ticker = None
         self.source = self.contours = self.validation = self.diagnostics = self.provisional = None
         self.diagnostic_boundaries = self.sampled_diagnostic_boundaries = None
+        self.verified_slice_lines = self.verified_slice_regions = None
+        self.verified_slice_boxes = None
+        self.verified_slice_renderers = []
         self.critical_diagnostics = None
         self.arrangement_completion = None
         self.selected_evidence_witness = self.selected_evidence_probe = None
@@ -161,6 +165,10 @@ return Number(offset.toPrecision(12)).toString();
             self.session.deep_diagnostic_report,
             self.session.deep_diagnostic_grid,
             self.session.diagnostic_finding_filter))
+        verified = verified_slice_data(self.session.verified_slice_report)
+        self.verified_slice_lines = ColumnDataSource(verified["lines"])
+        self.verified_slice_regions = ColumnDataSource(verified["regions"])
+        self.verified_slice_boxes = ColumnDataSource(verified["boxes"])
         self.critical_diagnostics = ColumnDataSource(critical_finding_data(
             self.session.transition_diagnostic_report,
             finding_filter=self.session.diagnostic_finding_filter))
@@ -281,6 +289,25 @@ return Number(offset.toPrecision(12)).toString();
             xs="xs", ys="ys", source=self.sampled_diagnostic_boundaries,
             line_color="color", line_width="width", line_alpha="alpha",
             line_dash="dotted")
+        verified_regions = self.figure.patches(
+            xs="xs", ys="ys", source=self.verified_slice_regions,
+            fill_color="color", fill_alpha=0.16,
+            line_color="color", line_alpha=0.6)
+        verified_boxes = self.figure.quad(
+            left="left", right="right", bottom="bottom", top="top",
+            source=self.verified_slice_boxes,
+            fill_color="color", fill_alpha=0.07,
+            line_color="color", line_alpha=0.7, line_dash="dashed")
+        self.figure.add_tools(HoverTool(
+            renderers=[verified_boxes], tooltips=[("Scan coverage", "@label")]))
+        verified_lines = self.figure.multi_line(
+            xs="xs", ys="ys", source=self.verified_slice_lines,
+            line_color="#d32f2f", line_width=2.5, line_dash="dotted")
+        self.verified_slice_renderers = [
+            verified_regions, verified_boxes, verified_lines]
+        self.figure.add_tools(HoverTool(
+            renderers=[verified_lines],
+            tooltips=[("Native boundary evidence", "@label")]))
         self.figure.add_tools(HoverTool(
             renderers=[self.sampled_boundary_renderer],
             tooltips=[("Sampled diagnostic outline", "@label")]))
@@ -366,6 +393,7 @@ return Number(offset.toPrecision(12)).toString();
             self.critical_diagnostic_renderer,
             self.selected_cell_overlay_renderer,
             *self.selected_evidence_renderers,
+            *self.verified_slice_renderers,
         ]
         self.diagnostic_context_renderers = [
             self.provisional_renderer, self.arrangement_completion_renderer,
@@ -950,6 +978,15 @@ state.frame = requestAnimationFrame(() => {
                 "navigation_token": [str(navigation_token or "")],
                 "operation": [str(operation)]}
 
+    def apply_verified_slice_report(self, report):
+        if self.verified_slice_lines is None:
+            return
+        data = verified_slice_data(report)
+        self.verified_slice_lines.data = data["lines"]
+        self.verified_slice_regions.data = data["regions"]
+        self.verified_slice_boxes.data = data["boxes"]
+        self.set_diagnostics_visible(self._diagnostics_visible)
+
     def apply_diagnostics(self, report, grid, deep_report=None, deep_grid=None,
                           transition_report=None, finding_filter="All"):
         """Update bounded-diagnostic overlays without resampling the image."""
@@ -1122,7 +1159,13 @@ state.frame = requestAnimationFrame(() => {
                         renderer.visible = (
                             self._diagnostics_visible and
                             (self._all_diagnostics_visible or
-                             renderer not in self.diagnostic_context_renderers))
+                             renderer not in self.diagnostic_context_renderers) and
+                            (self.session.verified_slice_report is None or
+                             renderer not in (
+                                 self.diagnostic_boundary_halo_renderer,
+                                 self.diagnostic_boundary_renderer,
+                                 self.sampled_boundary_halo_renderer,
+                                 self.sampled_boundary_renderer)))
 
         self._deliver(apply)
 

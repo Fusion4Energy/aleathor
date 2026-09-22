@@ -181,6 +181,8 @@ class SliceSession(param.Parameterized):
     diagnostic_domain_v_max = param.Number(default=10.0)
     diagnostic_export_filename = param.String(
         default="geometry_diagnostics.json")
+    verified_slice_export_filename = param.String(
+        default="geometry_verified_slice.json")
     diagnostic_checkpoint_filename = param.String(
         default="geometry_arrangement_checkpoint.json")
     diagnostic_checkpoint_autosave_seconds = param.Number(
@@ -221,6 +223,9 @@ class SliceSession(param.Parameterized):
     diagnostic_report = param.Parameter(default=None, precedence=-1)
     diagnostic_grid = param.Parameter(default=None, precedence=-1)
     transition_diagnostic_report = param.Parameter(default=None, precedence=-1)
+    verified_slice_report = param.Parameter(default=None, precedence=-1)
+    verified_slice_running = param.Boolean(default=False, precedence=-1)
+    verified_slice_status = param.String(default="No verified slice scan.", precedence=-1)
     diagnostic_critical_confirmation = param.Parameter(default=None, precedence=-1)
     deep_diagnostic_report = param.Parameter(default=None, precedence=-1)
     deep_diagnostic_grid = param.Parameter(default=None, precedence=-1)
@@ -275,6 +280,11 @@ class SliceSession(param.Parameterized):
         self._raw_result = None
         self._loading_draft = False
         self._diagnostic_dispatcher = None
+        self._verified_slice_scan = None
+        self._verified_slice_config = None
+        self._verified_slice_revision = None
+        self._verified_slice_generation = 0
+        self._verified_slice_attempted = set()
         self._diagnostic_generation = 0
         self._diagnostic_cancel_requested = False
         self._arrangement_run = None
@@ -321,6 +331,7 @@ class SliceSession(param.Parameterized):
         if self._closed:
             return
         self._closed = True
+        self.clear_verified_slice_scan()
         self._pending_navigation = None
         self.cancel_bounded_diagnostics(silent=True)
         if self._render_running:
@@ -771,6 +782,7 @@ class SliceSession(param.Parameterized):
         """Invalidate trust in rendered/diagnostic evidence after an edit."""
         if self._closed:
             return
+        self.clear_verified_slice_scan()
         self._pending_navigation = None
         self._diagnostic_generation += 1
         self._diagnostic_cancel_requested = True
@@ -1584,6 +1596,176 @@ class SliceSession(param.Parameterized):
     def set_diagnostic_dispatcher(self, dispatcher) -> None:
         """Install a document-thread delivery function owned by the Panel view."""
         self._diagnostic_dispatcher = dispatcher
+
+    def clear_verified_slice_scan(self) -> None:
+        """Discard a query and every page tied to its geometry and plane."""
+        self._verified_slice_generation += 1
+        self.verified_slice_running = False
+        scan, self._verified_slice_scan = self._verified_slice_scan, None
+        if scan is not None:
+            scan.close()
+        self._verified_slice_config = None
+        self._verified_slice_revision = None
+        self._verified_slice_attempted = set()
+        self.verified_slice_report = None
+        self.verified_slice_status = "No verified slice scan."
+
+    def export_verified_slice_report(self) -> None:
+        """Export retained native evidence with page and model identity."""
+        report = self.verified_slice_report
+        if report is None:
+            self.verified_slice_status = "Run a verified slice scan before export."
+            return
+        if (self._verified_slice_revision != self._current_geometry_revision() or
+                self._verified_slice_config != self.committed_config):
+            self.verified_slice_status = "Verified evidence is stale; scan again."
+            return
+        try:
+            filename = filename_with_suffix(
+                self.verified_slice_export_filename,
+                "geometry_verified_slice.json", ".json")
+            write_json(filename, _json_safe({
+                "schema": "aleathor.verified-slice-errors.v1",
+                "model": _diagnostic_model_identity(self.viewer.model),
+                "geometry_revision": self._verified_slice_revision,
+                "plane": {
+                    "axis": self._verified_slice_config.plane.axis,
+                    "value": self._verified_slice_config.plane.value,
+                    "origin": self._verified_slice_config.plane.origin,
+                    "normal": self._verified_slice_config.plane.normal,
+                    "up": self._verified_slice_config.plane.up,
+                },
+                "report": report,
+            }))
+        except (OSError, TypeError, ValueError) as exc:
+            self.verified_slice_status = (
+                "Verified evidence export failed: {}".format(exc))
+            return
+        self.verified_slice_status = (
+            "Verified evidence exported to {}.".format(filename))
+
+    def start_verified_slice_scan(self) -> None:
+        """Open a bounded query and schedule one independently reported page."""
+        if self.diagnostic_running or self._render_running:
+            self.verified_slice_status = "Wait for the current geometry operation."
+            return
+        config = self.committed_config
+        domain = self._diagnostic_required_domain(config)
+        if domain is None:
+            self.verified_slice_status = "Choose a required gap domain first."
+            return
+        self.clear_verified_slice_scan()
+        span = float(self.diagnostic_arrangement_tile_span)
+        columns = max(1, math.ceil((domain[1] - domain[0]) / span))
+        rows = max(1, math.ceil((domain[3] - domain[2]) / span))
+        if columns * rows > 4096:
+            self.verified_slice_status = (
+                "Required domain exceeds 4096 pages; increase tile span.")
+            return
+        plane = config.plane
+        kwargs = ({"axis": plane.axis, "value": plane.value}
+                  if plane.axis is not None else
+                  {"origin": plane.origin, "normal": plane.normal,
+                   "up": plane.up})
+        try:
+            scan = self.viewer.model.analysis.slice_error_scan(
+                required_bounds=domain, view_bounds=config.bounds,
+                tile_columns=columns, tile_rows=rows,
+                max_retained_records=20000, **kwargs)
+        except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
+            self.verified_slice_status = "Verified scan unavailable: {}".format(exc)
+            return
+        self._verified_slice_scan = scan
+        self._verified_slice_attempted = set()
+        self._verified_slice_config = config
+        self._verified_slice_revision = self._current_geometry_revision()
+        self.verified_slice_report = scan.report()
+        self.verified_slice_running = True
+        self.verified_slice_status = "Verified scan: 0/{} pages.".format(scan.page_count)
+        self._schedule_verified_slice_page()
+
+    def pause_verified_slice_scan(self) -> None:
+        self.verified_slice_running = False
+        if self._verified_slice_scan is not None:
+            self.verified_slice_status = "Verified scan paused; completed pages retained."
+
+    def resume_verified_slice_scan(self) -> None:
+        if self._verified_slice_scan is None:
+            self.start_verified_slice_scan()
+            return
+        if self.verified_slice_report["finished"]:
+            return
+        self._verified_slice_attempted.intersection_update(
+            self.verified_slice_report["completed_page_indices"])
+        self.verified_slice_running = True
+        self._schedule_verified_slice_page()
+
+    def _schedule_verified_slice_page(self) -> None:
+        if self._diagnostic_dispatcher is not None:
+            generation = self._verified_slice_generation
+            self._diagnostic_dispatcher(
+                lambda: self._run_verified_slice_page(generation))
+
+    def _run_verified_slice_page(self, generation=None) -> None:
+        """Process exactly one page; a native call can block until it returns."""
+        if generation is not None and generation != self._verified_slice_generation:
+            return
+        scan = self._verified_slice_scan
+        if scan is None or not self.verified_slice_running:
+            return
+        if (self._verified_slice_revision != self._current_geometry_revision() or
+                self._verified_slice_config != self.committed_config):
+            self.clear_verified_slice_scan()
+            self.verified_slice_status = "Verified scan cleared after geometry or view change."
+            return
+        index = next((i for i in range(scan.page_count)
+                      if i not in self._verified_slice_attempted), None)
+        if index is None:
+            self.verified_slice_running = False
+            if not scan.report()["finished"]:
+                self.verified_slice_status = (
+                    "Verified scan has failed pages; resume to retry them.")
+            return
+        self._verified_slice_attempted.add(index)
+        try:
+            scan.run_page(index)
+        except KeyboardInterrupt:
+            self.verified_slice_running = False
+            self.verified_slice_report = scan.report()
+            self.verified_slice_status = "Verified scan interrupted; resume to retry."
+            return
+        except Exception as exc:
+            self.verified_slice_report = scan.report()
+            self.verified_slice_status = (
+                "Verified page {} failed: {}; scanning other pages."
+                .format(index + 1, _worker_failure_text(exc)))
+            self._schedule_verified_slice_page()
+            return
+        report = scan.report()
+        self.verified_slice_report = report
+        self.verified_slice_status = (
+            "Verified scan: {}/{} pages; {} defect regions; {} display records omitted."
+            .format(len(report["completed_page_indices"]), scan.page_count,
+                    report["defect_region_count"],
+                    report["omitted_display_records"]))
+        if report["finished"]:
+            self.verified_slice_running = False
+            if report["certified_clean"]:
+                self.verified_slice_status = "Verified scan complete: no defects in required domain."
+            elif report["unresolved_page_count"]:
+                self.verified_slice_status = (
+                    "Verified scan complete with {} unresolved pages; no clean verdict."
+                    .format(report["unresolved_page_count"]))
+            else:
+                self.verified_slice_status = (
+                    "Verified scan complete: {} defect regions."
+                    .format(report["defect_region_count"]))
+        elif len(self._verified_slice_attempted) < scan.page_count:
+            self._schedule_verified_slice_page()
+        else:
+            self.verified_slice_running = False
+            self.verified_slice_status = (
+                "Verified scan has failed pages; resume to retry them.")
 
     def diagnostic_primary_action(self):
         """Describe the single next action in the guided 2D workflow."""

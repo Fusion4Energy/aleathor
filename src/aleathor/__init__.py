@@ -220,6 +220,7 @@ try:
         plot_validation_overlay,
         plot_validation_components,
         plot_validation_error_lines,
+        plot_slice_error_report,
         plot_transition_critical_findings,
         validation_error_lines,
         count_surfaces,
@@ -326,6 +327,7 @@ __all__ = [
     'plot_validation_overlay',
     'plot_validation_components',
     'plot_validation_error_lines',
+    'plot_slice_error_report',
     'plot_transition_critical_findings',
     'validation_error_lines',
     # Counting functions

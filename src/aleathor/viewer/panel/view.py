@@ -148,6 +148,8 @@ class PanelBokehView:
                      "deep_diagnostic_report", "deep_diagnostic_grid",
                      "transition_diagnostic_report",
                      "diagnostic_finding_filter"])
+        self._watch(self.vm, lambda _event: self.plot.apply_verified_slice_report(
+            self.vm.verified_slice_report), "verified_slice_report")
         # self.vm.param.watch(lambda event: self._set_catalog_detail(event.new), "catalog_detail_text")
         self._watch(self.vm, lambda _event: self.plot.sync_selection_markers(), "selection_revision")
         self._watch(self.vm, lambda _event: self.plot.sync_diagnostic_selection(),
@@ -414,6 +416,9 @@ if (root && !root.dataset.aleathorFullscreenListener) {
         self.vm.set_diagnostic_dispatcher(None)
 
     def _result_changed(self, event):
+        if (self.vm._verified_slice_scan is not None and
+                self.vm._verified_slice_config != self.vm.committed_config):
+            self.vm.clear_verified_slice_scan()
         self.plot.apply_result(
             event.new,
             reset_view=bool(self.vm._result_repositions_view),

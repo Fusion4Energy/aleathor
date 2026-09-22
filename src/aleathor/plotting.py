@@ -1282,7 +1282,8 @@ def plot_slice_filled(grid_result: Dict[str, Any],
                       overlay_vmax: Optional[float] = None,
                       overlay_label: Optional[str] = None,
                       contour_by: Optional[str] = 'cell',
-                      color_mapper: Optional[ColorMapper] = None) -> 'Axes':
+                      color_mapper: Optional[ColorMapper] = None,
+                      slice_error_report: Optional[Dict[str, Any]] = None) -> 'Axes':
     """Plot slice with grid-based contours (recommended approach).
 
     Contours are detected by finding boundaries between adjacent pixels with
@@ -1518,15 +1519,19 @@ def plot_slice_filled(grid_result: Dict[str, Any],
         _draw_grid_contours(ax, contour_ids, errors, n_horiz, n_vert,
                            h_min, h_max, v_min, v_max,
                            contour_color, contour_width, contour_style,
-                           show_errors and show_error_pixels,
+                           show_errors and show_error_pixels and
+                           slice_error_report is None,
                            overlap_color, undefined_color,
                            undefined_fill_color,
                            error_contour_style)
 
-    if show_errors and show_error_lines and 'error_lines' in grid_result:
+    if (show_errors and show_error_lines and slice_error_report is None and
+            'error_lines' in grid_result):
         _draw_error_lines(ax, grid_result['error_lines'],
                           overlap_color, undefined_color,
                           contour_width, error_contour_style)
+    if show_error_lines and slice_error_report is not None:
+        plot_slice_error_report(ax, slice_error_report)
 
     ax.set_xlim(h_min, h_max)
     ax.set_ylim(v_min, v_max)
@@ -1539,6 +1544,44 @@ def plot_slice_filled(grid_result: Dict[str, Any],
     if ylabel:
         ax.set_ylabel(ylabel)
 
+    return ax
+
+
+def plot_slice_error_report(ax, report, *, maximum_lines=20000,
+                            show_regions=True, show_unresolved=True):
+    """Draw retained verified intervals and the page's unresolved coverage."""
+    from matplotlib.collections import LineCollection
+    from matplotlib.patches import Polygon, Rectangle
+    from .slice_errors import slice_error_overlay
+
+    overlay = slice_error_overlay(report, maximum_lines=maximum_lines)
+    if show_regions:
+        for region in overlay["regions"]:
+            if region["kind"] not in ("gap", "overlap"):
+                continue
+            ax.add_patch(Polygon(
+                region["polygon_uv"], closed=True,
+                facecolor="#d32f2f" if region["kind"] == "gap" else "#8e24aa",
+                edgecolor="none", alpha=0.14, zorder=5))
+    if show_unresolved:
+        for item in overlay["unresolved"]:
+            lo, hi = item["uv_min"], item["uv_max"]
+            ax.add_patch(Rectangle(
+                lo, hi[0] - lo[0], hi[1] - lo[1],
+                facecolor="#f9a825", edgecolor="#f9a825",
+                hatch="//", alpha=0.16, zorder=6))
+        for item in overlay["pending"]:
+            lo, hi = item["uv_min"], item["uv_max"]
+            ax.add_patch(Rectangle(
+                lo, hi[0] - lo[0], hi[1] - lo[1],
+                facecolor="none", edgecolor="#78909c",
+                linestyle="dashed", linewidth=1.0, zorder=6))
+    lines = [(item["uv_start"], item["uv_end"])
+             for item in overlay["lines"]]
+    if lines:
+        ax.add_collection(LineCollection(
+            lines, colors="#d32f2f", linewidths=2.2,
+            linestyles="dotted", zorder=7))
     return ax
 
 

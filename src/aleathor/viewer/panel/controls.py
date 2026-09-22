@@ -262,6 +262,36 @@ class SliceControls:
         run = pn.widgets.Button(
             label=action["label"], color="warning", width=190,
             disabled=action["disabled"])
+        verified_run = pn.widgets.Button(label="Verify native boundaries", width=190)
+        verified_clear = pn.widgets.Button(label="Clear native scan", width=135)
+        verified_export = pn.widgets.Button(
+            label="Export native evidence", width=160)
+        verified_status = pn.pane.Markdown(
+            vm.verified_slice_status, sizing_mode="stretch_width", min_width=180)
+        def verified_action(_event):
+            if vm.verified_slice_running:
+                vm.pause_verified_slice_scan()
+            elif vm.verified_slice_report is not None:
+                vm.resume_verified_slice_scan()
+            else:
+                vm.start_verified_slice_scan()
+        verified_run.on_click(verified_action)
+        verified_clear.on_click(lambda _event: vm.clear_verified_slice_scan())
+        verified_export.on_click(
+            lambda _event: vm.export_verified_slice_report())
+        def update_verified_controls(_event=None):
+            report = vm.verified_slice_report
+            verified_run.label = (
+                "Pause native scan" if vm.verified_slice_running else
+                "Resume native scan" if report is not None and not report["finished"]
+                else "Verify native boundaries")
+            verified_clear.disabled = report is None
+            verified_export.disabled = report is None
+            verified_status.object = vm.verified_slice_status
+        self._watch(vm, update_verified_controls,
+                    ["verified_slice_report", "verified_slice_running",
+                     "verified_slice_status"])
+        update_verified_controls()
         deep = pn.widgets.Button(label="Deep scan selected component", disabled=True)
         recheck = pn.widgets.Button(label="Recheck selected boundary", disabled=True)
         verify_area = pn.widgets.Button(label="Verify this area", disabled=True)
@@ -917,6 +947,7 @@ if (navigator.clipboard && window.isSecureContext) {
             css_classes=["aleathor-issues-body"])
         header = pn.FlexBox(
             expanded, header_status, run, cancel, previous, next_result,
+            verified_run, verified_clear, verified_export, verified_status,
             show_on_plot, show_unchecked, show_all_evidence,
             flex_wrap="wrap", gap="6px", align_items="center",
             css_classes=["aleathor-issues-header"], sizing_mode="stretch_width")

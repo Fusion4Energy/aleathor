@@ -21,10 +21,54 @@ from ...diagnostics import (critical_evidence_identity,
                             critical_family_identity,
                             slice_diagnostic_certification)
 from ...colors import CONTINUOUS_COLOR_STOPS, is_continuous_color_by, normalize_color_by
+from ...slice_errors import slice_error_overlay
 from ..plane import SlicePlane
 
 
 LEGEND_PAGE_SIZE = 50
+
+
+def verified_slice_data(report):
+    """Make separate Bokeh sources for native verified and unresolved evidence."""
+    lines = {"xs": [], "ys": [], "label": []}
+    regions = {"xs": [], "ys": [], "color": [], "label": []}
+    boxes = {"left": [], "right": [], "bottom": [], "top": [],
+             "color": [], "label": []}
+    if report is None:
+        return {"lines": lines, "regions": regions, "boxes": boxes}
+    overlay = slice_error_overlay(report)
+    for item in overlay["lines"]:
+        start, end = item["uv_start"], item["uv_end"]
+        lines["xs"].append([start[0], end[0]])
+        lines["ys"].append([start[1], end[1]])
+        lines["label"].append(
+            "Verified {} boundary · surface {} · page {}".format(
+                item["kind"], item["surface_id"], item["page_index"] + 1))
+    for item in overlay["regions"]:
+        if item["kind"] not in ("gap", "overlap"):
+            continue
+        polygon = item["polygon_uv"]
+        regions["xs"].append([point[0] for point in polygon])
+        regions["ys"].append([point[1] for point in polygon])
+        regions["color"].append(
+            "#d32f2f" if item["kind"] == "gap" else "#8e24aa")
+        regions["label"].append(
+            "Verified {} region · page {}".format(
+                item["kind"], item["page_index"] + 1))
+    for kind in ("unresolved", "pending"):
+        for item in overlay[kind]:
+            lo, hi = item["uv_min"], item["uv_max"]
+            boxes["left"].append(lo[0])
+            boxes["right"].append(hi[0])
+            boxes["bottom"].append(lo[1])
+            boxes["top"].append(hi[1])
+            boxes["color"].append(
+                "#f9a825" if kind == "unresolved" else "#78909c")
+            boxes["label"].append(
+                "{} page {}: {}".format(
+                    kind.capitalize(), item["page_index"] + 1,
+                    item.get("reason", kind)))
+    return {"lines": lines, "regions": regions, "boxes": boxes}
 
 
 def _visible_diagnostic_component(component):

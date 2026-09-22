@@ -2428,6 +2428,39 @@ class AnalysisApi:
     def __init__(self, model: 'Model'):
         self._model = model
 
+    def slice_error_scan(
+            self, *, required_bounds,
+            view_bounds=None, axis=None, value=None,
+            origin=None, normal=None, up=None,
+            tile_columns=1, tile_rows=1, options=None,
+            max_index_bytes=0, max_pages=4096,
+            max_retained_records=20000):
+        """Open a reusable native query over an explicit required U/V domain.
+
+        Each page is independently classified. The returned scan retains page
+        receipts and bounded presentation records for progressive consumers.
+        """
+        from .slice_errors import SliceErrorScan
+
+        if axis is not None:
+            if origin is not None or normal is not None or up is not None:
+                raise ValueError("choose an axis or an arbitrary slice plane")
+            if axis not in ("x", "y", "z") or value is None:
+                raise ValueError("axis must be x, y, or z with a value")
+            origin, normal, up = self._axis_plane(axis, float(value))
+        elif origin is None or normal is None:
+            raise ValueError("origin and normal are required for an arbitrary plane")
+        elif up is None:
+            up = (0.0, 0.0, 1.0)
+        self._model._ensure_query_caches()
+        return SliceErrorScan(
+            self._model._sys, origin, normal, up,
+            view_bounds if view_bounds is not None else required_bounds,
+            required_bounds, tile_columns=tile_columns, tile_rows=tile_rows,
+            options=options, max_index_bytes=max_index_bytes,
+            max_pages=max_pages,
+            max_retained_records=max_retained_records)
+
     def coverage_grid(
             self, *, axis: Optional[str] = None,
             value: Optional[float] = None,
