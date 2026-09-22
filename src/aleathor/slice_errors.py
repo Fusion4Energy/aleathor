@@ -256,7 +256,6 @@ def slice_error_overlay(report: Dict[str, Any],
                         core_lo[1] < v < core_hi[1]):
                     arcs.append((start, end))
             if not arcs:
-                omitted_lines += 1
                 continue
             def point(theta):
                 u = center_u + radius * cos(theta)

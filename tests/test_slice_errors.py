@@ -129,6 +129,45 @@ def test_crossing_spheres_draw_overlap_and_gap_arcs_separately():
     assert all(line["drawing_error"] < 0.002 for line in overlay["lines"])
 
 
+def test_plane_sphere_pair_draws_split_verified_boundaries():
+    model = ath.Model("mixed plane and sphere")
+    model.add_cell(region=-ath.XPlane(0), material=0)
+    model.add_cell(region=-ath.Sphere(0, 0, 0, radius=0.6), material=0)
+    with model.analysis.slice_error_scan(
+            axis="z", value=0, required_bounds=(-1, 1, -1, 1)) as scan:
+        scan.run_page(0)
+        report = scan.report()
+    assert report["scope_classified"]
+    assert report["defect_circle_count"] == 2
+    page, = report["pages"]
+    assert len(page["intervals"]) == 3
+    overlay = slice_error_overlay(report, max_circle_error=0.001)
+    assert not overlay["omitted_lines"]
+    assert {line["kind"] for line in overlay["lines"]} == {"gap", "overlap"}
+    assert any(line["scope"] == "verified_interval"
+               for line in overlay["lines"])
+    assert any(line["scope"] == "verified_circle_drawing"
+               for line in overlay["lines"])
+
+
+def test_off_page_arc_does_not_count_as_omitted_drawing():
+    model = ath.Model("circle clipped by page")
+    model.add_cell(region=-ath.XPlane(0.4), material=0)
+    model.add_cell(region=-ath.Sphere(0, 0, 0, radius=0.6), material=0)
+    with model.analysis.slice_error_scan(
+            axis="z", value=0,
+            required_bounds=(-0.8, 0.2, -1, 1)) as scan:
+        scan.run_page(0)
+        report = scan.report()
+    assert report["scope_classified"]
+    page, = report["pages"]
+    assert len(page["intervals"]) == 0
+    assert len(page["circles"]) == 2
+    overlay = slice_error_overlay(report, max_circle_error=0.001)
+    assert overlay["lines"]
+    assert not overlay["omitted_lines"]
+
+
 def test_matplotlib_draws_each_verified_interval_without_joining():
     model = _halfspace_model()
     with model.analysis.slice_error_scan(
