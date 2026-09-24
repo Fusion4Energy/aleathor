@@ -294,6 +294,22 @@ def test_panel_session_pages_pause_resume_and_invalidate(tmp_path):
     session.close()
 
 
+def test_verified_slice_status_reports_boundary_evidence():
+    from aleathor.viewer.panel.session import _verified_slice_evidence_text
+
+    report = {
+        "defect_interval_count": 3,
+        "defect_circle_count": 5,
+        "defect_region_count": 0,
+        "confirmed_gap_witness_count": 4,
+        "confirmed_overlap_witness_count": 2,
+    }
+
+    assert _verified_slice_evidence_text(report) == (
+        "3 line intervals, 5 circle arcs, 0 area regions, "
+        "6 confirmed points")
+
+
 def test_panel_continues_after_failed_page_and_retries_it(monkeypatch):
     from aleathor.viewer import SliceViewer
     from aleathor.viewer.panel.session import SliceSession

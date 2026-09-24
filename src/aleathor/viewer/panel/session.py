@@ -68,6 +68,18 @@ def _worker_failure_text(error: Exception) -> str:
     return detail or type(error).__name__
 
 
+def _verified_slice_evidence_text(report) -> str:
+    """Describe every native defect representation without double-counting it."""
+    intervals = int(report.get("defect_interval_count", 0))
+    circles = int(report.get("defect_circle_count", 0))
+    regions = int(report.get("defect_region_count", 0))
+    witnesses = (int(report.get("confirmed_gap_witness_count", 0)) +
+                 int(report.get("confirmed_overlap_witness_count", 0)))
+    return ("{} line intervals, {} circle arcs, {} area regions, "
+            "{} confirmed points".format(
+                intervals, circles, regions, witnesses))
+
+
 class SliceSession(param.Parameterized):
     """Editable draft, committed configuration, and runtime state for one slice viewer."""
 
@@ -1748,9 +1760,10 @@ class SliceSession(param.Parameterized):
         report = scan.report()
         self.verified_slice_report = report
         self.verified_slice_status = (
-            "Verified scan: {}/{} pages; {} defect regions; {} display records omitted."
+            "Verified scan: {}/{} pages; evidence so far: {}; "
+            "{} display records omitted."
             .format(len(report["completed_page_indices"]), scan.page_count,
-                    report["defect_region_count"],
+                    _verified_slice_evidence_text(report),
                     report["omitted_display_records"]))
         if report["finished"]:
             self.verified_slice_running = False
@@ -1762,8 +1775,8 @@ class SliceSession(param.Parameterized):
                     .format(report["unresolved_page_count"]))
             else:
                 self.verified_slice_status = (
-                    "Verified scan complete: {} defect regions."
-                    .format(report["defect_region_count"]))
+                    "Verified scan complete: defects found — {}."
+                    .format(_verified_slice_evidence_text(report)))
         elif len(self._verified_slice_attempted) < scan.page_count:
             self._schedule_verified_slice_page()
         else:
