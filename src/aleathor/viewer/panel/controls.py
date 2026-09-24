@@ -843,6 +843,9 @@ if (navigator.clipboard && window.isSecureContext) {
             _number_widget(vm, "diagnostic_critical_tile_span", "Maximum critical tile span"),
             _number_widget(vm, "diagnostic_arrangement_tile_span", "Full-view arrangement page span"),
             _number_widget(
+                vm, "diagnostic_relative_distance_tolerance",
+                "Close-crossing report threshold"),
+            _number_widget(
                 vm, "diagnostic_arrangement_batches",
                 "Saved run limit (0 = continuous)"),
             _number_widget(vm, "diagnostic_arrangement_subdivision_depth", "Full-view subdivision depth"),

@@ -2434,11 +2434,17 @@ class AnalysisApi:
             origin=None, normal=None, up=None,
             tile_columns=1, tile_rows=1, options=None,
             max_index_bytes=0, max_pages=4096,
-            max_retained_records=20000):
+            max_retained_records=20000, workers=0,
+            max_parallel_scratch_bytes=0):
         """Open a reusable native query over an explicit required U/V domain.
 
         Each page is independently classified. The returned scan retains page
         receipts and bounded presentation records for progressive consumers.
+        ``options["critical_relative_distance_tolerance"]`` records nearby
+        candidate crossings below its relative threshold. Its native default
+        is 1e-6. Proximity does not reject a representable thin region and is
+        independent of primitive deduplication. The transport crossing policy
+        planned for this setting is not yet implemented.
         """
         from .slice_errors import SliceErrorScan
 
@@ -2459,7 +2465,9 @@ class AnalysisApi:
             required_bounds, tile_columns=tile_columns, tile_rows=tile_rows,
             options=options, max_index_bytes=max_index_bytes,
             max_pages=max_pages,
-            max_retained_records=max_retained_records)
+            max_retained_records=max_retained_records,
+            workers=workers,
+            max_parallel_scratch_bytes=max_parallel_scratch_bytes)
 
     def coverage_grid(
             self, *, axis: Optional[str] = None,

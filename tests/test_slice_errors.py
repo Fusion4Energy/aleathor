@@ -42,8 +42,13 @@ def test_native_pages_keep_pending_and_verified_segments_separate():
     assert len(overlay["regions"]) == 1
     assert not overlay["pending"]
     assert overlay["lines"][0]["scope"] == "verified_interval"
+    assert overlay["witnesses"]
+    assert all(item["scope"] == "verified_point"
+               for item in overlay["witnesses"])
     data = verified_slice_data(final)
     assert len(data["lines"]["xs"]) == 1
+    assert data["witnesses"]["x"]
+    assert set(data["witnesses"]["marker"]) == {"x"}
     assert not data["boxes"]["left"]
 
 
@@ -58,7 +63,61 @@ def test_unsupported_page_remains_unresolved_and_is_not_clean():
     assert not report["scope_classified"]
     assert report["unresolved_page_count"] == 1
     assert not report["certified_clean"]
-    assert slice_error_overlay(report)["unresolved"]
+    overlay = slice_error_overlay(report)
+    assert overlay["unresolved"]
+    assert overlay["unclassified"]
+
+
+def test_localized_numerical_regions_preserve_source_and_page_scope():
+    report = {
+        "query_id": "numerical-localization",
+        "pages": [{
+            "receipt": {
+                "query_id": "numerical-localization", "page_index": 0,
+                "core_uv_min": (-1.0, -1.0),
+                "core_uv_max": (1.0, 1.0),
+            },
+            "intervals": [], "circles": [],
+            "regions": [{
+                "kind": "unresolved", "uv_min": (0.1, -0.4),
+                "uv_max": (0.2, 0.6), "uv_min_uncertainty": (1e-12, 1e-12),
+                "uv_max_uncertainty": (1e-12, 1e-12),
+                "polygon_uv": [], "owner_cell_ids": [],
+                "numerical_cause": "unrepresentable_probes",
+                "source_cell_id": 1310, "source_surface_id": 1313,
+                "source_primitive_id": 17, "source_occurrence_key": 42,
+                "source_universe_occurrence_key": 7,
+            }],
+            "unresolved": [{
+                "uv_min": (-1.0, -1.0), "uv_max": (1.0, 1.0),
+                "reason": "numerical_unresolved",
+            }],
+        }],
+        "completed_page_indices": [0], "page_count": 1,
+    }
+    overlay = slice_error_overlay(report)
+    localized, = overlay["unresolved"]
+    page_scope, = overlay["unclassified"]
+    assert localized["scope"] == "localized_numerical"
+    assert localized["reason"] == "unrepresentable_probes"
+    assert localized["source_cell_id"] == 1310
+    assert localized["source_surface_id"] == 1313
+    assert localized["source_occurrence_key"] == 42
+    assert localized["uv_min"] == (0.1, -0.4)
+    assert page_scope["scope"] == "unclassified_page"
+    assert page_scope["uv_min"] == (-1.0, -1.0)
+
+    data = verified_slice_data(report)
+    assert data["boxes"]["left"] == [0.1, -1.0]
+    assert data["boxes"]["fill_alpha"] == [0.12, 0.0]
+    assert "cell 1310" in data["boxes"]["label"][0]
+
+    figure, ax = plt.subplots()
+    ath.plot_slice_error_report(ax, report)
+    assert len(ax.patches) == 2
+    assert ax.patches[0].get_facecolor()[3] > 0
+    assert ax.patches[1].get_facecolor()[3] == 0
+    plt.close(figure)
 
 
 def test_isolated_sphere_draws_verified_circle_with_bounded_error():
@@ -179,6 +238,7 @@ def test_matplotlib_draws_each_verified_interval_without_joining():
     figure, ax = plt.subplots()
     ath.plot_slice_error_report(ax, report)
     segments = [segment for collection in ax.collections
+                if hasattr(collection, "get_segments")
                 for segment in collection.get_segments()]
     assert len(segments) == 1
     assert tuple(segments[0][0]) == tuple(
@@ -327,3 +387,146 @@ def test_failed_rerun_removes_previous_completion():
         assert not report["finished"]
         assert not report["certified_clean"]
         assert report["failed_pages"] == {0: "rerun failed"}
+
+
+def test_unresolved_regions_are_not_reported_as_confirmed_defects():
+    class Query:
+        page_count = 1
+
+        def run_page(self, index):
+            return {
+                "receipt": {"query_id": 21, "geometry_generation": 4,
+                            "page_index": index,
+                            "requested_work_complete": True,
+                            "scope_classified": False,
+                            "output_complete": True, "region_count": 1},
+                "intervals": [], "circles": [],
+                "regions": [{"kind": "unresolved"}],
+                "unresolved": [{"reason": "numerical_unresolved"}],
+                "context_findings": []}
+
+        def close(self):
+            pass
+
+    class System:
+        def slice_error_query(self, *args, **kwargs):
+            return Query()
+
+    with SliceErrorScan(
+            System(), (0, 0, 0), (0, 0, 1), (0, 1, 0),
+            (-1, 1, -1, 1), (-1, 1, -1, 1),
+            max_retained_records=0) as scan:
+        scan.run_page(0)
+        report = scan.report()
+    assert report["defect_region_count"] == 0
+    assert report["unresolved_region_count"] == 1
+    assert not report["certified_clean"]
+    assert report["omitted_display_records"] == 1
+
+
+def test_page_batch_preserves_order_and_reports_bounded_parallel_work():
+    def page(index):
+        return {
+            "receipt": {"query_id": 23, "geometry_generation": 5,
+                        "boundary_analysis_policy_version": 4,
+                        "close_crossing_relative_tolerance": 1e-6,
+                        "symbolic_one_sided_intervals": index + 1,
+                        "confirmation_attempt_count": index + 2,
+                        "interior_probe_count": 9,
+                        "confirmation_failure_count": int(index == 0),
+                        "confirmed_gap_witness_count": int(index == 1),
+                        "confirmed_overlap_witness_count": int(index == 3),
+                        "confirmation_seconds": 0.01 * (index + 1),
+                        "elapsed_seconds": 0.1 * (index + 1),
+                        "page_index": index,
+                        "requested_work_complete": True,
+                        "scope_classified": True,
+                        "output_complete": True, "region_count": 0},
+            "intervals": [], "circles": [], "regions": [],
+            "unresolved": [], "context_findings": [],
+            "witnesses": ([{"kind": "gap", "uv": (0.0, 0.0)}]
+                          if index == 1 else
+                          [{"kind": "overlap", "uv": (0.0, 0.0)}]
+                          if index == 3 else [])}
+
+    class Query:
+        page_count = 4
+
+        def run_pages(self, indices, *, workers,
+                      max_parallel_scratch_bytes):
+            assert indices == [3, 1, 0]
+            assert workers == 4
+            assert max_parallel_scratch_bytes == 64 * 1024 * 1024
+            return {
+                "pages": [page(index) for index in indices],
+                "stats": {
+                    "page_count": 3, "completed_page_count": 3,
+                    "requested_workers": 4, "actual_workers": 2,
+                    "reserved_scratch_bytes_per_worker": 8 * 1024 * 1024,
+                    "reserved_parallel_scratch_bytes": 16 * 1024 * 1024,
+                }}
+
+        def close(self):
+            pass
+
+    class System:
+        def slice_error_query(self, *args, **kwargs):
+            return Query()
+
+    with SliceErrorScan(
+            System(), (0, 0, 0), (0, 0, 1), (0, 1, 0),
+            (-1, 1, -1, 1), (-1, 1, -1, 1), tile_columns=4,
+            workers=4,
+            max_parallel_scratch_bytes=64 * 1024 * 1024) as scan:
+        batch = scan.run_pages([3, 1, 0])
+        assert [item["receipt"]["page_index"]
+                for item in batch["pages"]] == [3, 1, 0]
+        report = scan.report()
+    assert report["completed_page_indices"] == [0, 1, 3]
+    assert report["parallel_batch_count"] == 1
+    assert report["peak_parallel_workers"] == 2
+    assert report["peak_parallel_scratch_bytes"] == 16 * 1024 * 1024
+    assert report["last_batch_stats"] == batch["stats"]
+    assert report["close_crossing_observations"] == 0
+    assert report["symbolic_one_sided_intervals"] == 7
+    assert report["boundary_analysis_policy_version"] == 4
+    assert report["close_crossing_relative_tolerance"] == 1e-6
+    assert report["numerical_unrepresentable_probe_intervals"] == 0
+    assert report["confirmed_gap_witness_count"] == 1
+    assert report["confirmed_overlap_witness_count"] == 1
+    assert report["confirmation_attempt_count"] == 10
+    assert report["interior_probe_count"] == 27
+    assert report["confirmation_failure_count"] == 1
+    assert report["confirmation_seconds"] == pytest.approx(0.07)
+    assert report["page_elapsed_seconds"] == pytest.approx(0.7)
+
+
+def test_page_batch_falls_back_to_serial_for_older_pyalea():
+    class Query:
+        page_count = 2
+
+        def run_page(self, index):
+            return {
+                "receipt": {"query_id": 29, "geometry_generation": 6,
+                            "page_index": index,
+                            "requested_work_complete": True,
+                            "scope_classified": True,
+                            "output_complete": True, "region_count": 0},
+                "intervals": [], "circles": [], "regions": [],
+                "unresolved": [], "context_findings": []}
+
+        def close(self):
+            pass
+
+    class System:
+        def slice_error_query(self, *args, **kwargs):
+            return Query()
+
+    with SliceErrorScan(
+            System(), (0, 0, 0), (0, 0, 1), (0, 1, 0),
+            (-1, 1, -1, 1), (-1, 1, -1, 1), tile_columns=2) as scan:
+        batch = scan.run_pages([0, 1])
+        assert batch["stats"]["actual_workers"] == 1
+        assert scan.report()["finished"]
+        with pytest.raises(ValueError, match="unique"):
+            scan.run_pages([0, 0])

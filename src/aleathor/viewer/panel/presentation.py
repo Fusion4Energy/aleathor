@@ -32,10 +32,13 @@ def verified_slice_data(report):
     """Make separate Bokeh sources for native verified and unresolved evidence."""
     lines = {"xs": [], "ys": [], "label": []}
     regions = {"xs": [], "ys": [], "color": [], "label": []}
+    witnesses = {"x": [], "y": [], "color": [], "marker": [], "label": []}
     boxes = {"left": [], "right": [], "bottom": [], "top": [],
-             "color": [], "label": []}
+             "color": [], "fill_alpha": [], "line_alpha": [],
+             "line_dash": [], "label": []}
     if report is None:
-        return {"lines": lines, "regions": regions, "boxes": boxes}
+        return {"lines": lines, "regions": regions,
+                "witnesses": witnesses, "boxes": boxes}
     overlay = slice_error_overlay(report)
     for item in overlay["lines"]:
         start, end = item["uv_start"], item["uv_end"]
@@ -55,7 +58,21 @@ def verified_slice_data(report):
         regions["label"].append(
             "Verified {} region · page {}".format(
                 item["kind"], item["page_index"] + 1))
-    for kind in ("unresolved", "pending"):
+    for item in overlay["witnesses"]:
+        witnesses["x"].append(item["uv"][0])
+        witnesses["y"].append(item["uv"][1])
+        witnesses["color"].append(
+            "#d32f2f" if item["kind"] == "gap" else "#8e24aa")
+        witnesses["marker"].append(
+            "x" if item["kind"] == "gap" else "diamond")
+        owner_ids = [str(owner.get("cell_id", 0))
+                     for owner in item.get("owners", ())]
+        owner_text = (" · cells " + ", ".join(owner_ids)) if owner_ids else ""
+        witnesses["label"].append(
+            "Verified {} point · depth {}{} · page {}".format(
+                item["kind"], item.get("target_depth", -1), owner_text,
+                item["page_index"] + 1))
+    for kind in ("unresolved", "unclassified", "pending"):
         for item in overlay[kind]:
             lo, hi = item["uv_min"], item["uv_max"]
             boxes["left"].append(lo[0])
@@ -63,12 +80,26 @@ def verified_slice_data(report):
             boxes["bottom"].append(lo[1])
             boxes["top"].append(hi[1])
             boxes["color"].append(
-                "#f9a825" if kind == "unresolved" else "#78909c")
+                "#78909c" if kind == "pending" else "#f9a825")
+            boxes["fill_alpha"].append(
+                0.12 if kind == "unresolved" else 0.0)
+            boxes["line_alpha"].append(0.8 if kind == "unresolved" else 0.7)
+            boxes["line_dash"].append(
+                "dashed" if kind == "pending" else
+                "dotted" if kind == "unclassified" else "solid")
+            source = ""
+            if item.get("scope") == "localized_numerical":
+                source = " · cell {} · surface {} · occurrence {}".format(
+                    item.get("source_cell_id", 0),
+                    item.get("source_surface_id", 0),
+                    item.get("source_occurrence_key", 0))
             boxes["label"].append(
-                "{} page {}: {}".format(
+                "{} page {}: {}{}".format(
+                    "Unclassified" if kind == "unclassified" else
                     kind.capitalize(), item["page_index"] + 1,
-                    item.get("reason", kind)))
-    return {"lines": lines, "regions": regions, "boxes": boxes}
+                    item.get("reason", kind), source))
+    return {"lines": lines, "regions": regions,
+            "witnesses": witnesses, "boxes": boxes}
 
 
 def _visible_diagnostic_component(component):

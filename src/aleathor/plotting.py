@@ -1570,6 +1570,12 @@ def plot_slice_error_report(ax, report, *, maximum_lines=20000,
                 lo, hi[0] - lo[0], hi[1] - lo[1],
                 facecolor="#f9a825", edgecolor="#f9a825",
                 hatch="//", alpha=0.16, zorder=6))
+        for item in overlay["unclassified"]:
+            lo, hi = item["uv_min"], item["uv_max"]
+            ax.add_patch(Rectangle(
+                lo, hi[0] - lo[0], hi[1] - lo[1],
+                facecolor="none", edgecolor="#f9a825",
+                linestyle="dotted", linewidth=1.4, zorder=6))
         for item in overlay["pending"]:
             lo, hi = item["uv_min"], item["uv_max"]
             ax.add_patch(Rectangle(
@@ -1582,6 +1588,17 @@ def plot_slice_error_report(ax, report, *, maximum_lines=20000,
         ax.add_collection(LineCollection(
             lines, colors="#d32f2f", linewidths=2.2,
             linestyles="dotted", zorder=7))
+    for kind, marker, color in (
+            ("gap", "x", "#d32f2f"),
+            ("overlap", "D", "#8e24aa")):
+        points = [item["uv"] for item in overlay["witnesses"]
+                  if item["kind"] == kind]
+        if points:
+            style = ({"color": color} if marker == "x" else
+                     {"facecolors": "none", "edgecolors": color})
+            ax.scatter([point[0] for point in points],
+                       [point[1] for point in points], marker=marker,
+                       s=54, linewidths=1.8, zorder=8, **style)
     return ax
 
 

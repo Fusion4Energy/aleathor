@@ -31,12 +31,22 @@ class SliceErrorScan:
     def __init__(self, system, origin, normal, up, view_bounds,
                  required_bounds, *, tile_columns=1, tile_rows=1,
                  options=None, max_index_bytes=0, max_pages=4096,
-                 max_retained_records=20000):
+                 max_retained_records=20000, workers=0,
+                 max_parallel_scratch_bytes=0):
         self.view_bounds = _bounds(view_bounds, "view_bounds")
         self.required_bounds = _bounds(required_bounds, "required_bounds")
         self.tile_columns = int(tile_columns)
         self.tile_rows = int(tile_rows)
         self.max_retained_records = int(max_retained_records)
+        if isinstance(workers, bool) or not isinstance(workers, int):
+            raise TypeError("workers must be an integer")
+        if (isinstance(max_parallel_scratch_bytes, bool) or
+                not isinstance(max_parallel_scratch_bytes, int)):
+            raise TypeError("max_parallel_scratch_bytes must be an integer")
+        if workers < 0 or max_parallel_scratch_bytes < 0:
+            raise ValueError("parallel limits must be non-negative")
+        self.workers = workers
+        self.max_parallel_scratch_bytes = max_parallel_scratch_bytes
         if (self.tile_columns < 1 or self.tile_rows < 1 or
                 self.tile_columns * self.tile_rows > int(max_pages) or
                 self.max_retained_records < 0):
@@ -51,26 +61,43 @@ class SliceErrorScan:
         self.page_count = self._query.page_count
         self._query_id = None
         self._geometry_generation = None
+        self._boundary_analysis_policy_version = None
+        self._close_crossing_relative_tolerance = None
         self._receipts: Dict[int, Dict[str, Any]] = {}
         self._pages: Dict[int, Dict[str, Any]] = {}
         self._retained_records = 0
         self._omitted_by_page: Dict[int, int] = {}
         self._defect_intervals_by_page: Dict[int, int] = {}
+        self._defect_regions_by_page: Dict[int, int] = {}
+        self._unresolved_regions_by_page: Dict[int, int] = {}
+        self._gap_witnesses_by_page: Dict[int, int] = {}
+        self._overlap_witnesses_by_page: Dict[int, int] = {}
         self._failures: Dict[int, str] = {}
+        self._parallel_batch_count = 0
+        self._peak_parallel_workers = 1
+        self._peak_parallel_scratch_bytes = 0
+        self._last_batch_stats: Optional[Dict[str, int]] = None
 
-    def run_page(self, index: int) -> Dict[str, Any]:
-        if self._query is None:
-            raise RuntimeError("slice error scan is closed")
+    def _validate_page_index(self, index: int) -> None:
         if isinstance(index, bool) or not isinstance(index, int):
             raise TypeError("page index must be an integer")
         if not 0 <= index < self.page_count:
             raise IndexError("slice error page index out of range")
+
+    def run_page(self, index: int) -> Dict[str, Any]:
+        if self._query is None:
+            raise RuntimeError("slice error scan is closed")
+        self._validate_page_index(index)
         try:
             page = self._query.run_page(index)
         except (KeyboardInterrupt, Exception) as exc:
             self._drop_page(index)
             self._failures[index] = str(exc) or type(exc).__name__
             raise
+        self._accept_page(index, page)
+        return page
+
+    def _accept_page(self, index: int, page: Dict[str, Any]) -> None:
         self._drop_page(index)
         receipt = page["receipt"]
         if receipt["page_index"] != index:
@@ -85,34 +112,132 @@ class SliceErrorScan:
             self._geometry_generation = geometry_generation
         elif geometry_generation != self._geometry_generation:
             raise RuntimeError("geometry changed during slice error scan")
+        policy_version = receipt.get("boundary_analysis_policy_version")
+        if self._boundary_analysis_policy_version is None:
+            self._boundary_analysis_policy_version = policy_version
+        elif policy_version != self._boundary_analysis_policy_version:
+            raise RuntimeError("boundary analysis policy changed during scan")
+        relative_tolerance = receipt.get(
+            "close_crossing_relative_tolerance")
+        if self._close_crossing_relative_tolerance is None:
+            self._close_crossing_relative_tolerance = relative_tolerance
+        elif relative_tolerance != self._close_crossing_relative_tolerance:
+            raise RuntimeError("close-crossing tolerance changed during scan")
         count = sum(len(page.get(key, ())) for key in
-                    ("intervals", "circles", "regions", "context_findings"))
+                    ("intervals", "circles", "regions", "context_findings",
+                     "witnesses"))
         self._defect_intervals_by_page[index] = sum(
             any(interval[side] in ("gap", "overlap") for side in
                 ("negative_side_kind", "positive_side_kind"))
             for interval in page["intervals"])
+        self._defect_regions_by_page[index] = sum(
+            region.get("kind") in ("gap", "overlap")
+            for region in page["regions"])
+        self._unresolved_regions_by_page[index] = sum(
+            region.get("kind") == "unresolved"
+            for region in page["regions"])
+        self._gap_witnesses_by_page[index] = int(
+            receipt.get("confirmed_gap_witness_count", 0))
+        self._overlap_witnesses_by_page[index] = int(
+            receipt.get("confirmed_overlap_witness_count", 0))
         if self._retained_records + count <= self.max_retained_records:
             retained = page
             self._retained_records += count
         else:
             retained = {
                 "receipt": receipt, "intervals": [], "circles": [], "regions": [],
-                "context_findings": [], "unresolved": page["unresolved"]}
+                "context_findings": [], "witnesses": [],
+                "unresolved": page["unresolved"]}
             self._omitted_by_page[index] = count
         self._pages[index] = retained
         self._receipts[index] = receipt
         self._failures.pop(index, None)
-        return page
+
+    def run_pages(self, indices, *, workers=None,
+                  max_parallel_scratch_bytes=None) -> Dict[str, Any]:
+        """Run independent pages in a native, memory-bounded batch.
+
+        Callers choose an explicit, bounded batch because retained output is
+        separate from the scratch ceiling. A zero scratch budget forces serial
+        execution. Older pyalea builds fall back to serial ``run_page`` calls
+        while preserving the same result shape.
+        """
+        if self._query is None:
+            raise RuntimeError("slice error scan is closed")
+        try:
+            page_indices = list(indices)
+        except TypeError as exc:
+            raise TypeError("page indices must be an iterable") from exc
+        for index in page_indices:
+            self._validate_page_index(index)
+        if len(set(page_indices)) != len(page_indices):
+            raise ValueError("page indices must be unique")
+        requested_workers = self.workers if workers is None else workers
+        scratch_bytes = (self.max_parallel_scratch_bytes
+                         if max_parallel_scratch_bytes is None else
+                         max_parallel_scratch_bytes)
+        if (isinstance(requested_workers, bool) or
+                not isinstance(requested_workers, int)):
+            raise TypeError("workers must be an integer")
+        if (isinstance(scratch_bytes, bool) or
+                not isinstance(scratch_bytes, int)):
+            raise TypeError("max_parallel_scratch_bytes must be an integer")
+        if requested_workers < 0 or scratch_bytes < 0:
+            raise ValueError("parallel limits must be non-negative")
+
+        native_run_pages = getattr(self._query, "run_pages", None)
+        try:
+            if native_run_pages is not None:
+                for index in page_indices:
+                    self._drop_page(index)
+                batch = native_run_pages(
+                    page_indices, workers=requested_workers,
+                    max_parallel_scratch_bytes=scratch_bytes)
+                pages = list(batch["pages"])
+                stats = dict(batch["stats"])
+                if len(pages) != len(page_indices):
+                    raise RuntimeError("native page batch returned the wrong size")
+                for index, page in zip(page_indices, pages):
+                    self._accept_page(index, page)
+            else:
+                pages = [self.run_page(index) for index in page_indices]
+                stats = {
+                    "page_count": len(page_indices),
+                    "completed_page_count": len(pages),
+                    "requested_workers": requested_workers,
+                    "actual_workers": 1 if page_indices else 0,
+                    "reserved_scratch_bytes_per_worker": 0,
+                    "reserved_parallel_scratch_bytes": 0,
+                }
+        except (KeyboardInterrupt, Exception) as exc:
+            message = str(exc) or type(exc).__name__
+            for index in page_indices:
+                if index not in self._receipts:
+                    self._failures[index] = message
+            raise
+        self._last_batch_stats = stats
+        self._parallel_batch_count += int(bool(page_indices))
+        self._peak_parallel_workers = max(
+            self._peak_parallel_workers, int(stats["actual_workers"]))
+        self._peak_parallel_scratch_bytes = max(
+            self._peak_parallel_scratch_bytes,
+            int(stats["reserved_parallel_scratch_bytes"]))
+        return {"pages": pages, "stats": stats}
 
     def _drop_page(self, index: int) -> None:
         previous = self._pages.pop(index, None)
         if previous is not None:
             self._retained_records -= sum(
                 len(previous.get(key, ())) for key in
-                ("intervals", "circles", "regions", "context_findings"))
+                ("intervals", "circles", "regions", "context_findings",
+                 "witnesses"))
         self._receipts.pop(index, None)
         self._omitted_by_page.pop(index, None)
         self._defect_intervals_by_page.pop(index, None)
+        self._defect_regions_by_page.pop(index, None)
+        self._unresolved_regions_by_page.pop(index, None)
+        self._gap_witnesses_by_page.pop(index, None)
+        self._overlap_witnesses_by_page.pop(index, None)
 
     def report(self) -> Dict[str, Any]:
         receipts = [self._receipts[index] for index in sorted(self._receipts)]
@@ -120,11 +245,26 @@ class SliceErrorScan:
         classified = finished and all(
             item["requested_work_complete"] and item["scope_classified"] and
             item["output_complete"] for item in receipts)
-        defects = sum(int(item["region_count"]) for item in receipts)
+        defects = sum(self._defect_regions_by_page.values())
+        unresolved_regions = sum(self._unresolved_regions_by_page.values())
+        gap_witnesses = sum(self._gap_witnesses_by_page.values())
+        overlap_witnesses = sum(self._overlap_witnesses_by_page.values())
         defect_circles = sum(int(item.get("verified_circle_count", 0))
                              for item in receipts)
         defect_intervals = sum(self._defect_intervals_by_page.values())
         unresolved_pages = sum(not item["scope_classified"] for item in receipts)
+        close_crossing_observations = sum(int(item.get(
+            "close_crossing_observations", 0)) for item in receipts)
+        symbolic_one_sided_intervals = sum(int(item.get(
+            "symbolic_one_sided_intervals", 0)) for item in receipts)
+        numerical_small_probes = sum(int(item.get(
+            "numerical_unsafe_probe_intervals", 0)) for item in receipts)
+        numerical_unrepresentable_probes = sum(int(item.get(
+            "numerical_unrepresentable_probe_intervals", 0))
+            for item in receipts)
+        numerical_inconsistent_probes = sum(int(item.get(
+            "numerical_inconsistent_probe_intervals", 0))
+            for item in receipts)
         omitted = sum(self._omitted_by_page.values())
         return {
             "view_bounds": self.view_bounds,
@@ -134,6 +274,10 @@ class SliceErrorScan:
             "page_count": self.page_count,
             "query_id": self._query_id,
             "geometry_generation": self._geometry_generation,
+            "boundary_analysis_policy_version":
+                self._boundary_analysis_policy_version,
+            "close_crossing_relative_tolerance":
+                self._close_crossing_relative_tolerance,
             "pages": [self._pages[index] for index in sorted(self._pages)],
             "completed_page_indices": sorted(self._receipts),
             "failed_pages": dict(self._failures),
@@ -142,11 +286,36 @@ class SliceErrorScan:
             "certified_clean": (classified and defects == 0 and
                                 defect_circles == 0 and defect_intervals == 0),
             "defect_region_count": defects,
+            "unresolved_region_count": unresolved_regions,
+            "confirmed_gap_witness_count": gap_witnesses,
+            "confirmed_overlap_witness_count": overlap_witnesses,
+            "interior_probe_count": sum(int(item.get(
+                "interior_probe_count", 0)) for item in receipts),
+            "confirmation_attempt_count": sum(int(item.get(
+                "confirmation_attempt_count", 0)) for item in receipts),
+            "confirmation_failure_count": sum(int(item.get(
+                "confirmation_failure_count", 0)) for item in receipts),
+            "confirmation_seconds": sum(float(item.get(
+                "confirmation_seconds", 0.0)) for item in receipts),
+            "page_elapsed_seconds": sum(float(item.get(
+                "elapsed_seconds", 0.0)) for item in receipts),
             "defect_circle_count": defect_circles,
             "defect_interval_count": defect_intervals,
             "unresolved_page_count": unresolved_pages,
+            "close_crossing_observations": close_crossing_observations,
+            "symbolic_one_sided_intervals": symbolic_one_sided_intervals,
+            "numerical_unsafe_probe_intervals": numerical_small_probes,
+            "numerical_unrepresentable_probe_intervals":
+                numerical_unrepresentable_probes,
+            "numerical_inconsistent_probe_intervals":
+                numerical_inconsistent_probes,
             "omitted_display_records": omitted,
             "presentation_complete": omitted == 0,
+            "parallel_batch_count": self._parallel_batch_count,
+            "peak_parallel_workers": self._peak_parallel_workers,
+            "peak_parallel_scratch_bytes": self._peak_parallel_scratch_bytes,
+            "last_batch_stats": (dict(self._last_batch_stats)
+                                 if self._last_batch_stats is not None else None),
         }
 
     def close(self) -> None:
@@ -171,7 +340,7 @@ def slice_error_overlay(report: Dict[str, Any],
     max_circle_error = float(max_circle_error)
     if not isfinite(max_circle_error) or max_circle_error <= 0:
         raise ValueError("max_circle_error must be finite and positive")
-    lines, regions, unresolved = [], [], []
+    lines, regions, witnesses, unresolved, unclassified = [], [], [], [], []
     omitted_lines = 0
     query_id = report.get("query_id")
     for page in report.get("pages", ()):
@@ -179,6 +348,20 @@ def slice_error_overlay(report: Dict[str, Any],
         if receipt["query_id"] != query_id:
             raise ValueError("mixed slice error query identities")
         index = receipt["page_index"]
+        for witness in page.get("witnesses", ()):
+            if (witness.get("evidence_scope") != "verified_point" or
+                    witness.get("kind") not in ("gap", "overlap")):
+                continue
+            uv = tuple(map(float, witness["uv"]))
+            if len(uv) != 2 or not all(map(isfinite, uv)):
+                raise ValueError("invalid verified point witness")
+            witnesses.append({
+                **witness,
+                "uv": uv,
+                "owners": [dict(owner) for owner in witness.get("owners", ())],
+                "page_index": index,
+                "scope": "verified_point",
+            })
         for interval in page["intervals"]:
             if interval["evidence_scope"] != "verified_interval":
                 continue
@@ -290,6 +473,7 @@ def slice_error_overlay(report: Dict[str, Any],
                             list(circle["outside_owner_cell_ids"]),
                         "page_index": index,
                     })
+        localized_unresolved = 0
         for region in page["regions"]:
             polygon = region["polygon_uv"] or [
                 (region["uv_min"][0], region["uv_min"][1]),
@@ -297,13 +481,42 @@ def slice_error_overlay(report: Dict[str, Any],
                 (region["uv_max"][0], region["uv_max"][1]),
                 (region["uv_min"][0], region["uv_max"][1]),
             ]
-            regions.append({
+            shaped_region = {
                 "kind": region["kind"], "polygon_uv": polygon,
                 "owner_cell_ids": list(region["owner_cell_ids"]),
                 "page_index": index,
-            })
+                "numerical_cause": region.get("numerical_cause", "none"),
+                "source_cell_id": region.get("source_cell_id", 0),
+                "source_surface_id": region.get("source_surface_id", 0),
+                "source_primitive_id": region.get("source_primitive_id", 0),
+                "source_occurrence_key":
+                    region.get("source_occurrence_key", 0),
+                "source_universe_occurrence_key":
+                    region.get("source_universe_occurrence_key", 0),
+            }
+            regions.append(shaped_region)
+            if (region["kind"] == "unresolved" and
+                    shaped_region["numerical_cause"] != "none"):
+                localized_unresolved += 1
+                unresolved.append({
+                    **shaped_region,
+                    "scope": "localized_numerical",
+                    "reason": shaped_region["numerical_cause"],
+                    "uv_min": tuple(region["uv_min"]),
+                    "uv_max": tuple(region["uv_max"]),
+                    "uv_min_uncertainty": tuple(
+                        region.get("uv_min_uncertainty", (0.0, 0.0))),
+                    "uv_max_uncertainty": tuple(
+                        region.get("uv_max_uncertainty", (0.0, 0.0))),
+                })
         for item in page["unresolved"]:
-            unresolved.append({**item, "page_index": index})
+            page_item = {
+                **item, "page_index": index,
+                "scope": "unclassified_page",
+            }
+            unclassified.append(page_item)
+            if not localized_unresolved:
+                unresolved.append(page_item)
     pending = []
     completed = set(report.get("completed_page_indices", ()))
     domain = report.get("required_bounds")
@@ -324,8 +537,9 @@ def slice_error_overlay(report: Dict[str, Any],
                 "reason": report.get("failed_pages", {}).get(index, "pending"),
             })
     return {
-        "lines": lines, "regions": regions, "unresolved": unresolved,
-        "pending": pending,
+        "lines": lines, "regions": regions, "witnesses": witnesses,
+        "unresolved": unresolved,
+        "unclassified": unclassified, "pending": pending,
         "omitted_lines": omitted_lines,
         "omitted_display_records": report.get("omitted_display_records", 0),
     }

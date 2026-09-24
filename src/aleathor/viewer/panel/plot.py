@@ -41,6 +41,7 @@ class BokehSlicePlot:
         self.source = self.contours = self.validation = self.diagnostics = self.provisional = None
         self.diagnostic_boundaries = self.sampled_diagnostic_boundaries = None
         self.verified_slice_lines = self.verified_slice_regions = None
+        self.verified_slice_witnesses = None
         self.verified_slice_boxes = None
         self.verified_slice_renderers = []
         self.critical_diagnostics = None
@@ -168,6 +169,7 @@ return Number(offset.toPrecision(12)).toString();
         verified = verified_slice_data(self.session.verified_slice_report)
         self.verified_slice_lines = ColumnDataSource(verified["lines"])
         self.verified_slice_regions = ColumnDataSource(verified["regions"])
+        self.verified_slice_witnesses = ColumnDataSource(verified["witnesses"])
         self.verified_slice_boxes = ColumnDataSource(verified["boxes"])
         self.critical_diagnostics = ColumnDataSource(critical_finding_data(
             self.session.transition_diagnostic_report,
@@ -296,18 +298,27 @@ return Number(offset.toPrecision(12)).toString();
         verified_boxes = self.figure.quad(
             left="left", right="right", bottom="bottom", top="top",
             source=self.verified_slice_boxes,
-            fill_color="color", fill_alpha=0.07,
-            line_color="color", line_alpha=0.7, line_dash="dashed")
+            fill_color="color", fill_alpha="fill_alpha",
+            line_color="color", line_alpha="line_alpha",
+            line_dash="line_dash")
         self.figure.add_tools(HoverTool(
             renderers=[verified_boxes], tooltips=[("Scan coverage", "@label")]))
         verified_lines = self.figure.multi_line(
             xs="xs", ys="ys", source=self.verified_slice_lines,
             line_color="#d32f2f", line_width=2.5, line_dash="dotted")
+        verified_witnesses = self.figure.scatter(
+            x="x", y="y", source=self.verified_slice_witnesses,
+            marker="marker", size=13, fill_color="color", fill_alpha=0.12,
+            line_color="color", line_width=2.2)
         self.verified_slice_renderers = [
-            verified_regions, verified_boxes, verified_lines]
+            verified_regions, verified_boxes, verified_lines,
+            verified_witnesses]
         self.figure.add_tools(HoverTool(
             renderers=[verified_lines],
             tooltips=[("Native boundary evidence", "@label")]))
+        self.figure.add_tools(HoverTool(
+            renderers=[verified_witnesses],
+            tooltips=[("Confirmed point defect", "@label")]))
         self.figure.add_tools(HoverTool(
             renderers=[self.sampled_boundary_renderer],
             tooltips=[("Sampled diagnostic outline", "@label")]))
@@ -984,6 +995,7 @@ state.frame = requestAnimationFrame(() => {
         data = verified_slice_data(report)
         self.verified_slice_lines.data = data["lines"]
         self.verified_slice_regions.data = data["regions"]
+        self.verified_slice_witnesses.data = data["witnesses"]
         self.verified_slice_boxes.data = data["boxes"]
         self.set_diagnostics_visible(self._diagnostics_visible)
 

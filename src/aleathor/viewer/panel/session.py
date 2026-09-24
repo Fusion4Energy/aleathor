@@ -151,6 +151,8 @@ class SliceSession(param.Parameterized):
         default=1.0, bounds=(1e-12, None))
     diagnostic_arrangement_tile_span = param.Number(
         default=10.0, bounds=(1e-12, None))
+    diagnostic_relative_distance_tolerance = param.Number(
+        default=1e-6, bounds=(0.0, None))
     diagnostic_arrangement_batches = param.Integer(default=0, bounds=(0, None))
     diagnostic_arrangement_subdivision_depth = param.Integer(
         default=4, bounds=(0, 12))
@@ -1671,6 +1673,8 @@ class SliceSession(param.Parameterized):
             scan = self.viewer.model.analysis.slice_error_scan(
                 required_bounds=domain, view_bounds=config.bounds,
                 tile_columns=columns, tile_rows=rows,
+                options={"critical_relative_distance_tolerance": float(
+                    self.diagnostic_relative_distance_tolerance)},
                 max_retained_records=20000, **kwargs)
         except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
             self.verified_slice_status = "Verified scan unavailable: {}".format(exc)
