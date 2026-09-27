@@ -15,9 +15,8 @@ but put rendering rules in ``session.py`` and visual layout outside the rail in
 import json
 import panel as pn
 
-from ...diagnostics import slice_diagnostic_certification
 from .geometry import axis_basis_for_manual, axis_rotation_plane
-from .presentation import (basis_text, diagnostic_header_text,
+from .presentation import (basis_text, investigation_header_text,
                            diagnostic_result_catalog,
                            diagnostic_row_contains)
 
@@ -258,7 +257,7 @@ class SliceControls:
 
     def _diagnostic_controls(self):
         pn, vm = self.pn, self.vm
-        action = vm.diagnostic_primary_action()
+        action = vm.investigation_primary_action()
         run = pn.widgets.Button(
             label=action["label"], color="warning", width=190,
             disabled=action["disabled"])
@@ -269,6 +268,8 @@ class SliceControls:
         verified_status = pn.pane.Markdown(
             vm.verified_slice_status, sizing_mode="stretch_width", min_width=180)
         def verified_action(_event):
+            if vm.verified_slice_page_running and not vm.verified_slice_running:
+                return
             if vm.verified_slice_running:
                 vm.pause_verified_slice_scan()
             elif vm.verified_slice_report is not None:
@@ -282,19 +283,26 @@ class SliceControls:
         def update_verified_controls(_event=None):
             report = vm.verified_slice_report
             verified_run.label = (
+                "Pause requested…" if vm.verified_slice_page_running and
+                not vm.verified_slice_running else
                 "Pause native scan" if vm.verified_slice_running else
                 "Resume native scan" if report is not None and not report["finished"]
                 else "Verify native boundaries")
             verified_clear.disabled = report is None
             verified_export.disabled = report is None
+            verified_run.disabled = bool(
+                vm.verified_slice_page_running and
+                not vm.verified_slice_running)
             verified_status.object = vm.verified_slice_status
         self._watch(vm, update_verified_controls,
                     ["verified_slice_report", "verified_slice_running",
+                     "verified_slice_page_running",
                      "verified_slice_status"])
         update_verified_controls()
         deep = pn.widgets.Button(label="Deep scan selected component", disabled=True)
         recheck = pn.widgets.Button(label="Recheck selected boundary", disabled=True)
-        verify_area = pn.widgets.Button(label="Verify this area", disabled=True)
+        verify_area = pn.widgets.Button(
+            label="Recheck neighborhood", disabled=True)
         undo_remove = pn.widgets.Button(label="Undo remove", disabled=True)
         focus_first = pn.widgets.Button(
             label="Focus highest-priority finding", disabled=True)
@@ -316,14 +324,16 @@ class SliceControls:
         check_selector = pn.widgets.Select(
             label="Retained checks", options=vm.diagnostic_check_choices(),
             value=vm.diagnostic_active_check_id, sizing_mode="stretch_width")
-        export_receipt = pn.widgets.Button(label="Export diagnostic receipt")
+        export_investigation = pn.widgets.Button(
+            label="Export investigation", color="primary")
+        export_receipt = pn.widgets.Button(label="Export legacy receipt")
         save_checkpoint = pn.widgets.Button(
             label="Save arrangement checkpoint", disabled=True)
         load_checkpoint = pn.widgets.Button(
             label="Load arrangement checkpoint")
         save_workspace = pn.widgets.Button(label="Save investigation")
         load_workspace = pn.widgets.Button(label="Load investigation")
-        expanded = pn.widgets.Toggle(label="▸ Geometry issues", value=False, width=150)
+        expanded = pn.widgets.Toggle(label="▸ Geometry check", value=False, width=150)
         show_on_plot = pn.widgets.Toggle(
             label="Show on plot", value=vm.diagnostic_overlays_visible,
             width=105, color="default")
@@ -335,11 +345,16 @@ class SliceControls:
             label="Show unchecked areas", value=vm.diagnostic_unchecked_visible,
             width=155, color="default")
         header_status = pn.pane.Markdown(
-            diagnostic_header_text(
-                vm.diagnostic_report, vm.transition_diagnostic_report,
-                running=vm.diagnostic_running, stale=vm.diagnostic_stale),
+            investigation_header_text(
+                vm.investigation_snapshot,
+                running=(vm.diagnostic_running or vm.verified_slice_running or
+                         vm.verified_slice_page_running),
+                stale=vm.diagnostic_stale),
             sizing_mode="stretch_width", min_width=180,
             css_classes=["aleathor-issues-header-status"])
+        scope_status = pn.pane.Markdown(
+            vm.investigation_scope_text(), sizing_mode="stretch_width",
+            min_width=260, css_classes=["aleathor-issues-scope-status"])
         quality = pn.widgets.Select(
             label="Quality",
             options={
@@ -436,8 +451,9 @@ if (navigator.clipboard && window.isSecureContext) {
         def start_check(_event):
             auto_expand["armed"] = True
             auto_expand["baseline"] = (
-                id(vm.diagnostic_report), id(vm.transition_diagnostic_report))
-            vm.start_guided_geometry_check()
+                id(vm.diagnostic_report), id(vm.transition_diagnostic_report),
+                id(vm.investigation_snapshot))
+            vm.start_geometry_investigation()
 
         run.on_click(start_check)
         deep.on_click(lambda _event: vm.start_deep_scan_selected_component())
@@ -473,6 +489,7 @@ if (navigator.clipboard && window.isSecureContext) {
                      "diagnostic_running", "is_rendering"])
         update_check_selector()
         export_receipt.on_click(lambda _event: vm.export_diagnostic_receipt())
+        export_investigation.on_click(lambda _event: vm.export_investigation())
         save_checkpoint.on_click(
             lambda _event: vm.export_arrangement_checkpoint())
         load_checkpoint.on_click(
@@ -501,7 +518,8 @@ if (navigator.clipboard && window.isSecureContext) {
                 review_status.disabled = bool(
                     vm.diagnostic_running or vm.diagnostic_stale or
                     (vm.diagnostic_selected_component_index < 0 and
-                     vm.diagnostic_selected_critical_index < 0))
+                     vm.diagnostic_selected_critical_index < 0 and
+                     not vm.diagnostic_selected_native_kind))
             finally:
                 review_state["updating"] = False
 
@@ -509,13 +527,16 @@ if (navigator.clipboard && window.isSecureContext) {
         self._watch(vm, update_review,
                     ["diagnostic_review_status", "diagnostic_running",
                      "diagnostic_stale", "diagnostic_selected_component_index",
-                     "diagnostic_selected_critical_index"])
+                     "diagnostic_selected_critical_index",
+                     "diagnostic_selected_native_kind"])
         update_review()
 
         def update_header(_event=None):
-            header_status.object = diagnostic_header_text(
-                vm.diagnostic_report, vm.transition_diagnostic_report,
-                running=vm.diagnostic_running, stale=vm.diagnostic_stale)
+            header_status.object = investigation_header_text(
+                vm.investigation_snapshot,
+                running=(vm.diagnostic_running or vm.verified_slice_running or
+                         vm.verified_slice_page_running),
+                stale=vm.diagnostic_stale)
             show_on_plot.disabled = bool(vm.diagnostic_stale)
             if vm.diagnostic_stale and show_on_plot.value:
                 overlay_state["hidden_for_stale"] = True
@@ -527,35 +548,43 @@ if (navigator.clipboard && window.isSecureContext) {
             if (auto_expand["armed"] and not auto_expand["done"] and
                     not vm.diagnostic_stale and
                     (id(vm.diagnostic_report),
-                     id(vm.transition_diagnostic_report)) !=
-                    auto_expand["baseline"] and
-                    (vm.diagnostic_report is not None or
-                     vm.transition_diagnostic_report is not None)):
-                certification = slice_diagnostic_certification(
-                    vm.diagnostic_report, vm.transition_diagnostic_report)
-                if certification["confirmed_error_group_count"]:
+                     id(vm.transition_diagnostic_report),
+                     id(vm.investigation_snapshot)) !=
+                    auto_expand["baseline"]):
+                catalog = diagnostic_result_catalog(
+                    vm.diagnostic_report, vm.transition_diagnostic_report,
+                    finding_filter=vm.diagnostic_finding_filter,
+                    sort_by=vm.diagnostic_result_sort, maximum=1,
+                    investigation_snapshot=vm.investigation_snapshot)
+                if catalog["rows"]:
                     auto_expand["done"] = True
                     auto_expand["armed"] = False
                     expanded.value = True
-                    catalog = diagnostic_result_catalog(
-                        vm.diagnostic_report, vm.transition_diagnostic_report,
-                        finding_filter=vm.diagnostic_finding_filter,
-                        sort_by=vm.diagnostic_result_sort, maximum=1)
-                    if catalog["rows"]:
-                        row = catalog["rows"][0]
-                        vm.select_diagnostic_result(
-                            row["source"], row["index"], focus=True)
-                elif not vm.diagnostic_running:
+                    row = catalog["rows"][0]
+                    vm.select_diagnostic_result(
+                        row["source"], row["index"], focus=True)
+                elif not (vm.diagnostic_running or vm.verified_slice_running or
+                          vm.verified_slice_page_running):
                     auto_expand["armed"] = False
 
         self._watch(vm, update_header,
-                    ["diagnostic_report", "transition_diagnostic_report",
-                     "diagnostic_running", "diagnostic_stale"])
+                    ["investigation_snapshot", "diagnostic_running",
+                     "verified_slice_running", "verified_slice_page_running",
+                     "diagnostic_stale"])
+
+        def update_scope(_event=None):
+            scope_status.object = vm.investigation_scope_text()
+
+        self._watch(vm, update_scope,
+                    ["diagnostic_active_check_id", "diagnostic_check_revision",
+                     "render_result", "diagnostic_required_domain",
+                     "diagnostic_domain_u_min", "diagnostic_domain_u_max",
+                     "diagnostic_domain_v_min", "diagnostic_domain_v_max"])
 
         def update_expansion(event):
             body.visible = bool(event.new)
             expanded.label = (
-                "▾ Geometry issues" if event.new else "▸ Geometry issues")
+                "▾ Geometry check" if event.new else "▸ Geometry check")
 
         def update_overlay_visibility(event):
             vm.diagnostic_overlays_visible = bool(event.new)
@@ -587,11 +616,12 @@ if (navigator.clipboard && window.isSecureContext) {
                      "diagnostic_selected_cards_text"])
         update_selected_actions()
         def update_primary_action(_event=None):
-            action = vm.diagnostic_primary_action()
+            action = vm.investigation_primary_action()
             run.label = action["label"]
             run.disabled = action["disabled"]
             run.color = (
-                "primary" if action["action"] in {"verify", "resume"}
+                "primary" if action["action"] in {
+                    "verify", "resume", "resume_native"}
                 else "warning")
             cancel.visible = bool(
                 vm.diagnostic_running and action["action"] == "running")
@@ -599,7 +629,11 @@ if (navigator.clipboard && window.isSecureContext) {
         self._watch(vm, update_primary_action,
                     ["diagnostic_running", "diagnostic_stale",
                      "diagnostic_execution_state",
-                     "transition_diagnostic_report"])
+                     "transition_diagnostic_report", "diagnostic_report",
+                     "verified_slice_report", "verified_slice_running",
+                     "verified_slice_page_running",
+                     "diagnostic_required_domain",
+                     "diagnostic_active_check_id"])
         update_primary_action()
 
         def update_checkpoint_actions(_event=None):
@@ -638,19 +672,24 @@ if (navigator.clipboard && window.isSecureContext) {
                      "diagnostic_selected_critical_index"])
         self._watch(vm, lambda event: setattr(
             verify_area, "disabled",
-            vm.diagnostic_running or vm.diagnostic_stale or
+            vm.diagnostic_running or vm.verified_slice_running or
+            vm.verified_slice_page_running or vm.diagnostic_stale or
             vm.diagnostic_focus_bounds is None or
             (vm.diagnostic_selected_component_index < 0 and
-             vm.diagnostic_selected_critical_index < 0)),
-                    ["diagnostic_running", "diagnostic_stale",
+             vm.diagnostic_selected_critical_index < 0 and
+             not vm.diagnostic_selected_native_kind)),
+                    ["diagnostic_running", "verified_slice_running",
+                     "verified_slice_page_running", "diagnostic_stale",
                      "diagnostic_focus_bounds",
                      "diagnostic_selected_component_index",
-                     "diagnostic_selected_critical_index"])
+                     "diagnostic_selected_critical_index",
+                     "diagnostic_selected_native_kind"])
 
         def update_framing_actions(_event=None):
             selected = bool(
                 vm.diagnostic_selected_component_index >= 0 or
-                vm.diagnostic_selected_critical_index >= 0)
+                vm.diagnostic_selected_critical_index >= 0 or
+                vm.diagnostic_selected_native_kind)
             show_context.disabled = bool(
                 vm.diagnostic_stale or not selected or
                 vm.diagnostic_selected_bounds is None)
@@ -662,6 +701,7 @@ if (navigator.clipboard && window.isSecureContext) {
                     ["diagnostic_stale", "diagnostic_selected_bounds",
                      "diagnostic_selected_component_index",
                      "diagnostic_selected_critical_index",
+                     "diagnostic_selected_native_kind",
                      "diagnostic_active_check_id"])
         update_framing_actions()
 
@@ -674,7 +714,9 @@ if (navigator.clipboard && window.isSecureContext) {
         def update_result_selection(_event=None):
             selected = (("coverage", vm.diagnostic_selected_component_index)
                         if vm.diagnostic_selected_component_index >= 0 else
-                        ("critical", vm.diagnostic_selected_critical_index))
+                        ("critical", vm.diagnostic_selected_critical_index)
+                        if vm.diagnostic_selected_critical_index >= 0 else
+                        ("native", vm.diagnostic_selected_native_kind))
             for key, (button, row) in result_buttons.items():
                 button.color = (
                     "primary" if diagnostic_row_contains(row, selected)
@@ -730,14 +772,17 @@ if (navigator.clipboard && window.isSecureContext) {
                 vm.diagnostic_report, vm.transition_diagnostic_report,
                 finding_filter=vm.diagnostic_finding_filter,
                 sort_by=vm.diagnostic_result_sort,
-                maximum=vm.diagnostic_max_results)
+                maximum=vm.diagnostic_max_results,
+                investigation_snapshot=vm.investigation_snapshot)
             rows = catalog["rows"]
             page_state["rows"] = rows
             focus_first.disabled = bool(
                 vm.diagnostic_stale or not rows)
             selected = (("coverage", vm.diagnostic_selected_component_index)
                         if vm.diagnostic_selected_component_index >= 0 else
-                        ("critical", vm.diagnostic_selected_critical_index))
+                        ("critical", vm.diagnostic_selected_critical_index)
+                        if vm.diagnostic_selected_critical_index >= 0 else
+                        ("native", vm.diagnostic_selected_native_kind))
             selected_index = next((index for index, row in enumerate(rows)
                                    if diagnostic_row_contains(row, selected)),
                                   None)
@@ -763,7 +808,9 @@ if (navigator.clipboard && window.isSecureContext) {
                 return
             selected = (("coverage", vm.diagnostic_selected_component_index)
                         if vm.diagnostic_selected_component_index >= 0 else
-                        ("critical", vm.diagnostic_selected_critical_index))
+                        ("critical", vm.diagnostic_selected_critical_index)
+                        if vm.diagnostic_selected_critical_index >= 0 else
+                        ("native", vm.diagnostic_selected_native_kind))
             current = next((index for index, row in enumerate(rows)
                             if diagnostic_row_contains(row, selected)), -1)
             target = min(max(current + change, 0), len(rows) - 1)
@@ -789,7 +836,8 @@ if (navigator.clipboard && window.isSecureContext) {
             catalog = diagnostic_result_catalog(
                 vm.diagnostic_report, vm.transition_diagnostic_report,
                 finding_filter=vm.diagnostic_finding_filter,
-                sort_by=vm.diagnostic_result_sort, maximum=1)
+                sort_by=vm.diagnostic_result_sort, maximum=1,
+                investigation_snapshot=vm.investigation_snapshot)
             if catalog["rows"]:
                 row = catalog["rows"][0]
                 vm.select_diagnostic_result(
@@ -799,12 +847,14 @@ if (navigator.clipboard && window.isSecureContext) {
 
         self._watch(vm, update_results,
                     ["diagnostic_report", "transition_diagnostic_report",
+                     "investigation_snapshot",
                      "diagnostic_finding_filter", "diagnostic_result_sort",
                      "diagnostic_max_results", "diagnostic_running",
                      "diagnostic_stale"])
         self._watch(vm, update_result_selection,
                     ["diagnostic_selected_component_index",
-                     "diagnostic_selected_critical_index"])
+                     "diagnostic_selected_critical_index",
+                     "diagnostic_selected_native_kind"])
         update_results()
 
         def update_domain_fields(_event=None):
@@ -865,22 +915,39 @@ if (navigator.clipboard && window.isSecureContext) {
             _number_widget(
                 vm, "diagnostic_retained_grid_bytes",
                 "Retained diagnostic-grid bytes"),
+            pn.pane.Markdown("#### Specialized follow-ups"),
+            pn.pane.Markdown(
+                "Backend-specific actions retained for advanced diagnosis. "
+                "The normal selected-finding action is Recheck neighborhood."),
+            pn.FlexBox(deep, recheck, flex_wrap="wrap", gap="6px"),
+            pn.pane.Markdown("#### Native evidence"),
+            pn.pane.Markdown(
+                "Technical page controls and the raw native evidence export. "
+                "Pause takes effect after the active page returns; the current "
+                "native binding holds the Python GIL, so a long page can delay "
+                "other Python-backed interactions."),
+            pn.FlexBox(verified_run, verified_clear, verified_export,
+                       flex_wrap="wrap", gap="6px"),
+            verified_status,
         )
         how_it_works_content = pn.pane.Markdown(
-                "The first action screens the complete visible slice and verifies "
-                "prioritized suspicious regions. The next action analytically "
-                "covers every visible arrangement page. A clean verdict is shown "
-                "only after that full pass completes. Red dotted outlines trace "
-                "sampled error pixels; their edges depend on grid resolution. "
-                "Slate dotted curves show surfaces involved near confirmed "
-                "witnesses; their full length is not classified as erroneous. "
-                "Amber dotted outlines remain unresolved. Witness markers "
-                "identify the retained evidence point, and blue regions are queued "
-                "or provisional. Gap claims require an explicitly declared required "
-                "domain. Older checks may be reduced to compact evidence when the "
-                "retained-grid budget is reached; their findings and focus bounds "
-                "remain available, while sampled pixel outlines may be omitted.")
+                "**Check area** chooses the supported analysis route internally. "
+                "The verdict is derived from retained evidence and category-specific "
+                "coverage; finishing a work queue alone never proves the area clear. "
+                "Gap claims require the explicit cell-coverage area above, and a "
+                "void-material cell counts as coverage. A point proves a problem at "
+                "that location, while a boundary piece proves only its retained "
+                "extent. Related locations do not imply one connected defect. "
+                "Amber areas still need review. Advanced evidence and numerical "
+                "limits are available here without changing those meanings.")
         checkpoint_content = pn.Column(
+            pn.pane.Markdown(
+                "Export the selected check as a readable Markdown report, "
+                "machine-readable JSON evidence, and—when the geometry revision "
+                "is current—an annotated PNG of its captured area."),
+            _string_widget(vm, "investigation_export_filename",
+                           "Investigation export base", self._watch),
+            export_investigation,
             pn.pane.Markdown(
                 "Save or load once to arm atomic autosave. Progress is then "
                 "saved at action completion and periodically during long runs."),
@@ -888,7 +955,7 @@ if (navigator.clipboard && window.isSecureContext) {
                            "Checkpoint JSON", self._watch),
             pn.Row(load_checkpoint, save_checkpoint),
             _string_widget(vm, "diagnostic_export_filename",
-                           "Receipt JSON", self._watch),
+                           "Legacy receipt JSON", self._watch),
             export_receipt,
             pn.pane.Markdown("#### Investigation workspace"),
             pn.pane.Markdown(
@@ -903,7 +970,9 @@ if (navigator.clipboard && window.isSecureContext) {
             pn.pane.Markdown("#### Findings"),
             _select_widget(vm, "diagnostic_finding_filter", "Show findings", self._watch),
             _select_widget(vm, "diagnostic_result_sort", "Sort by", self._watch),
-            focus_first, results_header, results,
+            pn.FlexBox(previous, next_result, focus_first,
+                       flex_wrap="wrap", gap="6px"),
+            results_header, results,
             pn.Row(page_previous, page_next, page_text),
             css_classes=["aleathor-issues-findings"],
             sizing_mode="stretch_width", min_width=280)
@@ -915,13 +984,31 @@ if (navigator.clipboard && window.isSecureContext) {
             pn.FlexBox(sample_status, sample_previous, sample_next,
                        flex_wrap="wrap", gap="6px", align_items="center"),
             review_status,
-            pn.Row(verify_area, deep, recheck),
+            verify_area,
             followup_text, selected_actions,
             css_classes=["aleathor-issues-detail"],
             sizing_mode="stretch_width", min_width=320)
         analyst_workspace = pn.FlexBox(
             finding_controls, selected_detail, flex_wrap="wrap", gap="16px",
             css_classes=["aleathor-issues-columns"],
+            sizing_mode="stretch_width")
+        coverage_scope = _select_widget(
+            vm, "diagnostic_required_domain", "Cell coverage", self._watch,
+            options={
+                "Do not require cell coverage":
+                    "No required domain (gaps inconclusive)",
+                "Require coverage in current view":
+                    "Displayed viewport is required",
+                "Require coverage in custom rectangle":
+                    "Custom U/V domain is required",
+            })
+        coverage_help = pn.pane.Markdown(
+            "Inside a required-coverage area, every point must belong to a "
+            "cell. A void-material cell counts as covered.")
+        scope_controls = pn.Column(
+            pn.pane.Markdown("#### Check scope"), coverage_scope,
+            coverage_help, domain_fields,
+            css_classes=["aleathor-issues-scope"],
             sizing_mode="stretch_width")
         check_settings_content = pn.Column(
             pn.pane.Markdown(
@@ -935,23 +1022,23 @@ if (navigator.clipboard && window.isSecureContext) {
                 "Exhaustive discovery can find small placed regions missed by "
                 "the samples. It can take longer and uses explicit memory and "
                 "work limits. This setting applies to the next check."),
-            _select_widget(vm, "diagnostic_required_domain", "Gap domain", self._watch),
-            domain_fields, pn.Row(clear, undo_remove))
+            pn.Row(clear, undo_remove))
         supporting_controls = pn.Accordion(
             ("Check settings", check_settings_content),
+            ("Plot evidence", pn.FlexBox(
+                show_on_plot, show_unchecked, show_all_evidence,
+                flex_wrap="wrap", gap="6px")),
             ("Checkpoint and reproducibility", checkpoint_content),
             ("Advanced diagnostic safety caps", advanced_content),
             ("How geometry checking works", how_it_works_content),
             active=[], toggle=True, sizing_mode="stretch_width",
             css_classes=["aleathor-issues-support"])
         body = pn.Column(
-            analyst_workspace, supporting_controls,
+            scope_controls, analyst_workspace, supporting_controls,
             visible=False, sizing_mode="stretch_width",
             css_classes=["aleathor-issues-body"])
         header = pn.FlexBox(
-            expanded, header_status, run, cancel, previous, next_result,
-            verified_run, verified_clear, verified_export, verified_status,
-            show_on_plot, show_unchecked, show_all_evidence,
+            expanded, scope_status, header_status, run, cancel,
             flex_wrap="wrap", gap="6px", align_items="center",
             css_classes=["aleathor-issues-header"], sizing_mode="stretch_width")
         update_header()

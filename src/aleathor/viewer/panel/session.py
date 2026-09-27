@@ -14,7 +14,7 @@ own Param watchers; its containing component owns and closes the session.
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 import hashlib
 import json
 import math
@@ -29,6 +29,8 @@ from ...diagnostics import slice_diagnostic_certification
 from ..config import FilterConfig, ViewConfig
 from ..investigation import (DiagnosticCheckRecord, DiagnosticFollowUpRecord,
                              same_diagnostic_plane)
+from ..investigation_evidence import (diagnostic_snapshot,
+                                      native_slice_snapshot)
 from ..plane import SlicePlane
 from ..render import (effective_sample_resolution, _grid_labels,
                       _surface_label_boundary_by)
@@ -47,6 +49,7 @@ from .presentation import (catalog_detail, critical_finding_cards_text,
                            diagnostic_display_label,
                            diagnostic_result_catalog,
                            diagnostic_row_contains, diagnostic_summary_text,
+                           investigation_summary_text,
                            mcnp_cell_card, mcnp_surface_card, selection_text,
                            status_text)
 
@@ -66,18 +69,6 @@ def _worker_failure_text(error: Exception) -> str:
     """Keep otherwise-empty failures, such as MemoryError, actionable."""
     detail = str(error).strip()
     return detail or type(error).__name__
-
-
-def _verified_slice_evidence_text(report) -> str:
-    """Describe every native defect representation without double-counting it."""
-    intervals = int(report.get("defect_interval_count", 0))
-    circles = int(report.get("defect_circle_count", 0))
-    regions = int(report.get("defect_region_count", 0))
-    witnesses = (int(report.get("confirmed_gap_witness_count", 0)) +
-                 int(report.get("confirmed_overlap_witness_count", 0)))
-    return ("{} line intervals, {} circle arcs, {} area regions, "
-            "{} confirmed points".format(
-                intervals, circles, regions, witnesses))
 
 
 class SliceSession(param.Parameterized):
@@ -237,14 +228,17 @@ class SliceSession(param.Parameterized):
     diagnostic_report = param.Parameter(default=None, precedence=-1)
     diagnostic_grid = param.Parameter(default=None, precedence=-1)
     transition_diagnostic_report = param.Parameter(default=None, precedence=-1)
+    investigation_snapshot = param.Parameter(default=None, precedence=-1)
     verified_slice_report = param.Parameter(default=None, precedence=-1)
     verified_slice_running = param.Boolean(default=False, precedence=-1)
+    verified_slice_page_running = param.Boolean(default=False, precedence=-1)
     verified_slice_status = param.String(default="No verified slice scan.", precedence=-1)
     diagnostic_critical_confirmation = param.Parameter(default=None, precedence=-1)
     deep_diagnostic_report = param.Parameter(default=None, precedence=-1)
     deep_diagnostic_grid = param.Parameter(default=None, precedence=-1)
     diagnostic_selected_component_index = param.Integer(default=-1, precedence=-1)
     diagnostic_selected_critical_index = param.Integer(default=-1, precedence=-1)
+    diagnostic_selected_native_kind = param.String(default="", precedence=-1)
     diagnostic_selected_bounds = param.Parameter(default=None, precedence=-1)
     diagnostic_focus_bounds = param.Parameter(default=None, precedence=-1)
     diagnostic_focus_revision = param.Integer(default=0, precedence=-1)
@@ -271,6 +265,8 @@ class SliceSession(param.Parameterized):
     diagnostic_followup_text = param.String(default="", precedence=-1)
     diagnostic_workspace_filename = param.String(
         default="geometry_investigation.json")
+    investigation_export_filename = param.String(
+        default="geometry_investigation")
     can_go_back = param.Boolean(default=False, precedence=-1)
     can_go_forward = param.Boolean(default=False, precedence=-1)
     picking_plane_point = param.Integer(default=0, bounds=(0, 3), precedence=-1)
@@ -317,6 +313,7 @@ class SliceSession(param.Parameterized):
         self._automatic_checkpoint_filename = None
         self._arrangement_checkpoint_name_error = None
         self._diagnostic_geometry_revision = None
+        self._verified_slice_check_id = None
         self.diagnostic_checks = []
         self._diagnostic_check_sequence = 0
         self._diagnostic_followup_sequence = 0
@@ -385,7 +382,8 @@ class SliceSession(param.Parameterized):
                     *plane.origin)
             catalog = diagnostic_result_catalog(
                 check.diagnostic_report, check.transition_report,
-                maximum=1_000_000)
+                maximum=1_000_000,
+                investigation_snapshot=check.investigation_snapshot)
             count = catalog["total"]
             suffix = " · old geometry" if check.stale else ""
             if check.execution_state in {"running", "pausing", "paused",
@@ -497,12 +495,29 @@ class SliceSession(param.Parameterized):
         check.deep_report = self.deep_diagnostic_report
         check.selected_component_index = self.diagnostic_selected_component_index
         check.selected_critical_index = self.diagnostic_selected_critical_index
+        check.selected_native_kind = self.diagnostic_selected_native_kind
         check.selected_bounds = self.diagnostic_selected_bounds
         check.detail_text = self.diagnostic_detail_text
         check.evidence_text = self.diagnostic_selected_evidence_text
         check.cards_text = self.diagnostic_selected_cards_text
         check.summary_text = self.diagnostic_summary_text
-        check.stale = self._diagnostics_are_stale()
+        if (self.verified_slice_report is not None and
+                check.check_id == self._verified_slice_check_id):
+            check.native_slice_report = self.verified_slice_report
+            check.native_slice_status = self.verified_slice_status
+            check.investigation_snapshot = native_slice_snapshot(
+                self.verified_slice_report, require_coverage=True)
+            self.investigation_snapshot = check.investigation_snapshot
+        if (self.diagnostic_report is not None or
+                self.transition_diagnostic_report is not None):
+            check.investigation_snapshot = diagnostic_snapshot(
+                self.diagnostic_report, self.transition_diagnostic_report,
+                require_coverage=check.required_domain is not None)
+            self.investigation_snapshot = check.investigation_snapshot
+        check.stale = bool(
+            check.stale or
+            check.geometry_revision != self._current_geometry_revision() or
+            self._diagnostics_are_stale())
         check.execution_state = self.diagnostic_execution_state
 
     def _selected_diagnostic_source_index(self):
@@ -510,6 +525,8 @@ class SliceSession(param.Parameterized):
             return "coverage", self.diagnostic_selected_component_index
         if self.diagnostic_selected_critical_index >= 0:
             return "critical", self.diagnostic_selected_critical_index
+        if self.diagnostic_selected_native_kind:
+            return "native", self.diagnostic_selected_native_kind
         return None
 
     def _diagnostic_finding_key(self, source, index):
@@ -532,6 +549,8 @@ class SliceSession(param.Parameterized):
             if index < 0 or index >= len(findings):
                 return None
             identity = critical_finding_identity(findings[index])
+        elif source == "native":
+            identity = {"kind": str(index)}
         else:
             return None
         encoded = json.dumps(
@@ -688,11 +707,16 @@ class SliceSession(param.Parameterized):
         self.deep_diagnostic_report = check.deep_report
         self.diagnostic_selected_component_index = check.selected_component_index
         self.diagnostic_selected_critical_index = check.selected_critical_index
+        self.diagnostic_selected_native_kind = check.selected_native_kind
         self.diagnostic_selected_bounds = check.selected_bounds
         self.diagnostic_detail_text = check.detail_text
         self.diagnostic_selected_evidence_text = check.evidence_text
         self.diagnostic_selected_cards_text = check.cards_text
         self.diagnostic_summary_text = check.summary_text
+        self.verified_slice_report = check.native_slice_report
+        self.verified_slice_status = (
+            check.native_slice_status or "No verified slice scan.")
+        self.investigation_snapshot = check.investigation_snapshot
         self.diagnostic_execution_state = check.execution_state
         self.diagnostic_active_check_id = check.check_id
         self._sync_diagnostic_review_and_followups()
@@ -727,7 +751,9 @@ class SliceSession(param.Parameterized):
 
     def activate_diagnostic_check(self, check_id: str) -> None:
         """Restore one retained check and render its remembered inspection view."""
-        if self.diagnostic_running or self._render_running:
+        if (self.diagnostic_running or self._render_running or
+                self.verified_slice_running or
+                self.verified_slice_page_running):
             self.status_text = "Wait for the current operation before changing checks."
             return
         self._capture_active_diagnostic_check()
@@ -824,6 +850,7 @@ class SliceSession(param.Parameterized):
         self._arrangement_checkpoint_armed = False
         self.diagnostic_selected_component_index = -1
         self.diagnostic_selected_critical_index = -1
+        self.diagnostic_selected_native_kind = ""
         self.diagnostic_selected_bounds = None
         self.diagnostic_critical_confirmation = None
         self._clear_selected_critical_artifacts()
@@ -1613,42 +1640,56 @@ class SliceSession(param.Parameterized):
 
     def clear_verified_slice_scan(self) -> None:
         """Discard a query and every page tied to its geometry and plane."""
+        self._capture_active_diagnostic_check()
         self._verified_slice_generation += 1
         self.verified_slice_running = False
         scan, self._verified_slice_scan = self._verified_slice_scan, None
-        if scan is not None:
+        if scan is not None and not self.verified_slice_page_running:
             scan.close()
         self._verified_slice_config = None
         self._verified_slice_revision = None
+        self._verified_slice_check_id = None
         self._verified_slice_attempted = set()
         self.verified_slice_report = None
         self.verified_slice_status = "No verified slice scan."
+        if (self.diagnostic_report is not None or
+                self.transition_diagnostic_report is not None):
+            self.investigation_snapshot = diagnostic_snapshot(
+                self.diagnostic_report, self.transition_diagnostic_report,
+                require_coverage=self._diagnostic_required_domain(
+                    self.committed_config) is not None)
+        else:
+            self.investigation_snapshot = None
 
     def export_verified_slice_report(self) -> None:
         """Export retained native evidence with page and model identity."""
-        report = self.verified_slice_report
-        if report is None:
+        check = self._active_diagnostic_check()
+        report = (check.native_slice_report if check is not None else
+                  self.verified_slice_report)
+        if report is None or check is None:
             self.verified_slice_status = "Run a verified slice scan before export."
             return
-        if (self._verified_slice_revision != self._current_geometry_revision() or
-                self._verified_slice_config != self.committed_config):
-            self.verified_slice_status = "Verified evidence is stale; scan again."
-            return
+        config = check.config
+        historical = bool(
+            check.stale or
+            check.geometry_revision != self._current_geometry_revision())
         try:
             filename = filename_with_suffix(
                 self.verified_slice_export_filename,
                 "geometry_verified_slice.json", ".json")
             write_json(filename, _json_safe({
                 "schema": "aleathor.verified-slice-errors.v1",
-                "model": _diagnostic_model_identity(self.viewer.model),
-                "geometry_revision": self._verified_slice_revision,
+                "model": check.model_identity,
+                "geometry_revision": check.geometry_revision,
+                "historical": historical,
                 "plane": {
-                    "axis": self._verified_slice_config.plane.axis,
-                    "value": self._verified_slice_config.plane.value,
-                    "origin": self._verified_slice_config.plane.origin,
-                    "normal": self._verified_slice_config.plane.normal,
-                    "up": self._verified_slice_config.plane.up,
+                    "axis": config.plane.axis,
+                    "value": config.plane.value,
+                    "origin": config.plane.origin,
+                    "normal": config.plane.normal,
+                    "up": config.plane.up,
                 },
+                "checked_bounds": check.required_domain,
                 "report": report,
             }))
         except (OSError, TypeError, ValueError) as exc:
@@ -1660,7 +1701,8 @@ class SliceSession(param.Parameterized):
 
     def start_verified_slice_scan(self) -> None:
         """Open a bounded query and schedule one independently reported page."""
-        if self.diagnostic_running or self._render_running:
+        if (self.diagnostic_running or self._render_running or
+                self.verified_slice_page_running):
             self.verified_slice_status = "Wait for the current geometry operation."
             return
         config = self.committed_config
@@ -1691,36 +1733,202 @@ class SliceSession(param.Parameterized):
         except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
             self.verified_slice_status = "Verified scan unavailable: {}".format(exc)
             return
+        self._capture_active_diagnostic_check()
+        self._clear_diagnostics(forget_active=False)
+        check = self._new_diagnostic_check(config)
         self._verified_slice_scan = scan
+        self._verified_slice_check_id = check.check_id
         self._verified_slice_attempted = set()
         self._verified_slice_config = config
         self._verified_slice_revision = self._current_geometry_revision()
         self.verified_slice_report = scan.report()
+        check.native_slice_report = self.verified_slice_report
+        check.native_slice_status = "Verified scan: 0/{} pages.".format(
+            scan.page_count)
+        check.investigation_snapshot = native_slice_snapshot(
+            self.verified_slice_report, require_coverage=True)
+        check.summary_text = investigation_summary_text(
+            check.investigation_snapshot)
+        check.execution_state = "running"
+        self.investigation_snapshot = check.investigation_snapshot
+        self.diagnostic_summary_text = check.summary_text
         self.verified_slice_running = True
-        self.verified_slice_status = "Verified scan: 0/{} pages.".format(scan.page_count)
+        self.verified_slice_status = check.native_slice_status
+        self._touch_diagnostic_checks()
         self._schedule_verified_slice_page()
 
     def pause_verified_slice_scan(self) -> None:
         self.verified_slice_running = False
         if self._verified_slice_scan is not None:
-            self.verified_slice_status = "Verified scan paused; completed pages retained."
+            waiting = self.verified_slice_page_running
+            self.verified_slice_status = (
+                "Pause requested; the current native page will finish safely."
+                if waiting else
+                "Verified scan paused; completed pages retained.")
+            check = self._verified_slice_check()
+            if check is not None:
+                check.native_slice_status = self.verified_slice_status
+                check.execution_state = "pausing" if waiting else "paused"
 
     def resume_verified_slice_scan(self) -> None:
+        if self.verified_slice_page_running:
+            self.verified_slice_status = (
+                "Wait for the current native page to finish before resuming.")
+            return
         if self._verified_slice_scan is None:
             self.start_verified_slice_scan()
             return
-        if self.verified_slice_report["finished"]:
+        check = self._verified_slice_check()
+        active = self._active_diagnostic_check()
+        if check is None or active is None or active.check_id != check.check_id:
+            self.verified_slice_status = (
+                "This retained check has no live continuation; run it again.")
+            return
+        if check.native_slice_report["finished"]:
             return
         self._verified_slice_attempted.intersection_update(
-            self.verified_slice_report["completed_page_indices"])
+            check.native_slice_report["completed_page_indices"])
         self.verified_slice_running = True
+        check.execution_state = "running"
         self._schedule_verified_slice_page()
+
+    def _verified_slice_check(self):
+        identifier = self._verified_slice_check_id
+        return next((item for item in self.diagnostic_checks
+                     if item.check_id == identifier), None)
+
+    def _publish_verified_slice_state(self, report, status, *, state=None):
+        """Publish native progress to its retained check and active projection."""
+        snapshot = native_slice_snapshot(report, require_coverage=True)
+        check = self._verified_slice_check()
+        if check is not None:
+            check.native_slice_report = report
+            check.native_slice_status = status
+            check.investigation_snapshot = snapshot
+            check.summary_text = investigation_summary_text(snapshot)
+            if state is not None:
+                check.execution_state = state
+            self._touch_diagnostic_checks()
+        if (check is None or
+                self.diagnostic_active_check_id == check.check_id):
+            self.verified_slice_report = report
+            self.verified_slice_status = status
+            self.investigation_snapshot = snapshot
+            self.diagnostic_summary_text = investigation_summary_text(snapshot)
+            self._update_diagnostic_navigator()
+        return snapshot
 
     def _schedule_verified_slice_page(self) -> None:
         if self._diagnostic_dispatcher is not None:
             generation = self._verified_slice_generation
             self._diagnostic_dispatcher(
-                lambda: self._run_verified_slice_page(generation))
+                lambda: self._start_verified_slice_page_worker(generation))
+
+    def _start_verified_slice_page_worker(self, generation) -> None:
+        """Start one native page off the document thread."""
+        if (generation != self._verified_slice_generation or
+                self.verified_slice_page_running or
+                not self.verified_slice_running):
+            return
+        scan = self._verified_slice_scan
+        if scan is None:
+            return
+        if self._verified_slice_revision != self._current_geometry_revision():
+            self.clear_verified_slice_scan()
+            self.verified_slice_status = (
+                "Verified scan stopped after geometry changed.")
+            return
+        index = next((i for i in range(scan.page_count)
+                      if i not in self._verified_slice_attempted), None)
+        if index is None:
+            self.verified_slice_running = False
+            report = scan.report()
+            if not report["finished"]:
+                self._publish_verified_slice_state(
+                    report,
+                    "Verified scan has failed pages; resume to retry them.",
+                    state="stopped")
+            return
+        self._verified_slice_attempted.add(index)
+        self.verified_slice_page_running = True
+
+        def worker():
+            try:
+                scan.run_page(index)
+                payload = ("completed", None)
+            except KeyboardInterrupt:
+                payload = ("interrupted", None)
+            except Exception as exc:
+                payload = ("failed", _worker_failure_text(exc))
+            dispatcher = self._diagnostic_dispatcher
+            if dispatcher is None:
+                scan.close()
+                return
+            dispatcher(lambda: self._finish_verified_slice_page_worker(
+                generation, scan, index, payload))
+
+        Thread(target=worker, name="aleathor-slice-check", daemon=True).start()
+
+    def _finish_verified_slice_page_worker(
+            self, generation, scan, index, payload) -> None:
+        """Publish one worker result on the owning document thread."""
+        self.verified_slice_page_running = False
+        if (self._closed or generation != self._verified_slice_generation or
+                scan is not self._verified_slice_scan):
+            scan.close()
+            return
+        state, detail = payload
+        if state == "interrupted":
+            self.verified_slice_running = False
+            self._publish_verified_slice_state(
+                scan.report(), "Verified scan interrupted; resume to retry.",
+                state="paused")
+            return
+        if state == "failed":
+            has_unattempted = len(self._verified_slice_attempted) < scan.page_count
+            if self.verified_slice_running and has_unattempted:
+                status = (
+                    "Verified page {} failed: {}; scanning other pages."
+                    .format(index + 1, detail))
+                next_state = "running"
+            else:
+                self.verified_slice_running = False
+                status = (
+                    "Verified scan has failed pages; resume to retry them.")
+                next_state = "stopped"
+            self._publish_verified_slice_state(
+                scan.report(), status, state=next_state)
+            if self.verified_slice_running and has_unattempted:
+                self._schedule_verified_slice_page()
+            return
+        self._finish_verified_slice_page(scan)
+
+    def _finish_verified_slice_page(self, scan) -> None:
+        """Publish a completed page and decide the next lifecycle transition."""
+        report = scan.report()
+        snapshot = native_slice_snapshot(report, require_coverage=True)
+        progress_note = (
+            "problems found so far" if snapshot.verdict.confirmed_categories
+            else "no problems found so far")
+        status = (
+            "Checking selected area: {}/{} pages · {}."
+            .format(len(report["completed_page_indices"]), scan.page_count,
+                    progress_note))
+        state = "running"
+        if report["finished"]:
+            self.verified_slice_running = False
+            status = snapshot.verdict.headline + "."
+            state = "completed"
+        elif not self.verified_slice_running:
+            status = "Verified scan paused; completed pages retained."
+            state = "paused"
+        elif len(self._verified_slice_attempted) < scan.page_count:
+            self._schedule_verified_slice_page()
+        else:
+            self.verified_slice_running = False
+            status = "Verified scan has failed pages; resume to retry them."
+            state = "stopped"
+        self._publish_verified_slice_state(report, status, state=state)
 
     def _run_verified_slice_page(self, generation=None) -> None:
         """Process exactly one page; a native call can block until it returns."""
@@ -1729,10 +1937,9 @@ class SliceSession(param.Parameterized):
         scan = self._verified_slice_scan
         if scan is None or not self.verified_slice_running:
             return
-        if (self._verified_slice_revision != self._current_geometry_revision() or
-                self._verified_slice_config != self.committed_config):
+        if self._verified_slice_revision != self._current_geometry_revision():
             self.clear_verified_slice_scan()
-            self.verified_slice_status = "Verified scan cleared after geometry or view change."
+            self.verified_slice_status = "Verified scan stopped after geometry changed."
             return
         index = next((i for i in range(scan.page_count)
                       if i not in self._verified_slice_attempted), None)
@@ -1747,42 +1954,18 @@ class SliceSession(param.Parameterized):
             scan.run_page(index)
         except KeyboardInterrupt:
             self.verified_slice_running = False
-            self.verified_slice_report = scan.report()
-            self.verified_slice_status = "Verified scan interrupted; resume to retry."
+            self._publish_verified_slice_state(
+                scan.report(), "Verified scan interrupted; resume to retry.",
+                state="paused")
             return
         except Exception as exc:
-            self.verified_slice_report = scan.report()
-            self.verified_slice_status = (
+            status = (
                 "Verified page {} failed: {}; scanning other pages."
                 .format(index + 1, _worker_failure_text(exc)))
+            self._publish_verified_slice_state(scan.report(), status)
             self._schedule_verified_slice_page()
             return
-        report = scan.report()
-        self.verified_slice_report = report
-        self.verified_slice_status = (
-            "Verified scan: {}/{} pages; evidence so far: {}; "
-            "{} display records omitted."
-            .format(len(report["completed_page_indices"]), scan.page_count,
-                    _verified_slice_evidence_text(report),
-                    report["omitted_display_records"]))
-        if report["finished"]:
-            self.verified_slice_running = False
-            if report["certified_clean"]:
-                self.verified_slice_status = "Verified scan complete: no defects in required domain."
-            elif report["unresolved_page_count"]:
-                self.verified_slice_status = (
-                    "Verified scan complete with {} unresolved pages; no clean verdict."
-                    .format(report["unresolved_page_count"]))
-            else:
-                self.verified_slice_status = (
-                    "Verified scan complete: defects found — {}."
-                    .format(_verified_slice_evidence_text(report)))
-        elif len(self._verified_slice_attempted) < scan.page_count:
-            self._schedule_verified_slice_page()
-        else:
-            self.verified_slice_running = False
-            self.verified_slice_status = (
-                "Verified scan has failed pages; resume to retry them.")
+        self._finish_verified_slice_page(scan)
 
     def diagnostic_primary_action(self):
         """Describe the single next action in the guided 2D workflow."""
@@ -1833,6 +2016,83 @@ class SliceSession(param.Parameterized):
             "action": "retry", "label": "Retry incomplete 2D verification",
             "disabled": False,
         }
+
+    def investigation_primary_action(self):
+        """Describe the one product action across supported check backends."""
+        active = self._active_diagnostic_check()
+        native = (active is not None and
+                  active.native_slice_report is not None)
+        if native:
+            report = active.native_slice_report
+            owns_live_query = active.check_id == self._verified_slice_check_id
+            if self.verified_slice_page_running and owns_live_query:
+                return {"action": "waiting_native",
+                        "label": "Pause requested…",
+                        "disabled": True}
+            if self.verified_slice_running and owns_live_query:
+                return {"action": "pause_native", "label": "Pause check",
+                        "disabled": False}
+            if (self._verified_slice_scan is not None and
+                    owns_live_query and
+                    not report.get("finished", False)):
+                return {"action": "resume_native", "label": "Resume check",
+                        "disabled": False}
+            return {"action": "start_native", "label": "Run check again",
+                    "disabled": False}
+        if (self.diagnostic_report is not None or
+                self.transition_diagnostic_report is not None):
+            action = dict(self.diagnostic_primary_action())
+            action["label"] = {
+                "scan": "Run check again",
+                "verify": "Continue checking area",
+                "resume": "Resume check",
+                "retry": "Retry incomplete check",
+                "pause": "Pause check",
+                "running": "Checking area…",
+            }.get(action["action"], action["label"])
+            return action
+        if self._diagnostic_required_domain(self.committed_config) is not None:
+            return {"action": "start_native", "label": "Check area",
+                    "disabled": False}
+        action = dict(self.diagnostic_primary_action())
+        if action["action"] == "scan":
+            action["label"] = "Check area"
+        return action
+
+    def investigation_scope_text(self) -> str:
+        """Describe the captured scope, or the scope configured for the next check."""
+        check = self._active_diagnostic_check()
+        config = check.config if check is not None else self.committed_config
+        required = (check.required_domain if check is not None else
+                    self._diagnostic_required_domain(config))
+        bounds = tuple(required or config.bounds)
+        plane = config.plane
+        if plane.axis is not None:
+            plane_text = "{} = {:.6g}".format(
+                plane.axis.upper(), float(plane.value))
+        else:
+            plane_text = "Oblique slice at ({:.4g}, {:.4g}, {:.4g})".format(
+                *plane.origin)
+        coverage = ("cell coverage required" if required is not None else
+                    "overlaps checked · gaps not assessed")
+        validity = " · historical" if check is not None and check.stale else ""
+        return (
+            "{} · U [{:.6g}, {:.6g}] · V [{:.6g}, {:.6g}] · {}{}"
+            .format(plane_text, *bounds, coverage, validity))
+
+    def start_geometry_investigation(self) -> None:
+        """Execute the primary geometry-check action without exposing routing."""
+        action = self.investigation_primary_action()["action"]
+        if action == "start_native":
+            self.start_verified_slice_scan()
+        elif action == "pause_native":
+            self.pause_verified_slice_scan()
+        elif action == "resume_native":
+            self.resume_verified_slice_scan()
+        elif action == "waiting_native":
+            return
+        else:
+            self.start_guided_geometry_check()
 
     def start_guided_geometry_check(self) -> None:
         """Run the screen or arrangement step selected by current evidence."""
@@ -2744,6 +3004,7 @@ class SliceSession(param.Parameterized):
         self.deep_diagnostic_report = None
         self.diagnostic_selected_component_index = -1
         self.diagnostic_selected_critical_index = -1
+        self.diagnostic_selected_native_kind = ""
         self.diagnostic_selected_bounds = None
         self.diagnostic_detail_text = diagnostic_component_explanation_text(None)
         self.diagnostic_execution_state = "ready"
@@ -2892,9 +3153,12 @@ class SliceSession(param.Parameterized):
             "critical_confirmation": check.critical_confirmation,
             "deep_grid": compact_deep_grid,
             "deep_report": check.deep_report,
+            "native_slice_report": check.native_slice_report,
+            "native_slice_status": check.native_slice_status,
             "selection": {
                 "component_index": check.selected_component_index,
                 "critical_index": check.selected_critical_index,
+                "native_kind": check.selected_native_kind,
                 "bounds": check.selected_bounds,
             },
             "detail_text": check.detail_text,
@@ -2910,7 +3174,7 @@ class SliceSession(param.Parameterized):
         """Build a compact, versioned session workspace document."""
         self._capture_active_diagnostic_check()
         return _json_safe({
-            "schema": "aleathor.geometry-investigation-workspace.v2",
+            "schema": "aleathor.geometry-investigation-workspace.v3",
             "model": _diagnostic_model_identity(self.viewer.model),
             "active_check_id": self.diagnostic_active_check_id,
             "checks": [self._diagnostic_workspace_check_document(check)
@@ -2929,6 +3193,158 @@ class SliceSession(param.Parameterized):
                 filename)
         except (OSError, TypeError, ValueError) as exc:
             self.status_text = "Geometry investigation save failed: {}".format(exc)
+
+    def _investigation_export_markdown(self, check, *, image_filename=None):
+        """Build a readable, backend-neutral report for one retained check."""
+        snapshot = check.investigation_snapshot
+        if snapshot is None:
+            raise ValueError("the selected check has no investigation evidence")
+        plane = check.config.plane
+        if plane.axis is not None:
+            plane_text = "{} = {:.12g}".format(
+                plane.axis.upper(), float(plane.value))
+        else:
+            plane_text = (
+                "origin {} · normal {} · up {}".format(
+                    tuple(plane.origin), tuple(plane.normal), tuple(plane.up)))
+        checked_bounds = check.required_domain or check.config.bounds
+        validity = ("Historical — geometry has changed" if check.stale else
+                    "Current geometry revision")
+        rows = diagnostic_result_catalog(
+            check.diagnostic_report, check.transition_report,
+            maximum=1_000_000,
+            investigation_snapshot=snapshot)["rows"]
+        lines = [
+            "# Geometry investigation — check {}".format(check.sequence),
+            "",
+            "## Verdict",
+            "",
+            snapshot.verdict.headline,
+            "",
+            "## Checked scope",
+            "",
+            "- Plane: {}".format(plane_text),
+            "- Bounds (plane coordinates): {}".format(
+                tuple(float(value) for value in checked_bounds)),
+            "- Geometry revision: {}".format(check.geometry_revision),
+            "- Validity: {}".format(validity),
+            "- Created: {}".format(check.created_at),
+            "",
+            "## Category coverage",
+            "",
+        ]
+        for item in snapshot.coverage:
+            lines.append("- {}: {}{}".format(
+                item.category.capitalize(), item.state.replace("_", " "),
+                " — {}".format(item.reason.replace("_", " "))
+                if item.reason else ""))
+        lines.extend(("", "## Findings", ""))
+        if rows:
+            lines.extend("{}. {}".format(index, row["label"])
+                         for index, row in enumerate(rows, 1))
+        else:
+            lines.append("No retained findings.")
+        selected = check.detail_text.strip()
+        if selected:
+            lines.extend(("", "## Selected finding", "", selected))
+        lines.extend(("", "## Limitations", ""))
+        if not snapshot.detail_available:
+            lines.append(
+                "- Some drawing/detail records were omitted by retention limits.")
+        if not snapshot.verdict.fully_checked:
+            lines.append(
+                "- This check is incomplete; unchecked or unresolved scope remains.")
+        if not snapshot.verdict.gaps_assessed:
+            lines.append("- Gaps were not assessed by this check.")
+        lines.append(
+            "- Related evidence locations are not claimed to form one connected defect.")
+        if check.stale:
+            lines.append(
+                "- The result is historical; no image was regenerated from newer geometry.")
+        elif image_filename is not None:
+            lines.extend(("", "## Annotated slice", "",
+                          "![Annotated checked area]({})".format(image_filename)))
+        return "\n".join(lines) + "\n"
+
+    @staticmethod
+    def _investigation_png_context(check):
+        return {
+            "check_id": check.check_id,
+            "report": check.diagnostic_report,
+            "grid": check.diagnostic_grid,
+            "deep_report": check.deep_report,
+            "deep_grid": check.deep_grid,
+            "transition_report": check.transition_report,
+            "native_slice_report": check.native_slice_report,
+            "finding_filter": "All",
+            "selected_component_index": check.selected_component_index,
+            "selected_critical_index": check.selected_critical_index,
+            "selected_native_kind": check.selected_native_kind,
+            "plane": check.config.plane,
+            "show_advanced": False,
+            "show_unchecked": True,
+        }
+
+    def export_investigation(self) -> None:
+        """Export Markdown, JSON evidence, and a current-revision annotated PNG."""
+        self._capture_active_diagnostic_check()
+        check = self._active_diagnostic_check()
+        if check is None or check.investigation_snapshot is None:
+            self.status_text = "Select a retained geometry check before export."
+            return
+        requested = Path(
+            self.investigation_export_filename.strip() or
+            "geometry_investigation")
+        base = (requested.with_suffix("") if requested.suffix.lower() in
+                {".md", ".json", ".png"} else requested)
+        markdown_path = Path(str(base) + ".md")
+        evidence_path = Path(str(base) + ".json")
+        image_path = Path(str(base) + ".png")
+        image_written = False
+        self.is_rendering = True
+        try:
+            if not check.stale:
+                bounds = tuple(check.required_domain or check.config.bounds)
+                config = replace(
+                    check.config,
+                    viewport=Viewport2D.from_bounds(check.config.plane, bounds),
+                    bounds=bounds)
+                resolution = png_resolution(
+                    config, mode=self.export_size_mode,
+                    maximum_dimension=self.export_max_dimension,
+                    width=self.export_width, height=self.export_height)
+                export_png(
+                    self.viewer.render_service, config,
+                    filename=str(image_path), resolution=resolution,
+                    write_metadata=False,
+                    diagnostic_context=self._investigation_png_context(check))
+                image_written = True
+            evidence = {
+                "schema": "aleathor.geometry-investigation-export.v1",
+                "model": check.model_identity,
+                "historical": bool(check.stale),
+                "snapshot": asdict(check.investigation_snapshot),
+                "check": self._diagnostic_workspace_check_document(check),
+            }
+            write_json(str(evidence_path), _json_safe(evidence))
+            markdown_path.write_text(
+                self._investigation_export_markdown(
+                    check,
+                    image_filename=image_path.name if image_written else None),
+                encoding="utf-8")
+        except KeyboardInterrupt:
+            self.status_text = "Investigation export cancelled."
+            return
+        except (OSError, RuntimeError, TypeError, ValueError) as exc:
+            self.status_text = "Investigation export failed: {}".format(exc)
+            return
+        finally:
+            self.is_rendering = False
+        exported = [str(markdown_path), str(evidence_path)]
+        if image_written:
+            exported.append(str(image_path))
+        self.status_text = "Investigation exported: {}.".format(
+            ", ".join(exported))
 
     def _diagnostic_workspace_check_from_document(
             self, value, *, compatible, defaults):
@@ -2978,7 +3394,8 @@ class SliceSession(param.Parameterized):
         bounds = optional_bounds(selection.get("bounds"), "selection bounds")
         inspection_bounds = optional_bounds(
             value.get("inspection_bounds"), "inspection bounds")
-        for name in ("diagnostic_report", "transition_report", "deep_report"):
+        for name in ("diagnostic_report", "transition_report", "deep_report",
+                     "native_slice_report"):
             if value.get(name) is not None and not isinstance(
                     value.get(name), dict):
                 raise ValueError("workspace {} must be an object".format(name))
@@ -2989,6 +3406,19 @@ class SliceSession(param.Parameterized):
         if execution_state in {"running", "pausing"}:
             execution_state = "paused"
             execution_stop_reason = "workspace_loaded_without_worker"
+        native_report = value.get("native_slice_report")
+        diagnostic_report = value.get("diagnostic_report")
+        transition_report = value.get("transition_report")
+        required_domain = value.get("required_domain")
+        snapshot = (
+            native_slice_snapshot(
+                native_report, require_coverage=required_domain is not None)
+            if native_report is not None else
+            diagnostic_snapshot(
+                diagnostic_report, transition_report,
+                require_coverage=required_domain is not None)
+            if diagnostic_report is not None or transition_report is not None
+            else None)
         return DiagnosticCheckRecord(
             check_id=check_id,
             sequence=int(value.get("sequence", 0)),
@@ -2996,7 +3426,7 @@ class SliceSession(param.Parameterized):
             config=config,
             geometry_revision=int(value.get("geometry_revision", 0)),
             quality=str(value.get("quality", "Fast")),
-            required_domain=value.get("required_domain"),
+            required_domain=required_domain,
             model_identity=value.get("model_identity"),
             parent_check_id=value.get("parent_check_id"),
             parent_finding_key=value.get("parent_finding_key"),
@@ -3015,19 +3445,23 @@ class SliceSession(param.Parameterized):
             execution_state=execution_state,
             execution_stop_reason=execution_stop_reason,
             diagnostic_grid=value.get("diagnostic_grid"),
-            diagnostic_report=value.get("diagnostic_report"),
-            transition_report=value.get("transition_report"),
+            diagnostic_report=diagnostic_report,
+            transition_report=transition_report,
             critical_confirmation=value.get("critical_confirmation"),
             deep_grid=value.get("deep_grid"),
             deep_report=value.get("deep_report"),
             selected_component_index=int(selection.get(
                 "component_index", -1)),
             selected_critical_index=int(selection.get("critical_index", -1)),
+            selected_native_kind=str(selection.get("native_kind", "")),
             selected_bounds=bounds,
             detail_text=str(value.get("detail_text", "")),
             evidence_text=str(value.get("evidence_text", "")),
             cards_text=str(value.get("cards_text", "")),
             summary_text=str(value.get("summary_text", "")),
+            investigation_snapshot=snapshot,
+            native_slice_report=native_report,
+            native_slice_status=str(value.get("native_slice_status", "")),
             inspection_bounds=inspection_bounds,
             stale=bool(value.get("stale", False) or not compatible),
             heavy_data_evicted=True,
@@ -3042,7 +3476,8 @@ class SliceSession(param.Parameterized):
             document = read_json(filename)
             if (not isinstance(document, dict) or document.get("schema") not in {
                     "aleathor.geometry-investigation-workspace.v1",
-                    "aleathor.geometry-investigation-workspace.v2"}):
+                    "aleathor.geometry-investigation-workspace.v2",
+                    "aleathor.geometry-investigation-workspace.v3"}):
                 raise ValueError("unsupported geometry investigation workspace")
             saved_model = document.get("model")
             current_model = _json_safe(
@@ -3367,6 +3802,7 @@ class SliceSession(param.Parameterized):
         self.deep_diagnostic_grid = None
         self.diagnostic_selected_component_index = -1
         self.diagnostic_selected_critical_index = -1
+        self.diagnostic_selected_native_kind = ""
         self.diagnostic_selected_bounds = None
         self.diagnostic_detail_text = diagnostic_component_text(None)
         self._clear_selected_critical_artifacts()
@@ -3398,6 +3834,7 @@ class SliceSession(param.Parameterized):
         if not deep:
             self.diagnostic_selected_component_index = index
             self.diagnostic_selected_critical_index = -1
+            self.diagnostic_selected_native_kind = ""
             self.diagnostic_critical_confirmation = None
             self.diagnostic_selected_bounds = None
         self.diagnostic_detail_text = diagnostic_component_explanation_text(
@@ -3417,6 +3854,7 @@ class SliceSession(param.Parameterized):
             return
         self.diagnostic_selected_component_index = -1
         self.diagnostic_selected_critical_index = index
+        self.diagnostic_selected_native_kind = ""
         self.diagnostic_selected_bounds = None
         self.diagnostic_critical_confirmation = None
         finding = self._critical_finding_with_context(index)
@@ -3426,7 +3864,7 @@ class SliceSession(param.Parameterized):
         self._capture_active_diagnostic_check()
         self._update_diagnostic_navigator()
 
-    def select_diagnostic_result(self, source: str, index: int, *,
+    def select_diagnostic_result(self, source: str, index, *,
                                  focus: bool = True) -> None:
         """Select one navigator row and optionally focus its retained bounds."""
         bounds = None
@@ -3455,6 +3893,68 @@ class SliceSession(param.Parameterized):
                     bounds = (bounds[0], bounds[2], bounds[1], bounds[3])
             if bounds is None:
                 bounds = self._point_focus_bounds(finding.get("uv"))
+        elif source == "native":
+            snapshot = self.investigation_snapshot
+            kind = str(index)
+            records = tuple(
+                item for item in (snapshot.evidence if snapshot else ())
+                if item.source == "native_slice" and item.kind == kind)
+            if not records:
+                return
+            self.diagnostic_selected_component_index = -1
+            self.diagnostic_selected_critical_index = -1
+            self.diagnostic_selected_native_kind = kind
+            cells = tuple(sorted({cell for item in records
+                                  for cell in item.owner_cell_ids}))
+            context_cells = tuple(sorted({cell for item in records
+                                          for cell in item.context_cell_ids}))
+            surfaces = tuple(sorted({item.surface_id for item in records
+                                     if item.surface_id is not None}))
+            title = {
+                "gap": "Gap · uncovered space",
+                "overlap": "Overlap · multiple cells own space",
+                "unresolved": "Needs review · area not fully classified",
+                "problem": "Confirmed geometry problem",
+            }.get(kind, "Geometry finding")
+            lines = ["**{}**".format(title)]
+            if cells:
+                lines.append("**Owning cells:** {}".format(
+                    ", ".join(str(value) for value in cells)))
+            if context_cells:
+                lines.append("**Adjacent/context cells:** {}".format(
+                    ", ".join(str(value) for value in context_cells)))
+            if surfaces:
+                lines.append("**Surfaces:** {}".format(
+                    ", ".join(str(value) for value in surfaces)))
+            lines.extend((
+                "**Support:** {} related native evidence location(s).".format(
+                    len(records)),
+                "The listed locations are related evidence; connectivity "
+                "between them is not implied.",
+            ))
+            self.diagnostic_detail_text = "  \n".join(lines)
+            points = []
+            for item in records:
+                points.extend(point for point in
+                              (item.uv, item.uv_start, item.uv_end)
+                              if point is not None)
+                if item.uv is not None and item.radius is not None:
+                    u, v = item.uv
+                    radius = item.radius
+                    points.extend(((u - radius, v - radius),
+                                   (u + radius, v + radius)))
+                if item.bounds is not None:
+                    u_min, u_max, v_min, v_max = item.bounds
+                    points.extend(((u_min, v_min), (u_max, v_max)))
+            if points:
+                u_values = [point[0] for point in points]
+                v_values = [point[1] for point in points]
+                bounds = (min(u_values), max(u_values),
+                          min(v_values), max(v_values))
+                if bounds[0] == bounds[1] or bounds[2] == bounds[3]:
+                    bounds = self._point_focus_bounds(points[0])
+            self._sync_diagnostic_review_and_followups()
+            self._capture_active_diagnostic_check()
         else:
             return
         if focus and bounds is not None:
@@ -3477,10 +3977,13 @@ class SliceSession(param.Parameterized):
             self.diagnostic_report, self.transition_diagnostic_report,
             finding_filter=self.diagnostic_finding_filter,
             sort_by=self.diagnostic_result_sort,
-            maximum=self.diagnostic_max_results)["rows"]
+            maximum=self.diagnostic_max_results,
+            investigation_snapshot=self.investigation_snapshot)["rows"]
         selected = (("coverage", self.diagnostic_selected_component_index)
                     if self.diagnostic_selected_component_index >= 0 else
-                    ("critical", self.diagnostic_selected_critical_index))
+                    ("critical", self.diagnostic_selected_critical_index)
+                    if self.diagnostic_selected_critical_index >= 0 else
+                    ("native", self.diagnostic_selected_native_kind))
         position = next((i for i, row in enumerate(rows)
                          if diagnostic_row_contains(row, selected)), None)
         if position is None:
@@ -3508,12 +4011,15 @@ class SliceSession(param.Parameterized):
             self.diagnostic_report, self.transition_diagnostic_report,
             finding_filter=self.diagnostic_finding_filter,
             sort_by=self.diagnostic_result_sort,
-            maximum=self.diagnostic_max_results)["rows"]
+            maximum=self.diagnostic_max_results,
+            investigation_snapshot=self.investigation_snapshot)["rows"]
         if not rows:
             return
         selected = (("coverage", self.diagnostic_selected_component_index)
                     if self.diagnostic_selected_component_index >= 0 else
-                    ("critical", self.diagnostic_selected_critical_index))
+                    ("critical", self.diagnostic_selected_critical_index)
+                    if self.diagnostic_selected_critical_index >= 0 else
+                    ("native", self.diagnostic_selected_native_kind))
         current = next((i for i, row in enumerate(rows)
                         if diagnostic_row_contains(row, selected)), -1)
         target = max(0, min(len(rows) - 1, current + int(direction)))
@@ -3638,7 +4144,10 @@ class SliceSession(param.Parameterized):
         """Create a child check for the selected finding's focused area."""
         if not self._require_current_diagnostics("verify a local area"):
             return
-        if self.diagnostic_running:
+        if (self.diagnostic_running or self.verified_slice_running or
+                self.verified_slice_page_running):
+            self.status_text = (
+                "Wait for the current geometry check before rechecking a neighborhood.")
             return
         parent = self._active_diagnostic_check()
         finding_key = self._selected_diagnostic_finding_key()
@@ -3849,6 +4358,7 @@ class SliceSession(param.Parameterized):
             return
         self.diagnostic_selected_component_index = -1
         self.diagnostic_selected_critical_index = -1
+        self.diagnostic_selected_native_kind = ""
         self.diagnostic_critical_confirmation = None
         self.diagnostic_selected_bounds = tuple(float(value) for value in bounds)
         self._clear_selected_critical_artifacts()
@@ -4009,10 +4519,15 @@ class SliceSession(param.Parameterized):
         self.deep_diagnostic_report = None
         self.diagnostic_selected_component_index = -1
         self.diagnostic_selected_critical_index = -1
+        self.diagnostic_selected_native_kind = ""
         self.diagnostic_selected_bounds = None
         self.diagnostic_detail_text = diagnostic_component_text(None)
         self._clear_selected_critical_artifacts()
         self.diagnostic_summary_text = diagnostic_summary_text(None, None)
+        self.investigation_snapshot = (
+            native_slice_snapshot(self.verified_slice_report,
+                                  require_coverage=True)
+            if self.verified_slice_report is not None else None)
         self.diagnostic_navigator_text = ""
         self.diagnostic_execution_state = "idle"
         self.diagnostic_review_status = "Unreviewed"
@@ -4151,9 +4666,11 @@ class SliceSession(param.Parameterized):
             "deep_report": self.deep_diagnostic_report,
             "deep_grid": self.deep_diagnostic_grid,
             "transition_report": self.transition_diagnostic_report,
+            "native_slice_report": self.verified_slice_report,
             "finding_filter": self.diagnostic_finding_filter,
             "selected_component_index": self.diagnostic_selected_component_index,
             "selected_critical_index": self.diagnostic_selected_critical_index,
+            "selected_native_kind": self.diagnostic_selected_native_kind,
             "plane": self.viewer.plane,
             "show_advanced": self.diagnostic_advanced_visible,
             "show_unchecked": self.diagnostic_unchecked_visible,

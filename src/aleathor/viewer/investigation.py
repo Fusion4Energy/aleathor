@@ -73,11 +73,15 @@ class DiagnosticCheckRecord:
     deep_report: Any = None
     selected_component_index: int = -1
     selected_critical_index: int = -1
+    selected_native_kind: str = ""
     selected_bounds: Optional[Bounds] = None
     detail_text: str = ""
     evidence_text: str = ""
     cards_text: str = ""
     summary_text: str = ""
+    investigation_snapshot: Any = None
+    native_slice_report: Any = None
+    native_slice_status: str = ""
     inspection_bounds: Optional[Bounds] = None
     stale: bool = False
     heavy_data_evicted: bool = False

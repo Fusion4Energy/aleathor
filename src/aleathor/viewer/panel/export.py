@@ -29,7 +29,8 @@ from .presentation import (analytic_boundary_data, arrangement_completion_data,
                            axis_labels, critical_finding_data, diagnostic_data,
                            sampled_boundary_data, selected_cell_overlay_data,
                            selected_component_outline_data,
-                           selected_critical_evidence_data)
+                           selected_critical_evidence_data,
+                           verified_slice_data)
 
 
 @dataclass(frozen=True)
@@ -121,6 +122,63 @@ def _draw_diagnostic_overlays(axes, result, render_service, context, *, offset):
     from matplotlib.patches import Rectangle
 
     ox, oy = offset
+
+    native = verified_slice_data(context.get("native_slice_report"))
+    selected_native = str(context.get("selected_native_kind", ""))
+    native_segments = []
+    native_colors = []
+    native_widths = []
+    native_styles = []
+    for xs, ys, color, dash, kind in zip(
+            native["lines"].get("xs", ()), native["lines"].get("ys", ()),
+            native["lines"].get("color", ()),
+            native["lines"].get("dash", ()),
+            native["lines"].get("kind", ())):
+        native_segments.append([(float(x) - ox, float(y) - oy)
+                                for x, y in zip(xs, ys)])
+        native_colors.append(color)
+        native_widths.append(3.6 if kind == selected_native else 2.0)
+        native_styles.append("--" if dash == "dashed" else ":")
+    if native_segments:
+        axes.add_collection(LineCollection(
+            native_segments, colors=native_colors, linewidths=native_widths,
+            linestyles=native_styles, zorder=7))
+
+    for xs, ys, color, kind in zip(
+            native["regions"].get("xs", ()),
+            native["regions"].get("ys", ()),
+            native["regions"].get("color", ()),
+            native["regions"].get("kind", ())):
+        axes.fill(
+            [float(x) - ox for x in xs], [float(y) - oy for y in ys],
+            facecolor=color, edgecolor=color,
+            alpha=0.3 if kind == selected_native else 0.16,
+            linewidth=2.4 if kind == selected_native else 1.0, zorder=6)
+
+    marker_names = {"x": "x", "diamond": "D"}
+    for x, y, color, marker, kind in zip(
+            native["witnesses"].get("x", ()),
+            native["witnesses"].get("y", ()),
+            native["witnesses"].get("color", ()),
+            native["witnesses"].get("marker", ()),
+            native["witnesses"].get("kind", ())):
+        axes.scatter(
+            [float(x) - ox], [float(y) - oy], color=color,
+            marker=marker_names.get(marker, "o"),
+            s=100 if kind == selected_native else 62,
+            linewidths=2.2, zorder=8)
+
+    for left, right, bottom, top, color in zip(
+            native["boxes"].get("left", ()),
+            native["boxes"].get("right", ()),
+            native["boxes"].get("bottom", ()),
+            native["boxes"].get("top", ()),
+            native["boxes"].get("color", ())):
+        axes.add_patch(Rectangle(
+            (float(left) - ox, float(bottom) - oy),
+            float(right) - float(left), float(top) - float(bottom),
+            facecolor=color, edgecolor=color, alpha=0.12,
+            hatch="///", linewidth=1.0, zorder=5))
 
     def lines(data, *, width_scale=1.0, zorder=5):
         segments, colors, widths = [], [], []

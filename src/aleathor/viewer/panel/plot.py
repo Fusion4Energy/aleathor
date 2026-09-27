@@ -89,6 +89,10 @@ class BokehSlicePlot:
         self._sampled_boundary_selection_callback = None
         self._critical_diagnostic_selection_callback = None
         self._provisional_selection_callback = None
+        self._verified_line_selection_callback = None
+        self._verified_region_selection_callback = None
+        self._verified_witness_selection_callback = None
+        self._verified_box_selection_callback = None
         self._closed = False
         self.display_request = None
         self._diagnostics_visible = bool(getattr(
@@ -305,7 +309,7 @@ return Number(offset.toPrecision(12)).toString();
             renderers=[verified_boxes], tooltips=[("Scan coverage", "@label")]))
         verified_lines = self.figure.multi_line(
             xs="xs", ys="ys", source=self.verified_slice_lines,
-            line_color="#d32f2f", line_width=2.5, line_dash="dotted")
+            line_color="color", line_width=2.5, line_dash="dash")
         verified_witnesses = self.figure.scatter(
             x="x", y="y", source=self.verified_slice_witnesses,
             marker="marker", size=13, fill_color="color", fill_alpha=0.12,
@@ -395,6 +399,18 @@ return Number(offset.toPrecision(12)).toString();
         self._provisional_selection_callback = self._provisional_selected
         self.provisional.selected.on_change(
             "indices", self._provisional_selection_callback)
+        self._verified_line_selection_callback = self._verified_line_selected
+        self.verified_slice_lines.selected.on_change(
+            "indices", self._verified_line_selection_callback)
+        self._verified_region_selection_callback = self._verified_region_selected
+        self.verified_slice_regions.selected.on_change(
+            "indices", self._verified_region_selection_callback)
+        self._verified_witness_selection_callback = self._verified_witness_selected
+        self.verified_slice_witnesses.selected.on_change(
+            "indices", self._verified_witness_selection_callback)
+        self._verified_box_selection_callback = self._verified_box_selected
+        self.verified_slice_boxes.selected.on_change(
+            "indices", self._verified_box_selection_callback)
         self.diagnostic_overlay_renderers = [
             self.provisional_renderer, self.arrangement_completion_renderer,
             self.diagnostic_boundary_halo_renderer,
@@ -1111,12 +1127,34 @@ state.frame = requestAnimationFrame(() => {
             data["left"][index], data["right"][index],
             data["bottom"][index], data["top"][index]))
 
+    def _verified_source_selected(self, source, indices):
+        if self._closed or not indices or source is None:
+            return
+        index = int(indices[0])
+        kinds = source.data.get("kind", ())
+        if index < len(kinds):
+            self.session.select_diagnostic_result(
+                "native", str(kinds[index]), focus=False)
+
+    def _verified_line_selected(self, _attribute, _old, indices):
+        self._verified_source_selected(self.verified_slice_lines, indices)
+
+    def _verified_region_selected(self, _attribute, _old, indices):
+        self._verified_source_selected(self.verified_slice_regions, indices)
+
+    def _verified_witness_selected(self, _attribute, _old, indices):
+        self._verified_source_selected(self.verified_slice_witnesses, indices)
+
+    def _verified_box_selected(self, _attribute, _old, indices):
+        self._verified_source_selected(self.verified_slice_boxes, indices)
+
     def sync_diagnostic_selection(self):
         """Mirror a navigator selection into the stable diagnostic sources."""
         if self._closed or self.diagnostics is None:
             return
         component = self.session.diagnostic_selected_component_index
         critical = self.session.diagnostic_selected_critical_index
+        native = self.session.diagnostic_selected_native_kind
 
         def source_index(source, column, value):
             values = source.data.get(column, ())
@@ -1143,6 +1181,10 @@ state.frame = requestAnimationFrame(() => {
             if critical < 0 and int(item) == component and
             index < len(sampled_scopes) and sampled_scopes[index] == "viewport"]
 
+        def native_indices(source):
+            return [index for index, kind in enumerate(
+                    source.data.get("kind", ())) if native and kind == native]
+
         def apply():
             self.diagnostics.selected.indices = (
                 [diagnostic_index] if diagnostic_index is not None else [])
@@ -1150,6 +1192,14 @@ state.frame = requestAnimationFrame(() => {
                 [critical_index] if critical_index is not None else [])
             self.diagnostic_boundaries.selected.indices = boundary_indices
             self.sampled_diagnostic_boundaries.selected.indices = sampled_indices
+            self.verified_slice_lines.selected.indices = native_indices(
+                self.verified_slice_lines)
+            self.verified_slice_regions.selected.indices = native_indices(
+                self.verified_slice_regions)
+            self.verified_slice_witnesses.selected.indices = native_indices(
+                self.verified_slice_witnesses)
+            self.verified_slice_boxes.selected.indices = native_indices(
+                self.verified_slice_boxes)
 
         self._deliver(apply)
         self.apply_selected_evidence()
@@ -1419,6 +1469,19 @@ state.frame = requestAnimationFrame(() => {
         remove_selection_callback(
             self.provisional, self._provisional_selection_callback)
         self._provisional_selection_callback = None
+        remove_selection_callback(
+            self.verified_slice_lines, self._verified_line_selection_callback)
+        self._verified_line_selection_callback = None
+        remove_selection_callback(
+            self.verified_slice_regions, self._verified_region_selection_callback)
+        self._verified_region_selection_callback = None
+        remove_selection_callback(
+            self.verified_slice_witnesses,
+            self._verified_witness_selection_callback)
+        self._verified_witness_selection_callback = None
+        remove_selection_callback(
+            self.verified_slice_boxes, self._verified_box_selection_callback)
+        self._verified_box_selection_callback = None
         self.session = None
         self.context = None
         self._pane = None

@@ -19,6 +19,7 @@ It focuses on inspecting existing MCNP and OpenMC-style geometry models, finding
 - [API Reference](API.md): find public classes, functions, and methods grouped by task.
 - [Architecture](ARCHITECTURE.md): contributor-facing internals and C/Python design.
 - [Geometry Validation](API.md#geometry-validation): public API for geometry diagnostics.
+- [Viewer2D Geometry Investigation](GEOMETRY_INVESTIGATION.md): checked-scope, verdict, findings, capability, and export semantics.
 
 ## Installation
 

@@ -284,7 +284,8 @@ class SliceErrorScan:
             "finished": finished,
             "scope_classified": classified,
             "certified_clean": (classified and defects == 0 and
-                                defect_circles == 0 and defect_intervals == 0),
+                                defect_circles == 0 and defect_intervals == 0 and
+                                gap_witnesses == 0 and overlap_witnesses == 0),
             "defect_region_count": defects,
             "unresolved_region_count": unresolved_regions,
             "confirmed_gap_witness_count": gap_witnesses,

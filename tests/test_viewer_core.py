@@ -2144,7 +2144,7 @@ def test_geometry_investigation_workspace_round_trip_and_read_only_import(
 
     document = __import__("json").loads(filename.read_text())
     assert document["schema"] == \
-        "aleathor.geometry-investigation-workspace.v2"
+        "aleathor.geometry-investigation-workspace.v3"
     assert "cell_ids" not in document["checks"][0]["diagnostic_grid"]
 
     restored = SliceSession(SliceViewer(simple_model, pixel_size=(24, 24)))
@@ -3782,14 +3782,16 @@ def test_panel_exposes_one_opinionated_geometry_diagnostic_workflow(simple_model
     assert "Errors & Diagnostics" not in section_titles
     assert "aleathor-issues-workspace" in diagnostics.css_classes
     assert diagnostics[1].visible is False
-    analyst_columns, support = diagnostics[1].objects
+    scope, analyst_columns, support = diagnostics[1].objects
+    assert scope[0].object == "#### Check scope"
+    assert scope[1].name == "Cell coverage"
     selected_issue = analyst_columns[1]
     assert [item.name for item in selected_issue[4]] == [
         "Context", "Inspect closer", "Check overview"]
     evidence_tabs = selected_issue[-1][1]
     assert evidence_tabs._names == ["Evidence", "Involved cards"]
     assert support._names == [
-        "Check settings", "Checkpoint and reproducibility",
+        "Check settings", "Plot evidence", "Checkpoint and reproducibility",
         "Advanced diagnostic safety caps", "How geometry checking works"]
     assert diagnostics not in view.rail.objects
     assert view.root.objects.index(diagnostics) == \

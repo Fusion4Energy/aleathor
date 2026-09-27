@@ -30,12 +30,14 @@ LEGEND_PAGE_SIZE = 50
 
 def verified_slice_data(report):
     """Make separate Bokeh sources for native verified and unresolved evidence."""
-    lines = {"xs": [], "ys": [], "label": []}
-    regions = {"xs": [], "ys": [], "color": [], "label": []}
-    witnesses = {"x": [], "y": [], "color": [], "marker": [], "label": []}
+    lines = {"xs": [], "ys": [], "color": [], "dash": [],
+             "kind": [], "label": []}
+    regions = {"xs": [], "ys": [], "color": [], "kind": [], "label": []}
+    witnesses = {"x": [], "y": [], "color": [], "marker": [],
+                 "kind": [], "label": []}
     boxes = {"left": [], "right": [], "bottom": [], "top": [],
              "color": [], "fill_alpha": [], "line_alpha": [],
-             "line_dash": [], "label": []}
+             "line_dash": [], "kind": [], "label": []}
     if report is None:
         return {"lines": lines, "regions": regions,
                 "witnesses": witnesses, "boxes": boxes}
@@ -44,6 +46,11 @@ def verified_slice_data(report):
         start, end = item["uv_start"], item["uv_end"]
         lines["xs"].append([start[0], end[0]])
         lines["ys"].append([start[1], end[1]])
+        lines["color"].append(
+            "#d32f2f" if item["kind"] == "gap" else "#8e24aa")
+        lines["dash"].append(
+            "dashed" if item["kind"] == "gap" else "dotted")
+        lines["kind"].append(item["kind"])
         lines["label"].append(
             "Verified {} boundary · surface {} · page {}".format(
                 item["kind"], item["surface_id"], item["page_index"] + 1))
@@ -55,6 +62,7 @@ def verified_slice_data(report):
         regions["ys"].append([point[1] for point in polygon])
         regions["color"].append(
             "#d32f2f" if item["kind"] == "gap" else "#8e24aa")
+        regions["kind"].append(item["kind"])
         regions["label"].append(
             "Verified {} region · page {}".format(
                 item["kind"], item["page_index"] + 1))
@@ -65,6 +73,7 @@ def verified_slice_data(report):
             "#d32f2f" if item["kind"] == "gap" else "#8e24aa")
         witnesses["marker"].append(
             "x" if item["kind"] == "gap" else "diamond")
+        witnesses["kind"].append(item["kind"])
         owner_ids = [str(owner.get("cell_id", 0))
                      for owner in item.get("owners", ())]
         owner_text = (" · cells " + ", ".join(owner_ids)) if owner_ids else ""
@@ -87,6 +96,7 @@ def verified_slice_data(report):
             boxes["line_dash"].append(
                 "dashed" if kind == "pending" else
                 "dotted" if kind == "unclassified" else "solid")
+            boxes["kind"].append("unresolved")
             source = ""
             if item.get("scope") == "localized_numerical":
                 source = " · cell {} · surface {} · occurrence {}".format(
@@ -1652,8 +1662,47 @@ def diagnostic_header_text(report, transition_report, *, running=False,
     return "**Incomplete check** · a clean verdict is not yet available."
 
 
+def investigation_header_text(snapshot, *, running=False, stale=False) -> str:
+    """Return the shared product verdict for every geometry-check backend."""
+    if running:
+        return "**Checking selected area…** Completed evidence remains available."
+    if stale:
+        return "**Historical result** · the geometry has changed."
+    if snapshot is None:
+        return "**Not checked** · no geometry evidence is available."
+    verdict = snapshot.verdict
+    text = "**{}**".format(verdict.headline)
+    if not snapshot.detail_available:
+        text += " · some retained drawing details are unavailable"
+    return text
+
+
+def investigation_summary_text(snapshot) -> str:
+    """Explain the shared verdict without exposing backend record counts."""
+    if snapshot is None:
+        return "**Not checked.** No geometry evidence is available."
+    verdict = snapshot.verdict
+    lines = ["**{}**".format(verdict.headline)]
+    labels = {
+        "gap": "Gaps",
+        "overlap": "Overlaps",
+        "transition": "Transitions needing review",
+        "problem": "Confirmed geometry problems",
+    }
+    if verdict.confirmed_categories:
+        lines.append("Confirmed: {}.".format(
+            ", ".join(labels.get(kind, kind.replace("_", " ").title())
+                      for kind in verdict.confirmed_categories)))
+    if not verdict.gaps_assessed:
+        lines.append("Gaps were not assessed for this check.")
+    if not snapshot.detail_available:
+        lines.append("Some retained drawing details are unavailable.")
+    return "  \n".join(lines)
+
+
 def diagnostic_result_catalog(report, transition_report, *, finding_filter="All",
-                              sort_by="Severity", maximum=100):
+                              sort_by="Severity", maximum=100,
+                              investigation_snapshot=None):
     """Return a bounded, owner-aware navigator for diagnostic evidence.
 
     Critical rows are related finding families.  Their ``indices`` preserve
@@ -1732,6 +1781,50 @@ def diagnostic_result_catalog(report, transition_report, *, finding_filter="All"
                 kind, finding, len(indices), len(family["groups"])),
         })
 
+    native_evidence = (
+        tuple(item for item in investigation_snapshot.evidence
+              if item.source == "native_slice")
+        if investigation_snapshot is not None else ())
+    for kind in ("gap", "overlap", "unresolved", "problem"):
+        records = tuple(item for item in native_evidence
+                        if item.kind == kind and
+                        (item.strength == "confirmed" or kind == "unresolved"))
+        display_kind = kind if kind in ("gap", "overlap") else "unresolved"
+        if not records or not diagnostic_filter_matches(
+                display_kind, finding_filter):
+            continue
+        cells = tuple(sorted({cell for item in records
+                              for cell in item.owner_cell_ids}))
+        context_cells = tuple(sorted({cell for item in records
+                                      for cell in item.context_cell_ids}))
+        title = {
+            "gap": "Gap · uncovered space",
+            "overlap": "Overlap · multiple cells own space",
+            "unresolved": "Needs review · area not fully classified",
+            "problem": "Geometry problem · retained native evidence",
+        }[kind]
+        location_text = ("1 verified location" if len(records) == 1 else
+                         "{} related evidence locations".format(len(records)))
+        relationship = ""
+        if kind == "overlap" and cells:
+            relationship = " · cells {}".format(
+                "/".join(str(cell) for cell in cells))
+        elif kind == "gap" and context_cells:
+            relationship = " · near cells {}".format(
+                "/".join(str(cell) for cell in context_cells))
+        rows.append({
+            "source": "native", "index": kind, "kind": display_kind,
+            "complete": all(item.strength == "confirmed" for item in records),
+            "universe_id": -1,
+            "cell_ids": tuple(sorted(set(cells + context_cells))),
+            "witness_count": len(records), "indices": (kind,),
+            "evidence_group_count": len(records),
+            "record_count": sum(item.record_count for item in records),
+            "coverage_pixel_count": 0,
+            "label": "{}{} · {}".format(
+                title, relationship, location_text),
+        })
+
     equal_labels = {}
     for row in rows:
         equal_labels.setdefault(row["label"], []).append(row)
@@ -1763,7 +1856,7 @@ def diagnostic_result_catalog(report, transition_report, *, finding_filter="All"
             int(row["evidence_group_count"]) for row in rows),
         "retained_sample_count": sum(
             int(row["record_count"]) for row in rows
-            if row["source"] == "critical"),
+            if row["source"] in ("critical", "native")),
         "coverage_pixel_count": sum(
             int(row["coverage_pixel_count"]) for row in rows),
     }
@@ -1809,8 +1902,12 @@ def _critical_result_label(kind, finding, count, evidence_groups=1):
 def diagnostic_row_contains(row, selected):
     """Return whether a catalog family contains the current selection."""
     source, index = selected
-    return row["source"] == source and int(index) in row.get(
-        "indices", (row["index"],))
+    if row["source"] != source:
+        return False
+    indices = row.get("indices", (row["index"],))
+    if source == "native":
+        return str(index) in tuple(str(value) for value in indices)
+    return int(index) in indices
 
 
 def diagnostic_component_text(component) -> str:

@@ -154,7 +154,8 @@ class PanelBokehView:
         self._watch(self.vm, lambda _event: self.plot.sync_selection_markers(), "selection_revision")
         self._watch(self.vm, lambda _event: self.plot.sync_diagnostic_selection(),
                     ["diagnostic_selected_component_index",
-                     "diagnostic_selected_critical_index"])
+                     "diagnostic_selected_critical_index",
+                     "diagnostic_selected_native_kind"])
         self._watch(self.vm, self._diagnostic_focus_changed,
                     "diagnostic_focus_revision")
 
@@ -416,9 +417,6 @@ if (root && !root.dataset.aleathorFullscreenListener) {
         self.vm.set_diagnostic_dispatcher(None)
 
     def _result_changed(self, event):
-        if (self.vm._verified_slice_scan is not None and
-                self.vm._verified_slice_config != self.vm.committed_config):
-            self.vm.clear_verified_slice_scan()
         self.plot.apply_result(
             event.new,
             reset_view=bool(self.vm._result_repositions_view),

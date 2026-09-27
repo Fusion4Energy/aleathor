@@ -1,6 +1,9 @@
 """Native slice pages retain their evidence and incomplete coverage."""
 
+from dataclasses import replace
 import json
+import time
+from threading import Event
 
 import matplotlib
 import pytest
@@ -17,6 +20,17 @@ def _halfspace_model():
     model = ath.Model("slice pages")
     model.add_cell(region=-ath.XPlane(0), material=0)
     return model
+
+
+def _dispatch_until(queue, predicate, *, timeout=10.0):
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if queue:
+            queue.pop(0)()
+        elif time.monotonic() >= deadline:
+            raise AssertionError("timed out waiting for dispatched native work")
+        else:
+            time.sleep(0.001)
 
 
 def test_native_pages_keep_pending_and_verified_segments_separate():
@@ -260,54 +274,115 @@ def test_model_plot_draws_explicit_verified_report():
 
 
 def test_panel_session_pages_pause_resume_and_invalidate(tmp_path):
+    from bokeh.models import ColumnDataSource
     from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.plot import BokehSlicePlot
     from aleathor.viewer.panel.session import SliceSession
 
     model = _halfspace_model()
+    model._source_sha256 = "c" * 64
+    model._source_format = "synthetic"
     session = SliceSession(SliceViewer(
         model, bounds=(-1, 1, -1, 1), pixel_size=(8, 8)))
     queue = []
     session.set_diagnostic_dispatcher(queue.append)
     session.diagnostic_required_domain = "Displayed viewport is required"
     session.diagnostic_arrangement_tile_span = 1.0
-    session.start_verified_slice_scan()
+    assert session.investigation_scope_text() == (
+        "Z = 0 · U [-1, 1] · V [-1, 1] · cell coverage required")
+    assert session.investigation_primary_action()["label"] == "Check area"
+    session.start_geometry_investigation()
     assert session.verified_slice_running
+    assert session.investigation_primary_action()["action"] == "pause_native"
     assert session.verified_slice_report["page_count"] == 4
-    queue.pop(0)()
+    _dispatch_until(
+        queue, lambda: len(
+            session.verified_slice_report["completed_page_indices"]) == 1)
     assert len(session.verified_slice_report["completed_page_indices"]) == 1
+    session.committed_config = replace(
+        session.committed_config, color_by="cell")
     session.pause_verified_slice_scan()
-    queue.pop(0)()
+    if queue:
+        queue.pop(0)()
     assert len(session.verified_slice_report["completed_page_indices"]) == 1
     session.resume_verified_slice_scan()
-    while queue:
-        queue.pop(0)()
+    _dispatch_until(
+        queue, lambda: not session.verified_slice_running and
+        not session.verified_slice_page_running)
     assert session.verified_slice_report["finished"]
+    assert session.investigation_snapshot.verdict.state == "problems_found"
+    assert len(session.diagnostic_checks) == 1
+    retained = session.diagnostic_checks[0]
+    assert retained.native_slice_report["finished"]
+    assert retained.investigation_snapshot is session.investigation_snapshot
+    native_kind = session.investigation_snapshot.verdict.confirmed_categories[0]
+    session.select_diagnostic_result("native", native_kind, focus=True)
+    assert session.diagnostic_selected_native_kind == native_kind
+    assert "related native evidence" in session.diagnostic_detail_text
+    assert session.diagnostic_selected_bounds is not None
+    assert retained.selected_native_kind == native_kind
+    line_data = verified_slice_data(session.verified_slice_report)["lines"]
+    assert line_data["kind"]
+    plot = BokehSlicePlot(session)
+    plot.verified_slice_lines = ColumnDataSource(line_data)
+    session.diagnostic_selected_native_kind = ""
+    plot._verified_line_selected("indices", [], [0])
+    assert session.diagnostic_selected_native_kind == line_data["kind"][0]
+    assert session.investigation_primary_action() == {
+        "action": "start_native", "label": "Run check again",
+        "disabled": False}
     destination = tmp_path / "verified.json"
     session.verified_slice_export_filename = str(destination)
     session.export_verified_slice_report()
     exported = json.loads(destination.read_text())
     assert exported["schema"] == "aleathor.verified-slice-errors.v1"
+    assert exported["historical"] is False
+    assert exported["checked_bounds"] == [-1, 1, -1, 1]
     assert exported["report"]["page_count"] == 4
     assert exported["report"]["pages"]
+    workspace = tmp_path / "native-investigation.json"
+    session.diagnostic_workspace_filename = str(workspace)
+    session.export_diagnostic_workspace()
+    saved_workspace = json.loads(workspace.read_text())
+    assert saved_workspace["schema"] == \
+        "aleathor.geometry-investigation-workspace.v3"
+    assert saved_workspace["checks"][0]["native_slice_report"]["finished"]
+
+    restored = SliceSession(SliceViewer(
+        model, bounds=(-1, 1, -1, 1), pixel_size=(8, 8)))
+    restored.diagnostic_workspace_filename = str(workspace)
+    restored.load_diagnostic_workspace()
+    restored_check = restored._active_diagnostic_check()
+    assert restored_check.native_slice_report["finished"]
+    assert restored.investigation_snapshot.verdict.state == "problems_found"
+    assert restored.diagnostic_selected_native_kind
+    assert restored.investigation_primary_action()["action"] == "start_native"
+    restored.close()
+
+    bundle = tmp_path / "engineering-check"
+    session.investigation_export_filename = str(bundle)
+    session.export_investigation()
+    markdown = bundle.with_suffix(".md").read_text()
+    evidence = json.loads(bundle.with_suffix(".json").read_text())
+    assert bundle.with_suffix(".png").is_file()
+    assert "Problems found" in markdown
+    assert "## Checked scope" in markdown
+    assert "Gap" in markdown
+    assert evidence["schema"] == \
+        "aleathor.geometry-investigation-export.v1"
+    assert evidence["snapshot"]["verdict"]["state"] == "problems_found"
+    assert evidence["check"]["native_slice_report"]["finished"]
     model.add_cell(region=+ath.XPlane(0), material=0)
     assert session.verified_slice_report is None
+    historical_bundle = tmp_path / "historical-check"
+    session.investigation_export_filename = str(historical_bundle)
+    session.export_investigation()
+    assert not historical_bundle.with_suffix(".png").exists()
+    assert "Historical" in historical_bundle.with_suffix(".md").read_text()
+    historical_evidence = json.loads(
+        historical_bundle.with_suffix(".json").read_text())
+    assert historical_evidence["historical"] is True
     session.close()
-
-
-def test_verified_slice_status_reports_boundary_evidence():
-    from aleathor.viewer.panel.session import _verified_slice_evidence_text
-
-    report = {
-        "defect_interval_count": 3,
-        "defect_circle_count": 5,
-        "defect_region_count": 0,
-        "confirmed_gap_witness_count": 4,
-        "confirmed_overlap_witness_count": 2,
-    }
-
-    assert _verified_slice_evidence_text(report) == (
-        "3 line intervals, 5 circle arcs, 0 area regions, "
-        "6 confirmed points")
 
 
 def test_panel_continues_after_failed_page_and_retries_it(monkeypatch):
@@ -351,16 +426,80 @@ def test_panel_continues_after_failed_page_and_retries_it(monkeypatch):
     session.set_diagnostic_dispatcher(queue.append)
     session.diagnostic_required_domain = "Displayed viewport is required"
     session.start_verified_slice_scan()
-    while queue:
-        queue.pop(0)()
+    _dispatch_until(
+        queue, lambda: not session.verified_slice_running and
+        not session.verified_slice_page_running)
     report = session.verified_slice_report
     assert report["completed_page_indices"] == [1]
     assert report["failed_pages"] == {0: "injected page failure"}
     session.resume_verified_slice_scan()
-    while queue:
-        queue.pop(0)()
+    _dispatch_until(
+        queue, lambda: not session.verified_slice_running and
+        not session.verified_slice_page_running)
     assert session.verified_slice_report["finished"]
     assert session.verified_slice_report["certified_clean"]
+    session.close()
+
+
+def test_native_page_is_worker_scheduled_and_pause_waits_safely(monkeypatch):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    started = Event()
+    release = Event()
+
+    class Query:
+        page_count = 2
+
+        def run_page(self, index):
+            started.set()
+            assert release.wait(5.0)
+            return {
+                "receipt": {
+                    "query_id": 17, "geometry_generation": 1,
+                    "page_index": index, "requested_work_complete": True,
+                    "scope_classified": True, "output_complete": True,
+                    "region_count": 0,
+                },
+                "intervals": [], "circles": [], "regions": [],
+                "witnesses": [], "unresolved": [], "context_findings": [],
+            }
+
+        def close(self):
+            pass
+
+    class System:
+        def slice_error_query(self, *args, **kwargs):
+            return Query()
+
+    def factory(_self, **kwargs):
+        return SliceErrorScan(
+            System(), (0, 0, 0), (0, 0, 1), (0, 1, 0),
+            kwargs["view_bounds"], kwargs["required_bounds"],
+            tile_columns=2)
+
+    monkeypatch.setattr(type(_halfspace_model().analysis),
+                        "slice_error_scan", factory)
+    session = SliceSession(SliceViewer(
+        _halfspace_model(), bounds=(-1, 1, -1, 1), pixel_size=(8, 8)))
+    queue = []
+    session.set_diagnostic_dispatcher(queue.append)
+    session.diagnostic_required_domain = "Displayed viewport is required"
+    session.start_verified_slice_scan()
+
+    queue.pop(0)()
+    assert started.wait(1.0)
+    assert session.verified_slice_page_running
+    session.pause_verified_slice_scan()
+    assert session.investigation_primary_action() == {
+        "action": "waiting_native", "label": "Pause requested…",
+        "disabled": True}
+
+    release.set()
+    _dispatch_until(queue, lambda: not session.verified_slice_page_running)
+    assert not session.verified_slice_running
+    assert session.verified_slice_report["completed_page_indices"] == [0]
+    assert session._active_diagnostic_check().execution_state == "paused"
     session.close()
 
 
