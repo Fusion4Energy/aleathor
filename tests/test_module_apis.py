@@ -208,9 +208,18 @@ class TestSlicingImport:
         from aleathor import slicing
         for name in [
             'find_label_positions', 'find_surface_label_positions',
-            'check_grid_overlaps', '_extract_slice_params',
+            '_extract_slice_params',
         ]:
             assert hasattr(slicing, name), f"Missing: slicing.{name}"
+
+
+def test_public_export_inventory_contains_only_existing_names():
+    import aleathor as ath
+
+    assert set(("read_alea", "read_alea_string", "write_alea")) <= set(ath.__all__)
+    assert set(("CERTIFICATION_SCHEMA", "slice_diagnostic_certification")) <= set(ath.__all__)
+    assert all(hasattr(ath, name) for name in ath.__all__)
+    assert "viewer_3d" not in ath.__all__
 
 
 class TestSlicingFindLabelPositions:
@@ -488,34 +497,7 @@ class TestSlicingFindSurfaceLabelPositions:
         assert torus_model.slice.surface_labels(grid, margin=2)
 
 
-class TestSlicingCheckGridOverlaps:
-    """Test slicing.check_grid_overlaps."""
-
-    def test_returns_list(self, simple_model, bounds_xy):
-        from aleathor.slicing import check_grid_overlaps
-        grid = simple_model.analysis.coverage_grid(
-            axis="z", value=0, bounds=bounds_xy, resolution=(10, 10))
-        errors = check_grid_overlaps(simple_model, grid)
-        assert isinstance(errors, list)
-        assert len(errors) == 100
-
-    def test_matches_method(self, simple_model, bounds_xy):
-        from aleathor.slicing import check_grid_overlaps
-        grid = simple_model.analysis.coverage_grid(
-            axis="z", value=0, bounds=bounds_xy, resolution=(10, 10))
-        r1 = check_grid_overlaps(simple_model, grid)
-        r2 = simple_model.slice.check_overlaps(grid)
-        assert r1 == r2
-
-    def test_reports_provisional_pixels_as_inconclusive(self, simple_model):
-        from aleathor.slicing import check_grid_overlaps
-        grid = {
-            'cell_ids': [10, 11, 12],
-            'errors': [0, 2, 1],
-            'provisional_mask': [0, 1, 1],
-        }
-        assert check_grid_overlaps(simple_model, grid) == [0, -1, -1]
-
+class TestSlicingDiagnostics:
     def test_tile_components_confirm_overlap_but_not_unspecified_exterior(self):
         import aleathor as ath
 
@@ -657,6 +639,100 @@ class TestInMemoryExports:
 
         assert "<geometry>" in content
 
+    def test_model_native_alea_string_round_trip(self, simple_model):
+        import aleathor as ath
+
+        content = simple_model.to_alea_string()
+        restored = ath.read_alea_string(content)
+
+        assert '<alea version="1"' in content
+        assert restored._source_format == "alea"
+        assert restored._sys.cell_count == simple_model._sys.cell_count
+        assert restored.cell_at(0.0, 0.0, 0.0).id == 1
+
+    def test_native_alea_round_trip_preserves_native_metadata(self):
+        import aleathor as ath
+
+        content = """<?xml version="1.0" encoding="utf-8"?>
+<alea version="1" length_units="cm" name="probe" title="Native probe">
+  <surfaces>
+    <surface id="1" type="sphere" coeffs="0 0 0 2" />
+  </surfaces>
+  <cells>
+    <cell id="7" name="named cell" universe="0" region="-1">
+      <importance particle="neutron" value="0.25" />
+    </cell>
+  </cells>
+</alea>
+"""
+
+        model = ath.read_alea_string(content)
+        exported = model.to_alea_string()
+
+        assert 'name="probe"' in exported
+        assert 'title="Native probe"' in exported
+        assert 'name="named cell"' in exported
+        assert 'particle="neutron" value="0.25"' in exported
+        assert model.get_cell(7).importance["neutron"] == pytest.approx(0.25)
+
+    def test_native_alea_metadata_is_editable_through_python(self):
+        import aleathor as ath
+
+        model = ath.Model("Original title")
+        material = model.add_material(1, name="Steel")
+        material.add_nuclide(1001, 1.0, library=".80c")
+        model.add_cell(
+            region=-ath.Sphere(0, 0, 0, radius=2), material=material,
+            density=1.0, name="Core")
+
+        restored = ath.read_alea_string(model.to_alea_string())
+        assert restored.title == "Original title"
+        assert restored[1].name == "Core"
+        assert restored.get_material(1).name == "Steel"
+
+        restored.title = "Changed title"
+        restored[1].name = "Changed cell"
+        restored.get_material(1).name = "Iron"
+        edited = ath.read_alea_string(restored.to_alea_string())
+        assert edited.title == "Changed title"
+        assert edited[1].name == "Changed cell"
+        assert edited.get_material(1).name == "Iron"
+
+    def test_transport_string_export_does_not_expand_live_material(self):
+        import aleathor as ath
+
+        model = ath.Model()
+        material = model.add_material(1)
+        material.add_element(26, 1.0, library=".80c")
+        model.add_cell(-ath.Sphere(0, 0, 0, 1), material=material, density=1)
+
+        model.to_openmc_string()
+
+        assert len(material.elements) == 1
+        assert material.nuclides == []
+
+    def test_read_and_write_native_alea(self, simple_model, tmp_path):
+        import aleathor as ath
+
+        path = tmp_path / "geometry.alea.xml"
+        ath.write_alea(simple_model, path)
+        restored = ath.read_alea(path)
+
+        assert path.exists()
+        assert restored._source_format == "alea"
+        assert restored._sys.cell_count == simple_model._sys.cell_count
+
+    def test_load_and_save_detect_native_alea_suffix(self, simple_model,
+                                                      tmp_path):
+        import aleathor as ath
+
+        path = tmp_path / "geometry.alea.xml"
+        simple_model.save(path)
+        restored = ath.load(path)
+
+        assert restored._source_format == "alea"
+        assert restored._sys.cell_count == simple_model._sys.cell_count
+
     def test_write_mcnp_accepts_export_options(self, simple_model, tmp_path):
         from aleathor import write_mcnp
 
@@ -698,6 +774,32 @@ class TestSerpentExport:
         simple_model.save(filepath)
         assert filepath.exists()
         assert "surf " in filepath.read_text()
+
+    def test_save_rejects_unknown_explicit_format_before_writing(
+            self, simple_model, tmp_path):
+        filepath = tmp_path / "geometry.xml"
+
+        with pytest.raises(ValueError, match="unknown export format"):
+            simple_model.save(filepath, format="aleaa")
+
+        assert not filepath.exists()
+
+
+def test_backend_config_rejects_unknown_keys(simple_model):
+    before = simple_model.backend.config
+
+    with pytest.raises(ValueError, match="unknown backend config key"):
+        simple_model.backend.config = {"absolute_tolerance": 0.1}
+
+    assert simple_model.backend.config == before
+
+
+def test_load_rejects_unknown_explicit_format(tmp_path):
+    import aleathor as ath
+
+    path = tmp_path / "geometry.data"
+    with pytest.raises(ValueError, match="unknown input format"):
+        ath.load(path, format="guess")
 
 
 # =========================================================================

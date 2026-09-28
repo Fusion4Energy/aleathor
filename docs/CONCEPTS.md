@@ -161,7 +161,7 @@ cell.density                   # Density (read-write)
 cell.universe                  # Universe ID
 cell.fill                      # Fill universe or None (read-write)
 cell.bounds                    # Bounding box tuple
-cell.is_void                   # True if material == 0
+cell.is_material_void          # True if material == 0
 cell.is_filled                 # True if fill is set
 cell.is_lattice                # True if this cell defines a lattice
 cell.contains(x, y, z)        # Any concrete occurrence at a world point

@@ -33,6 +33,7 @@ Example:
 
 from __future__ import annotations
 import copy
+import os
 from dataclasses import dataclass, field
 from typing import Optional, List, Dict, Any, Tuple
 
@@ -82,10 +83,10 @@ class XsDir:
         xsdir = XsDir("/path/to/fendl/neutron", directory=True)
     """
 
-    def __init__(self, path: str, *, directory: bool = False):
+    def __init__(self, path, *, directory: bool = False):
         if _alea is None:
             raise RuntimeError("Native extension not available")
-        self._xsdir = _alea.XsDir(path, directory=directory)
+        self._xsdir = _alea.XsDir(os.fspath(path), directory=directory)
 
     @property
     def count(self) -> int:
@@ -180,7 +181,7 @@ class Nuclide:
         return self._nuc.awr
 
     @property
-    def temperature(self) -> float:
+    def kT_MeV(self) -> float:
         """Temperature kT in MeV."""
         return self._nuc.temperature
 
@@ -438,14 +439,14 @@ class ThermalScattering:
         return self._thermal.awr
 
     @property
-    def temperature(self) -> float:
+    def kT_MeV(self) -> float:
         """Table temperature kT in MeV."""
         return self._thermal.temperature
 
     @property
     def temperature_K(self) -> float:
         """Table temperature in kelvin."""
-        return self.temperature / BOLTZMANN_MEV_PER_K
+        return self.kT_MeV / BOLTZMANN_MEV_PER_K
 
     def xs_total(self, energy: float) -> float:
         return self._thermal.xs_total(energy)
@@ -509,26 +510,6 @@ class NuclearDataAudit:
     photon_availability: str
     capability_coverage: str
     provenance: Dict[str, Any]
-
-    @property
-    def reaction_coverage(self) -> Dict[int, str]:
-        """Compatibility view using the former supported/partial/absent terms."""
-        old_names = {
-            "present_in_all": "supported",
-            "present_in_some": "partial",
-            "present_in_none": "absent",
-        }
-        combined = {**self.reaction_availability, **self.response_availability}
-        return {mt: old_names[status] for mt, status in combined.items()}
-
-    @property
-    def photon_coverage(self) -> str:
-        """Compatibility alias for :attr:`photon_availability`."""
-        return {
-            "present_in_all": "supported",
-            "present_in_some": "partial",
-            "present_in_none": "absent",
-        }[self.photon_availability]
 
     def require(self, reaction, *, every_component: bool = False) -> None:
         """Raise unless a requested MT is available in the material.
@@ -632,7 +613,7 @@ class NucMaterial:
                 "Z": nuclide.Z,
                 "A": nuclide.A,
                 "number_density": number_density,
-                "temperature_kT_MeV": nuclide.temperature,
+                "temperature_kT_MeV": nuclide.kT_MeV,
                 "has_urr": nuclide.has_urr,
                 "reaction_mts": tuple(sorted(mts)),
                 "requested_reactions": present_reactions,
@@ -1963,15 +1944,15 @@ def material_number_densities(
 
     # Resolve density magnitude + unit.
     if density is None:
-        stored = material.density  # signed standard density (>0 g/cm³, <0 atoms/b-cm)
+        stored = material.density
         if stored is None:
             raise ValueError(
                 "material has no density; pass density=... "
                 "(with density_unit='g/cm3' or 'atoms/b-cm')"
             )
         if density_unit is None:
-            density_unit = "g/cm3" if stored > 0 else "atoms/b-cm"
-        density = abs(stored)
+            density_unit = material.density_unit
+        density = stored
     else:
         if density_unit is None:
             density_unit = "g/cm3"

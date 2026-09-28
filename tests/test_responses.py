@@ -17,7 +17,7 @@ class FakeNuclide:
         self.Z = 26
         self.A = 56
         self.scale = scale
-        self.temperature = 2.53e-8
+        self.kT_MeV = 2.53e-8
         self.has_urr = False
 
     def reactions(self):
@@ -257,15 +257,16 @@ def test_reaction_absent_from_every_table_is_not_silent_zero():
         material.analyze(spectrum).reaction_rate(103)
 
 
-def test_material_audit_distinguishes_supported_and_absent_reactions():
+def test_material_audit_distinguishes_reaction_availability():
     material = fake_material((FakeNuclide(), 0.5))
     material._provenance = {"source": "test"}
     audit = material.audit([102, 103])
-    assert audit.reaction_availability == {
-        102: "present_in_all", 103: "present_in_none"}
     assert audit.response_availability == {}
     assert audit.photon_availability == "present_in_none"
-    assert audit.reaction_coverage == {102: "supported", 103: "absent"}
+    assert audit.reaction_availability == {
+        102: "present_in_all",
+        103: "present_in_none",
+    }
     assert audit.provenance == {"source": "test"}
     with pytest.raises(ValueError, match="not present"):
         audit.require(103)

@@ -84,9 +84,12 @@ from .io import (
     read_mcnp_string,
     read_openmc,
     read_openmc_string,
+    read_alea,
+    read_alea_string,
     write_mcnp,
     write_openmc,
     write_serpent,
+    write_alea,
 )
 
 from .lost_particles import (
@@ -136,17 +139,19 @@ from .viewer import (
     viewer,
     lost_particle_report_view,
 )
-from .viewer3d import ClipPlane, Viewer3D, Viewer3DState, viewer3d, viewer_3d
+from .viewer3d import ClipPlane, Viewer3D, Viewer3DState, viewer3d
 
-def load(filename: str, *, populate_regions: bool = True) -> Model:
+def load(filename, *, format=None, populate_regions: bool = True) -> Model:
     """Load a geometry file, auto-detecting format.
 
     Supported formats:
     - MCNP input files (.inp, .i, .mcnp, or no extension)
     - OpenMC XML files (.xml)
+    - native ALEA XML files (.alea.xml)
 
     Args:
         filename: Path to geometry file.
+        format: Explicit ``"mcnp"``, ``"openmc"``, or ``"alea"`` override.
         populate_regions: Build lightweight Python region wrappers for every
             imported cell. Disable this for large, analysis-only models that
             use the native system directly.
@@ -156,17 +161,35 @@ def load(filename: str, *, populate_regions: bool = True) -> Model:
 
     Example:
         model = ath.load("input.inp")     # MCNP
-        model = ath.load("geometry.xml")  # OpenMC
+        model = ath.load("geometry.xml")       # OpenMC
+        model = ath.load("geometry.alea.xml")  # ALEA XML
     """
     from pathlib import Path
     path = Path(filename)
     ext = path.suffix.lower()
 
-    if ext == '.xml':
-        return read_openmc(filename, populate_regions=populate_regions)
+    supported = {"mcnp", "openmc", "alea"}
+    if format is not None:
+        if not isinstance(format, str):
+            raise TypeError("format must be a string or None")
+        format = format.lower()
+        if format not in supported:
+            expected = ", ".join(sorted(supported))
+            raise ValueError(
+                f"unknown input format {format!r}; expected one of: {expected}"
+            )
+    elif path.name.lower().endswith('.alea.xml'):
+        format = "alea"
+    elif ext == '.xml':
+        format = "openmc"
     else:
-        # Default to MCNP
-        return read_mcnp(filename, populate_regions=populate_regions)
+        format = "mcnp"
+
+    if format == 'alea':
+        return read_alea(filename, populate_regions=populate_regions)
+    if format == 'openmc':
+        return read_openmc(filename, populate_regions=populate_regions)
+    return read_mcnp(filename, populate_regions=populate_regions)
 
 # Logging integration (routes C library logs to Python logging module)
 try:
@@ -211,6 +234,7 @@ except ImportError:
 # Plotting helpers
 try:
     from .plotting import (
+        HAS_MATPLOTLIB as HAS_PLOTTING,
         plot_slice_curves,
         plot_slice_filled,
         plot_curve,
@@ -236,7 +260,6 @@ try:
         GRID_ERROR_OVERLAP,
         GRID_ERROR_UNDEFINED,
     )
-    HAS_PLOTTING = True
 except ImportError:
     HAS_PLOTTING = False
 
@@ -284,15 +307,20 @@ __all__ = [
     'ValidationResult',
     'RayCoverageResult',
     'RaySliceValidationResult',
+    'CERTIFICATION_SCHEMA',
+    'slice_diagnostic_certification',
     # I/O
     'load',
     'read_mcnp',
     'read_mcnp_string',
     'read_openmc',
     'read_openmc_string',
+    'read_alea',
+    'read_alea_string',
     'write_mcnp',
     'write_openmc',
     'write_serpent',
+    'write_alea',
     'read_mcnp_lost_particles',
     'MCNP_LOST_PARTICLE_SCHEMA',
     'MCNP_LOST_PARTICLE_ANALYSIS_SCHEMA',
@@ -372,6 +400,13 @@ __all__ = [
     'validate_ray_slice',
     'viewer',
     'viewer3d',
-    'viewer_3d',
     'lost_particle_report_view',
+]
+
+# Optional plotting names are only public when their dependency is present.
+# Keeping ``__all__`` truthful also makes ``from aleathor import *`` usable in
+# a core-only installation.
+__all__ = [
+    name for name in __all__
+    if name in globals() and (HAS_PLOTTING or not name.startswith('plot_'))
 ]

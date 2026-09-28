@@ -308,6 +308,28 @@ def test_check_transition_resolves_both_sense_cell_from_probe_containment():
     assert result["used_coverage_fallback"] is True
 
 
+def test_critical_refinement_solves_distinct_intersecting_curves():
+    model = ath.Model()
+    model.add_cell(
+        -ath.Sphere(0, 0, 0, radius=2, surface_id=1), cell_id=1)
+    model.add_cell(
+        -ath.Sphere(1, 0, 0, radius=2, surface_id=2), cell_id=2)
+
+    result = model.analysis.screen_slice_transitions(
+        axis="z", value=0, bounds=(-3, 3, -3, 3),
+        horizontal_rays=2, vertical_rays=2,
+        enable_critical_refinement=True, critical_full_view=True,
+        occurrence_discovery="exhaustive",
+        max_critical_scratch_bytes=16 * 1024 * 1024)
+
+    assert result["critical_complete"] is True
+    assert result["critical_curve_pair_tested_count"] == 1
+    # The two radius-2 circles, a unit apart, intersect at two points.
+    assert result["critical_pair_intersection_point_count"] == 2
+    assert any(finding["category"] == "overlap"
+               for finding in result["critical_findings"])
+
+
 def test_transition_slice_screen_streams_findings_with_explicit_limits():
     valid_model = ath.Model()
     boundary = ath.Plane(1.0, 0.0, 0.0, 0.0, surface_id=921)
@@ -446,7 +468,9 @@ def test_transition_slice_screen_streams_findings_with_explicit_limits():
         critical["critical_finding_count"]
     assert "omitted_critical_boundary_evidence_count" in critical
     assert critical["critical_curve_pair_candidate_count"] > 0
-    assert critical["critical_curve_pair_tested_count"] > 0
+    # Distinct surface IDs on the same physical plane remain a transition
+    # defect, but their shared primitive needs no curve-intersection solve.
+    assert critical["critical_curve_pair_tested_count"] == 0
     assert "critical_pair_algebraic_point_count" in critical
     assert critical["critical_pair_domain_rejection_count"] <= \
         critical["critical_pair_algebraic_point_count"]

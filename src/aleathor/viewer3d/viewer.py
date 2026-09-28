@@ -304,6 +304,3 @@ def viewer3d(
         cell_filter_mode=cell_filter_mode,
         cell_ids=cell_ids,
     )
-
-
-viewer_3d = viewer3d

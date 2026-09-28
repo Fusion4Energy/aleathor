@@ -195,7 +195,7 @@ The `by_material()` and `by_universe()` filters call C functions (`get_cells_by_
 Ray tracing is delegated entirely to C. The Python side:
 
 1. Normalizes the direction vector
-2. Calls the native ray tracer (`cell_aware` is a compatibility no-op)
+2. Calls the hierarchical native ray tracer
 3. Gets back a list of segment dicts from C
 4. Wraps each in a `TraceSegment` (which lazily creates a `Cell` for the cell)
 
@@ -210,7 +210,9 @@ class TraceSegment:
 
 ## The Slicing Module
 
-`slicing.py` exists to eliminate code triplication. Three functions — `find_label_positions`, `find_surface_label_positions`, and `check_grid_overlaps` — all need to extract the same set of parameters (dimensions, origin, normal, up, bounds) from a grid result dict. The dict format differs depending on whether it came from a Z, Y, X, or arbitrary slice.
+`slicing.py` exists to eliminate code duplication. The label-position helpers
+need to extract the same dimensions, plane, and bounds from grid result
+dictionaries produced by axis-aligned and arbitrary slices.
 
 The `_extract_slice_params()` helper handles this dispatch once:
 
@@ -226,7 +228,9 @@ def _extract_slice_params(grid_result):
         # Arbitrary plane: direct extraction
 ```
 
-Slice methods that delegate to `slicing.py` are: `slice.labels`, `slice.surface_labels`, and `slice.check_overlaps`. These are justified because they contain non-trivial dispatch logic over the grid result shape.
+Slice methods that delegate to `slicing.py` are `slice.labels` and
+`slice.surface_labels`. Geometry overlap and gap checks belong to the analysis
+APIs, which carry their evidence and completion status.
 
 ## The Plotting Module
 

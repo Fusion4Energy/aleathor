@@ -22,7 +22,7 @@ Current capabilities include:
 - 2-D slice plotting
 - temperature-aware ACE materials, neutron-to-photon response matrices, and prompt-source folding
 - experimental spectrum-folded reaction rates, heating, attribution, material comparisons, and detector responses under `aleathor.experimental`
-- MCNP, OpenMC, and Serpent export
+- MCNP, OpenMC, native ALEA XML, and Serpent export
 
 See [Current Status](docs/STATUS.md) for the detailed state of the codebase.
 
@@ -42,12 +42,14 @@ pip install -e .
 
 Requirements:
 
-- Python >= 3.10
+- Python >= 3.12
 - a C11 compiler
 - the platform build tool: `make` on Linux/macOS, Visual Studio Build Tools on
   Windows, or an activated conda compiler environment
 
-`matplotlib` and `numpy` are installed as package dependencies.
+NumPy is the only mandatory Python runtime dependency. Install plotting with
+`pip install -e ".[plotting]"` or the complete notebook viewer with
+`pip install -e ".[notebook]"`.
 
 See [Installation](docs/INSTALLATION.md) for release-wheel instructions and
 complete Linux, macOS, Windows MSVC, and conda source-build
@@ -251,6 +253,7 @@ model.cell_path_at(x, y, z)
 model.trace(...)
 model.plot(...)
 model.save("out.inp")
+model.save("out.alea.xml")
 ```
 
 

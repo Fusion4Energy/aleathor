@@ -99,6 +99,45 @@ def read_openmc(filename: Union[str, Path], *,
     return model
 
 
+def read_alea(filename: Union[str, Path], *,
+              populate_regions: bool = True) -> Model:
+    """Read a native ALEA XML model.
+
+    Args:
+        filename: Path to an ALEA XML file, conventionally ``*.alea.xml``.
+        populate_regions: Build lightweight Python region wrappers for the
+            imported cells.
+
+    Returns:
+        Model with loaded geometry and native ALEA metadata.
+    """
+    if _alea is None:
+        raise RuntimeError("C extension not available")
+
+    path = Path(filename).resolve()
+    if not path.exists():
+        raise IOError(f"File not found: {filename}")
+    source_stat = _source_stat(path)
+
+    sys = _alea.load_alea(str(path))
+
+    name = path.name
+    title = (name[:-len(".alea.xml")]
+             if name.lower().endswith(".alea.xml") else path.stem)
+    model = Model(title=title)
+    model._sys = sys
+    metadata = sys.model_get_metadata()
+    model._title = metadata.get("title") or title
+    model._document_name = metadata.get("name")
+    model._comments = metadata.get("comments")
+    _attach_file_source(model, path, source_stat, "alea")
+    if populate_regions:
+        _populate_regions(model, sys)
+    initialize_model_color_mapper(model)
+
+    return model
+
+
 def read_mcnp_string(content: str) -> Model:
     """Read MCNP input from string and create a Model.
 
@@ -142,6 +181,28 @@ def read_openmc_string(content: str) -> Model:
     model._source_format = "openmc"
     model._source_sha256 = hashlib.sha256(content.encode("utf-8")).hexdigest()
     _populate_regions(model, sys)
+    initialize_model_color_mapper(model)
+
+    return model
+
+
+def read_alea_string(content: str, *, populate_regions: bool = True) -> Model:
+    """Read a native ALEA XML model from a string."""
+    if _alea is None:
+        raise RuntimeError("C extension not available")
+
+    sys = _alea.load_alea_string(content)
+
+    model = Model(title="ALEA Model")
+    model._sys = sys
+    metadata = sys.model_get_metadata()
+    model._title = metadata.get("title") or "ALEA Model"
+    model._document_name = metadata.get("name")
+    model._comments = metadata.get("comments")
+    model._source_format = "alea"
+    model._source_sha256 = hashlib.sha256(content.encode("utf-8")).hexdigest()
+    if populate_regions:
+        _populate_regions(model, sys)
     initialize_model_color_mapper(model)
 
     return model
@@ -286,6 +347,11 @@ def write_serpent(model: Model, filename: Union[str, Path]) -> None:
         filename: Output file path.
     """
     model.export_serpent(filename)
+
+
+def write_alea(model: Model, filename: Union[str, Path]) -> None:
+    """Write a model in the native ALEA XML format."""
+    model.export_alea(filename)
 
 
 class _SurfaceRef:

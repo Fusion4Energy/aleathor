@@ -483,6 +483,10 @@ class TestSpatialIndexing:
         ):
             assert not hasattr(Model, name)
 
+    def test_removed_overlap_finder_is_not_exposed(self, simple_model):
+        """The deprecated sampled pair finder was removed with libalea's API."""
+        assert not hasattr(simple_model.analysis, "find_overlaps")
+
     def test_build_spatial_index_returns_self(self, simple_model):
         """build_spatial_index should return self for chaining."""
         result = simple_model.backend.build_spatial_index()
@@ -1370,6 +1374,34 @@ class TestCellMutation:
 
         assert simple_model[1].fill == 8
 
+    def test_update_cell_rejects_invalid_request_without_partial_change(
+            self, simple_model):
+        before = simple_model[1]
+        original = (before.material, before.density, before.density_unit)
+
+        with pytest.raises(ValueError, match="density_unit"):
+            simple_model.update_cell(1, material=99, density_unit="invalid")
+
+        after = simple_model[1]
+        assert (after.material, after.density, after.density_unit) == original
+        assert simple_model._sys.find_material_by_id(99) is None
+
+    @pytest.mark.parametrize("density", [float("nan"), float("inf"), -1.0])
+    def test_update_cell_rejects_invalid_density(self, simple_model, density):
+        original = simple_model[1].density
+
+        with pytest.raises(ValueError, match="density"):
+            simple_model.update_cell(1, density=density)
+
+        assert simple_model[1].density == original
+
+    def test_update_cell_can_assign_material_mixture(self, simple_model):
+        mixture_id = simple_model.add_mixture([1, 2], [0.25, 0.75])
+
+        cell = simple_model.update_cell(1, material=mixture_id)
+
+        assert cell.material == mixture_id
+
     def test_mutation_updates_c(self, simple_model):
         """Setting material should update C backend directly."""
         cell = simple_model[1]
@@ -1418,6 +1450,19 @@ class TestLoadedModelMetadata:
         assert isinstance(model._color_mapper, ath.ColorMapper)
         assert set(model._color_mapper._registry) == {
             "cell", "material", "universe", "fill"}
+
+    def test_native_alea_file_load_can_skip_region_population(self, simple_model,
+                                                               tmp_path):
+        import aleathor as ath
+
+        path = tmp_path / "native.alea.xml"
+        simple_model.export_alea(path)
+
+        model = ath.read_alea(path, populate_regions=False)
+
+        assert model._source_format == "alea"
+        assert model._regions == {}
+        assert model._sys.cell_count == simple_model._sys.cell_count
 
 
 class TestUniverseViews:
@@ -1587,7 +1632,7 @@ class TestCellCollectionFilter:
 
     def test_where_predicate(self, model):
         m, *_ = model
-        result = m.cells.where(lambda c: c.is_void)
+        result = m.cells.where(lambda c: c.is_material_void)
         assert result.ids() == [3]
 
     def test_count(self, model):

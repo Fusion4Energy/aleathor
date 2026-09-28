@@ -34,10 +34,13 @@ limit before first use when total created threads must be bounded.
 ### ath.load
 
 ```python
-ath.load(filename: str) -> Model
+ath.load(filename, *, format=None, populate_regions=True) -> Model
 ```
 
-Load a geometry file, auto-detecting format from extension. `.xml` files are read as OpenMC. Everything else is read as MCNP (`.inp`, `.i`, `.mcnp`, or no extension).
+Load a geometry file, auto-detecting format from extension. `.alea.xml` files
+are read as native ALEA XML, other `.xml` files as OpenMC, and everything else
+as MCNP (`.inp`, `.i`, `.mcnp`, or no extension). Pass `format="mcnp"`,
+`"openmc"`, or `"alea"` to override inference; unknown explicit values raise.
 
 ### ath.read_mcnp
 
@@ -70,6 +73,18 @@ ath.read_openmc_string(content: str) -> Model
 ```
 
 Parse OpenMC XML input from a string instead of a file.
+
+### Native ALEA XML
+
+```python
+ath.read_alea(filename: str, *, populate_regions: bool = True) -> Model
+ath.read_alea_string(content: str, *, populate_regions: bool = True) -> Model
+```
+
+Load libalea's native XML interchange format. Its conventional suffix is
+`.alea.xml`. Titles and cell/material names are editable through the Python
+model and preserved by ALEA export. Nuclides need an explicit library suffix;
+export rejects compositions that the native format cannot represent.
 
 ---
 
@@ -248,23 +263,14 @@ Return the containment path through nested universes. Results are ordered by dep
 
 Use this for debugging FILL/universe nesting. In a non-nested model, this usually returns either an empty list or a one-cell list.
 
-### model.contains_point
+### model.has_cell_at
 
 ```python
-model.contains_point(x: float, y: float, z: float) -> bool
+model.has_cell_at(x: float, y: float, z: float) -> bool
 ```
 
-Check if point is inside any cell (not void).
-
-### model.analysis.find_overlaps
-
-```python
-model.analysis.find_overlaps(max_pairs: int = 100) -> List[Tuple[Cell, Cell]]
-```
-
-Find overlapping cell pairs by statistical sampling.
-
----
+Check whether any cell owns the point. A material-zero cell and an
+undefined-fill container both count as owned; true unowned space does not.
 
 ## Geometry Validation
 
@@ -272,6 +278,28 @@ Transport-style geometry validation casts rays (or samples a slice plane) and
 classifies every surface crossing, catching the same class of errors a particle
 transport code exposes during tracking: gaps, overlaps, and invalid transitions.
 It is opt-in and does not affect ordinary queries or plotting.
+
+The analysis namespace separates sampled screening, point confirmation, and
+bounded verification. These methods do not share a single boolean notion of
+"valid": inspect completion, scope, truncation, and evidence fields in their
+results.
+
+| Method | Purpose |
+| --- | --- |
+| `coverage_at(x, y, z, ...)` | Complete ownership classification at one point, subject to its explicit hit cap. |
+| `coverage_grid(...)` / `exact_coverage_grid(...)` | Sampled raster classification / exact point classification over a raster. |
+| `check_transition(...)` | Classify one boundary transition. |
+| `slice_error_scan(...)` | Create a resumable, bounded page scan; use it as a context manager and inspect its report. |
+| `screen_slice_transitions(...)` | Advanced bounded transition screening with explicit resource statistics. |
+| `verify_slice_transition_components(...)` | Verify selected transition components from screening output. |
+| `verify_slice_arrangement(...)` | Verify the requested bounded slice arrangement. |
+| `confirm_witness(...)` / `confirm_component(...)` | Strengthen one sampled witness or component without implying whole-domain coverage. |
+| `explain_component(...)` / `component_reproducer(...)` | Produce an explanation or compact reproducer for a confirmed component. |
+| `analyze_mcnp_lost_particles(...)` | Correlate parsed MCNP lost-particle records with local geometry evidence. |
+
+Budget exhaustion, unsupported geometry, cancellation, or omitted components
+must be treated as incomplete. Only result fields explicitly stating complete
+scope support a clean whole-domain conclusion.
 
 ### model.analysis.validate_geometry
 
@@ -493,7 +521,7 @@ model.trace(
     start: Tuple[float, float, float] = None,
     end: Tuple[float, float, float] = None,
     max_distance: float = 0,       # 0 = infinite
-    cell_aware: bool = False,      # Accepted compatibility no-op
+    include_paths: bool = False,
 ) -> TraceResult
 ```
 
@@ -502,10 +530,9 @@ Trace a ray through the geometry. Call in one of two ways:
 - **Direction mode**: `trace(origin=(0,0,0), direction=(1,0,0))`
 - **Point-to-point mode**: `trace(start=(0,0,0), end=(100,0,0))`
 
-The direction is normalized internally. In point-to-point mode, `max_distance` is set automatically.
-
-`cell_aware` is retained for source compatibility but currently selects the
-same native tracing implementation. It does not promise a performance change.
+The direction is normalized internally. In point-to-point mode,
+`max_distance` is set automatically. The two input forms are mutually
+exclusive, and zero directions or zero-length segments are rejected.
 
 ---
 
@@ -650,19 +677,6 @@ placement**. The lower-level `model.slice.surface_labels()` API keeps
 `method="boundary"` adds `'edge_count'` to each label: the number of grid edges
 in the labelled arc. `method="sparse"` reports its sampled support estimate in
 the same field.
-
-### Overlap Checking
-
-```python
-model.slice.check_overlaps(
-    grid_result: dict,
-    universe_depth: int = -1,
-) -> List[int]
-```
-
-Comprehensive overlap detection: re-queries every non-void pixel. Returns updated error list (0=ok, 1=overlap, 2=undefined). This is O(area) — use only when thorough validation is needed.
-
----
 
 ## Plotting
 
@@ -925,13 +939,24 @@ model.export_openmc(filename: str) -> None
 model.export_serpent(filename: str) -> None
 ```
 
+### model.export_alea
+
+```python
+model.export_alea(filename: str) -> None
+```
+
+Export native ALEA XML. `model.to_alea_string()` returns the same format in
+memory.
+
 ### model.save
 
 ```python
 model.save(filename: str, format: str = None) -> None
 ```
 
-Auto-detects format from extension. `.xml` = OpenMC, `.serp`/`.sss`/`.serpent` = Serpent, everything else = MCNP. Override with `format='mcnp'`, `format='openmc'`, or `format='serpent'`.
+Auto-detects format from extension. `.alea.xml` = ALEA, `.xml` = OpenMC,
+`.serp`/`.sss`/`.serpent` = Serpent, everything else = MCNP. Override with
+`format='mcnp'`, `format='openmc'`, `format='serpent'`, or `format='alea'`.
 
 ### model.to_mcnp_string
 
@@ -947,14 +972,15 @@ model.to_mcnp_string(
 Generate MCNP input directly in memory. The MCNP options have the same meaning
 as on `export_mcnp()`.
 
-### model.to_openmc_string / model.to_serpent_string
+### model.to_openmc_string / model.to_serpent_string / model.to_alea_string
 
 ```python
 model.to_openmc_string() -> str
 model.to_serpent_string() -> str
+model.to_alea_string() -> str
 ```
 
-Generate OpenMC XML or Serpent input directly in memory.
+Generate OpenMC XML, Serpent input, or native ALEA XML directly in memory.
 
 Surface boundaries accept `"transmissive"`, `"reflective"`, and `"vacuum"`.
 MCNP and OpenMC exports preserve the supported native boundary metadata.
@@ -976,6 +1002,7 @@ ath.write_mcnp(
     fill_depth=0,
 ) -> None
 ath.write_openmc(model, filename) -> None
+ath.write_alea(model, filename) -> None
 ath.write_serpent(model, filename) -> None
 ```
 
@@ -1359,13 +1386,16 @@ empty cells are reported but are not deleted.
 
 ## Validation
 
-### model.validate
+### model.validate_structure
 
 ```python
-model.validate() -> List[str]
+model.validate_structure() -> List[str]
 ```
 
-Check for common issues: undefined materials in cells, overlapping cells, internal validation. Returns list of warning/error messages (empty = valid).
+Check for undefined materials and native structural validation errors. Returns
+a list of warning/error messages (empty = valid). Use
+`model.analysis.validate_geometry()` or `validate_slice()` for spatial overlap
+and gap diagnostics.
 
 ---
 
@@ -1416,7 +1446,7 @@ cell.universe: int        # Universe this cell belongs to
 cell.fill: Optional[int]  # Fill universe (None if not filled) [read-write]
 cell.name: Optional[str]  # Cell name                        [read-write]
 cell.bounds: Tuple[float, float, float, float, float, float]  # Bounding box
-cell.is_void: bool        # True if material == 0
+cell.is_material_void: bool   # True if material == 0
 cell.is_filled: bool      # True if fill is set
 cell.importance: MutableMapping[str, float]  # neutron/photon/electron [read-write]
 cell.depth: int           # Hierarchy depth (0 = root)
@@ -1557,7 +1587,7 @@ collection.where(predicate) -> CellCollection     # arbitrary callable predicate
 
 `filter` and `exclude` accept the following fields: `material`, `universe`,
 `fill`, `density`, `importance:neutron`, `importance:photon`,
-`importance:electron`, `name`, `is_void`, and `is_filled`. Suffix the field with
+`importance:electron`, `name`, `is_material_void`, and `is_filled`. Suffix the field with
 one of `__eq` (default), `__ne`, `__gt`, `__ge`, `__lt`, `__le`, `__in`,
 `__between`, `__startswith`, `__endswith`, or `__contains` for non-equality
 operators.
@@ -1654,7 +1684,7 @@ seg.density: float             # Material density
 seg.enter_surface_id: int      # Boundary at t_enter (-1 none, 0 synthetic, >0 physical)
 seg.exit_surface_id: int       # Boundary at t_exit (-1 none, 0 synthetic, >0 physical)
 seg.length: float              # t_exit - t_enter
-seg.is_void: bool              # True if cell is None
+seg.is_unowned: bool           # True if cell is None
 ```
 
 ---
@@ -1856,7 +1886,7 @@ first_wall = model.add_cell(
     region=first_wall_region,
     material=steel,
     density=7.8,
-    temperature=600.0,  # K
+    temperature_K=600.0,
 )
 nuclear_first_wall = first_wall.nuclear(xsdir, default_library=".32c")
 ```
@@ -1864,7 +1894,7 @@ nuclear_first_wall = first_wall.nuclear(xsdir, default_library=".32c")
 The cell temperature is converted to kT in MeV before selecting evaluated
 tables. An explicit `cell.nuclear(..., kT=...)` overrides it. If no cell
 temperature is set, the library tables named by the material are used without
-temperature interpolation. `cell.temperature = None` clears the value.
+temperature interpolation. `cell.temperature_K = None` clears the value.
 
 `curve.values` is the macroscopic production response in cm⁻¹: expected
 photons in the selected window per centimetre of neutron path. The
@@ -2087,8 +2117,9 @@ These calculations use the same prescribed local flux for every material.
 They do not calculate how replacing a material changes the transported neutron
 spectrum. Group-integrated neutron spectra are represented explicitly but need
 a compatible collapsed response; pointwise cross sections are not silently
-treated as group averages. The audit reports requested reactions as
-`"supported"`, `"partial"`, or `"absent"` across the selected tables. A
+treated as group averages. The audit reports requested reactions through
+`reaction_availability` as `"present_in_all"`, `"present_in_some"`, or
+`"present_in_none"` across the selected tables. A
 reaction absent from every material component raises during rate evaluation;
 it is not silently reported as a zero rate.
 
@@ -2149,11 +2180,15 @@ mat.expand_elements()
 ```python
 mat.id: int
 mat.name: Optional[str]
-mat.density: Optional[float]
+mat.density: Optional[float]       # nonnegative magnitude
+mat.density_unit: str             # "g/cm3" or "atoms/b-cm"
 mat.weight_fractions: bool
 mat.nuclides: List[dict]
 mat.elements: List[dict]
 ```
+
+Pass `density_unit` to `add_material()` or assign it explicitly. Signed
+transport-file density conventions are handled only at I/O boundaries.
 
 ---
 
@@ -2233,7 +2268,6 @@ Helpers used internally by `model.slice`. Available for advanced use.
 from aleathor.slicing import (
     find_label_positions,
     find_surface_label_positions,
-    check_grid_overlaps,
     _extract_slice_params,       # DRY helper for grid dimension dispatch
 )
 ```

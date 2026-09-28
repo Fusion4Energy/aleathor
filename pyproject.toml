@@ -10,12 +10,7 @@ license-files = [
 ]
 requires-python = ">=3.12"
 dependencies = [
-    "matplotlib>=3.5",
     "numpy>=1.26.4,<3",
-    "panel>=1.9",
-    "bokeh>=3.4",
-    "jupyter_bokeh>=4.0.4",
-    "ipykernel>=6.0",
 ]
 authors = [
     { name = "Giovanni MARIANO" },
@@ -37,6 +32,19 @@ Repository = "https://github.com/giovanni-mariano/aleathor"
 Issues = "https://github.com/giovanni-mariano/aleathor/issues"
 
 [project.optional-dependencies]
+plotting = [
+    "matplotlib>=3.5",
+]
+viewer = [
+    "aleathor[plotting]",
+    "panel>=1.9",
+    "bokeh>=3.4",
+    "jupyter_bokeh>=4.0.4",
+]
+notebook = [
+    "aleathor[viewer]",
+    "ipykernel>=6.0",
+]
 test = [
     "pytest>=7.0",
     "pytest-cov>=4.0",
@@ -46,7 +54,7 @@ docs = [
     "mkdocs-material>=9.5",
 ]
 dev = [
-    "aleathor[test,docs]",
+    "aleathor[test,docs,notebook]",
 ]
 
 [build-system]

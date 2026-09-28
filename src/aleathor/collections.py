@@ -234,12 +234,12 @@ class Cell:
         self._invalidate_cache()
 
     @property
-    def temperature(self) -> Optional[float]:
+    def temperature_K(self) -> Optional[float]:
         """Cell temperature in Kelvin, or ``None`` when it is not set."""
         return self._get_info().get('temperature')
 
-    @temperature.setter
-    def temperature(self, value: Optional[float]) -> None:
+    @temperature_K.setter
+    def temperature_K(self, value: Optional[float]) -> None:
         self._model._ensure_sys()
         if value is None:
             self._model._sys.cell_clear_temperature(self._resolve_index())
@@ -273,7 +273,7 @@ class Cell:
                 contains references to another evaluation.
             kT: Optional explicit temperature override in MeV.
         """
-        if self.is_void:
+        if self.is_material_void:
             raise ValueError(f"cell {self.id} is void and has no nuclear material")
         if self.is_filled:
             raise ValueError(
@@ -286,8 +286,8 @@ class Cell:
 
         from .nucdata import BOLTZMANN_MEV_PER_K
 
-        if kT is None and self.temperature is not None:
-            kT = self.temperature * BOLTZMANN_MEV_PER_K
+        if kT is None and self.temperature_K is not None:
+            kT = self.temperature_K * BOLTZMANN_MEV_PER_K
         material = self._model.get_material(self.material)
         options = {"default_library": default_library, "kT": kT}
         if library is not None:
@@ -302,7 +302,7 @@ class Cell:
             "cell_density": self.density,
             "cell_density_unit": self.density_unit,
             "cell_density_fallback": self.density <= 0.0,
-            "cell_temperature_K": self.temperature,
+            "cell_temperature_K": self.temperature_K,
         })
         return resolved
 
@@ -343,10 +343,14 @@ class Cell:
     @property
     def name(self) -> Optional[str]:
         """Cell name (if assigned during construction)."""
-        return self._model._names.get(self.id)
+        native = self._model._sys.cell_get_name(self._resolve_index())
+        return native if native is not None else self._model._names.get(self.id)
 
     @name.setter
     def name(self, value: Optional[str]) -> None:
+        if value is not None and not isinstance(value, str):
+            raise TypeError("cell name must be a string or None")
+        self._model._sys.cell_set_name(self._resolve_index(), value)
         self._model._names[self.id] = value
 
     @property
@@ -355,8 +359,8 @@ class Cell:
         return self._get_info().get('bbox', (0, 0, 0, 0, 0, 0))
 
     @property
-    def is_void(self) -> bool:
-        """True if cell has no material."""
+    def is_material_void(self) -> bool:
+        """True if this owned cell has material ID zero."""
         return self.material == 0
 
     @property
@@ -810,7 +814,7 @@ class Cell:
 
         temperature = info.get('temperature')
         if temperature is not None:
-            fields.append(f"temperature={temperature:g}")
+            fields.append(f"temperature_K={temperature:g}")
 
         fields.append(f"universe={info['universe_id']}")
 
@@ -976,7 +980,7 @@ class CellCollection:
 
         Supported fields: ``material``, ``universe``, ``fill``, ``density``,
         ``importance:neutron``, ``importance:photon``,
-        ``importance:electron``, ``name``, ``is_void``, ``is_filled``. Use the
+        ``importance:electron``, ``name``, ``is_material_void``, ``is_filled``. Use the
         ``field__op`` form for operators: ``__eq`` (default), ``__ne``,
         ``__gt``, ``__ge``, ``__lt``, ``__le``, ``__in`` (iterable),
         ``__between`` (``(lo, hi)`` inclusive), ``__startswith``,
@@ -1030,7 +1034,7 @@ class CellCollection:
         'importance:photon': lambda c: c.importance['photon'],
         'importance:electron': lambda c: c.importance['electron'],
         'name':        lambda c: c.name,
-        'is_void':     lambda c: c.is_void,
+        'is_material_void': lambda c: c.is_material_void,
         'is_filled':   lambda c: c.is_filled,
     }
 
@@ -1236,8 +1240,8 @@ class TraceSegment:
         return self.t_exit - self.t_enter
 
     @property
-    def is_void(self) -> bool:
-        """True if segment is in void."""
+    def is_unowned(self) -> bool:
+        """True if no cell owns this segment."""
         return self.cell is None
 
     @property

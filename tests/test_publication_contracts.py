@@ -96,6 +96,24 @@ def test_imported_region_cannot_be_reused_in_another_model():
         target.add_cell(source[1].region, cell_id=1)
 
 
+def test_mcnp_loaded_model_metadata_remains_editable_and_exportable():
+    model = ath.read_mcnp_string("original\n1 0 -1\n\n1 so 2\n")
+    model.title = "edited title"
+    model.document_name = "edited-model"
+    model.comments = "edited comments"
+    model[1].name = "core"
+
+    assert model.title == "edited title"
+    assert model[1].name == "core"
+    assert model.to_mcnp_string().splitlines()[0] == "edited title"
+
+    reloaded = ath.read_alea_string(model.to_alea_string())
+    assert reloaded.title == "edited title"
+    assert reloaded.document_name == "edited-model"
+    assert reloaded.comments == "edited comments"
+    assert reloaded[1].name == "core"
+
+
 @pytest.mark.parametrize("surface,inside,outside", [
     (ath.Plane(0, 0, 1, 0), (0, 0, -1), (0, 0, 1)),
     (ath.XPlane(1), (0, 0, 0), (2, 0, 0)),
@@ -161,10 +179,13 @@ def test_boundary_metadata_reaches_exports():
         model.to_serpent_string()
 
 
-def test_validate_uses_native_material_registry_not_wrapper_cache():
+def test_validate_structure_uses_native_material_registry_not_wrapper_cache():
     model = ath.Model()
     model.add_cell(-ath.Sphere(0, 0, 0, 1), material=7)
-    assert not any("undefined material 7" in issue for issue in model.validate())
+    assert not any(
+        "undefined material 7" in issue
+        for issue in model.validate_structure()
+    )
 
 
 def test_surfaces_hydrate_ids_missing_from_nonempty_python_cache():

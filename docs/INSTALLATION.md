@@ -56,6 +56,10 @@ to the GitHub Release, then install from that directory:
 python -m pip install --no-cache-dir .
 ```
 
+The core installation requires NumPy only. Add `aleathor[plotting]` for
+Matplotlib helpers or `aleathor[notebook]` for the Panel/Bokeh notebook viewer.
+For a source checkout, use `python -m pip install -e ".[notebook]"`.
+
 ### Build Options
 
 aleathor wheels bundle the native engine and Python binding. Every source
@@ -145,7 +149,7 @@ python -m pip install -e .
 
 ### Windows with MSVC
 
-Install Python 3.10 or newer, Visual Studio 2019 or newer (or Build Tools for
+Install Python 3.12 or newer, Visual Studio 2019 or newer (or Build Tools for
 Visual Studio), the C++ x64 toolset, and the Windows SDK. Then run:
 
 ```powershell

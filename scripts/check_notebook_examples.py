@@ -16,10 +16,26 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples"
 LOCAL_PATH = re.compile(r"/(?:home|Users)/[^\"'\s]+")
+MAINTAINED_NOTEBOOKS = (
+    "01_getting_started.ipynb",
+    "02_loading_and_querying.ipynb",
+    "03_cell_mutation.ipynb",
+    "04_visualization.ipynb",
+    "05_advanced.ipynb",
+    "06_nuclear_data.ipynb",
+    "07_jupyter_viewer.ipynb",
+    "08_trace_and_trace_many.ipynb",
+    "09_plot_ray_slice.ipynb",
+    "12_render_3d.ipynb",
+    "13_coverage_diagnostics.ipynb",
+    "14_filtering.ipynb",
+    "15_jupyter_geometry_diagnostics.ipynb",
+    "16_lost_particle_analysis.ipynb",
+)
 
 
 def notebooks() -> list[Path]:
-    return sorted(EXAMPLES.glob("[0-9][0-9]_*.ipynb"))
+    return [EXAMPLES / name for name in MAINTAINED_NOTEBOOKS]
 
 
 def code_cells(path: Path):
@@ -50,14 +66,14 @@ def static_errors(path: Path) -> list[str]:
     return errors
 
 
-def execute(path: Path, timeout: float) -> list[str]:
+def execute(path: Path, timeout: float, kernel: str) -> list[str]:
     try:
         from jupyter_client import KernelManager
     except ImportError:
         return ["jupyter_client is unavailable; install aleathor's notebook dependencies"]
 
     errors = []
-    manager = KernelManager(kernel_name="python3")
+    manager = KernelManager(kernel_name=kernel)
     manager.start_kernel(cwd=str(ROOT), env={**os.environ, "MPLBACKEND": "Agg"})
     client = manager.client()
     client.start_channels()
@@ -97,6 +113,10 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--execute", action="store_true", help="run cells in fresh kernels")
     parser.add_argument("--timeout", type=float, default=120.0, help="per-cell timeout")
+    parser.add_argument(
+        "--kernel", default=os.environ.get("ALEATHOR_NOTEBOOK_KERNEL", "python3"),
+        help="Jupyter kernel used with --execute (default: python3 or ALEATHOR_NOTEBOOK_KERNEL)",
+    )
     parser.add_argument("paths", nargs="*", type=Path, help="specific notebooks")
     args = parser.parse_args()
 
@@ -105,7 +125,7 @@ def main() -> int:
     for path in paths:
         current = static_errors(path)
         if args.execute and not current:
-            current.extend(execute(path, args.timeout))
+            current.extend(execute(path, args.timeout, args.kernel))
         status = "PASS" if not current else "FAIL"
         print(f"{status} {path.relative_to(ROOT)}")
         errors.extend(current)

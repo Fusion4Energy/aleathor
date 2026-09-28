@@ -48,13 +48,14 @@ when the site's MPI and Slurm PMIx installations are compatible. Use `--eye`,
 | `14_filtering.ipynb` | Declarative `CellCollection` filtering | None |
 | `15_jupyter_geometry_diagnostics.ipynb` | Guided, certifiable 2-D geometry checks | None |
 | `16_lost_particle_analysis.ipynb` | MCNP `outp` parsing and focused lost-particle triage | None |
-| `17_neutron_to_photon_response.ipynb` | Gamma-window responses, ranked reaction contributors, and prompt photon sources from local neutron flux | Optional `ALEATHOR_XSDIR` |
-| `18_engineering_and_detector_analysis.ipynb` | Macroscopic cross sections and photon production folded with plain NumPy flux arrays (thermal, slowing down, and D–T peak); experimental cross-section helper | Local nuclear-data xsdir; optional differential-flux CSV |
 
-The missing numbers 10 and 11 are intentional. Those files were developer
-scratch notebooks: one duplicated the plotting and rendering tutorials using
-local production files, while the other demonstrated the private `model._sys`
-interface. Public workflows now live in notebooks 08, 09, 12, and 13.
+The missing numbers 10 and 11 are intentional. Files with those numbers are
+developer scratch notebooks and are excluded from the maintained-example
+manifest. Public workflows live in notebooks 08, 09, 12, and 13.
+
+Local notebooks numbered 17–19 are release candidates, not part of the
+maintained manifest yet. Promote them only after removing machine-specific
+data paths and outputs and adding their required-data execution jobs.
 
 ## Running the examples
 
@@ -79,5 +80,6 @@ Maintainers can run the static notebook contract with:
 python scripts/check_notebook_examples.py
 ```
 
-Add `--execute` to run every code cell in a fresh kernel. The execution check
-uses the installed `python3` Jupyter kernel and does not modify the notebooks.
+Add `--execute` to run every code cell in a fresh kernel. Pass
+`--kernel <name>` (or set `ALEATHOR_NOTEBOOK_KERNEL`) to select the environment
+explicitly. The checker does not modify the notebooks.

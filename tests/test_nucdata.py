@@ -173,7 +173,7 @@ class TestNuclide:
         assert u235.Z == 92
         assert u235.A == 235
         assert u235.awr > 0
-        assert u235.temperature >= 0
+        assert u235.kT_MeV >= 0
         assert u235.n_energies > 0
         assert u235.n_reactions > 0
 
@@ -750,7 +750,7 @@ class TestMaterialNuclearBridge:
         class StubNuclide:
             def __init__(self, zaid):
                 self.zaid = zaid
-                self.temperature = 2.53e-8
+                self.kT_MeV = 2.53e-8
 
         iron = StubNuclide("26056.32c")
         chromium = StubNuclide("24052.32c")
@@ -844,7 +844,7 @@ class TestMaterialNuclearBridge:
         sphere = ath.Sphere(0, 0, 0, radius=1.0)
         cell = model.add_cell(
             -sphere, material=steel, density=7.9,
-            density_unit="g/cm3", temperature=600.0)
+            density_unit="g/cm3", temperature_K=600.0)
         calls = {}
 
         class FakeResolved:

@@ -246,12 +246,9 @@ print(trace.materials_hit())
 print(trace.cells_hit())
 ```
 
-`cell_aware=True` remains accepted for compatibility, but currently uses the
-same native tracer and does not provide a separate performance mode:
-
-```python
-trace = model.trace(start=(-10, 0, 0), end=(10, 0, 0), cell_aware=True)
-```
+The point-to-point and origin/direction forms are mutually exclusive. A zero
+direction or zero-length segment raises `ValueError` instead of producing an
+empty result.
 
 ![Ray trace through the model](assets/tutorial_trace.png)
 
@@ -308,6 +305,7 @@ Use `save()` and let aleathor choose the format from the extension:
 ```python
 model.save("geometry.inp")      # MCNP
 model.save("geometry.xml")      # OpenMC
+model.save("geometry.alea.xml") # Native ALEA XML
 model.save("geometry.serp")     # Serpent
 ```
 
@@ -326,15 +324,20 @@ model.save("geometry.xml")
 
 Always inspect and validate converted output before using it for production transport runs.
 
-The explicit methods `export_mcnp()`, `export_openmc()`, and `export_serpent()` are also available when you do not want extension-based detection.
+The explicit methods `export_mcnp()`, `export_openmc()`, `export_alea()`, and
+`export_serpent()` are also available when you do not want extension-based
+detection.
 
 ## 11. Validation
 
-Overlap search is sampling-based:
+Use the structured geometry validator to find overlaps and other ownership
+errors:
 
 ```python
-for c1, c2 in model.analysis.find_overlaps():
-    print(f"Possible overlap: {c1.id}, {c2.id}")
+result = model.analysis.validate_geometry(ray_count=10_000)
+for error in result.errors:
+    if error["type"] == "overlap_after_crossing":
+        print(error)
 ```
 
 Slice-level checks can mark overlap or undefined pixels:

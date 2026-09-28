@@ -76,7 +76,8 @@ class Material:
         self._model = model
         self._index = mat_index
         self._id = material_id
-        self._name = name
+        if name is not None:
+            self.name = name
 
     @property
     def id(self) -> int:
@@ -86,20 +87,51 @@ class Material:
     @property
     def name(self) -> Optional[str]:
         """Material name."""
-        return self._name
+        return self._model._sys.material_get_name(self._index)
 
     @name.setter
     def name(self, value: Optional[str]) -> None:
-        self._name = value
+        if value is not None and not isinstance(value, str):
+            raise TypeError("material name must be a string or None")
+        self._model._sys.material_set_name(self._index, value)
 
     @property
     def density(self) -> Optional[float]:
-        """Material standard density, or None if not set."""
-        return self._model._sys.material_get_density(self._index)
+        """Nonnegative standard density magnitude, or ``None`` if unset."""
+        value = self._model._sys.material_get_density(self._index)
+        return None if value is None else abs(value)
 
     @density.setter
     def density(self, value: float) -> None:
-        self._model._sys.material_set_density(self._index, value)
+        try:
+            value = float(value)
+        except (TypeError, ValueError) as exc:
+            raise TypeError("density must be numeric") from exc
+        if not math.isfinite(value) or value < 0.0:
+            raise ValueError("density must be finite and non-negative")
+        signed = -value if self.density_unit == "atoms/b-cm" else value
+        self._model._sys.material_set_density(self._index, signed)
+
+    @property
+    def density_unit(self) -> str:
+        """Unit of the standard density magnitude."""
+        stored = self._model._material_density_units.get(self._id)
+        if stored is not None:
+            return stored
+        value = self._model._sys.material_get_density(self._index)
+        return "atoms/b-cm" if value is not None and value < 0.0 else "g/cm3"
+
+    @density_unit.setter
+    def density_unit(self, value: str) -> None:
+        if value not in ("g/cm3", "atoms/b-cm"):
+            raise ValueError(
+                f"density_unit must be 'g/cm3' or 'atoms/b-cm', got {value!r}"
+            )
+        self._model._material_density_units[self._id] = value
+        density = self.density
+        if density is not None:
+            signed = density if value == "g/cm3" else -density
+            self._model._sys.material_set_density(self._index, signed)
 
     @property
     def weight_fractions(self) -> bool:
@@ -287,7 +319,7 @@ class Material:
                 selections.append({
                     "zaid": nuclide.zaid,
                     "number_density": number_density,
-                    "temperature_kT_MeV": nuclide.temperature,
+                    "temperature_kT_MeV": nuclide.kT_MeV,
                 })
                 continue
             bracket = xsdir.find_temperature_bracket(nuclide.zaid, kT)
@@ -336,8 +368,8 @@ class Material:
 
     def __repr__(self) -> str:
         fields = [f"id={self._id}"]
-        if self._name:
-            fields.append(f"name={self._name!r}")
+        if self.name:
+            fields.append(f"name={self.name!r}")
         d = self.density
         if d is not None:
             fields.append(f"density={d:g}")
@@ -1113,12 +1145,6 @@ class SliceApi:
         from .slicing import find_surface_label_positions
         return find_surface_label_positions(
             self._model, grid_result, margin, boundary_by, method)
-
-    def check_overlaps(self, grid_result, universe_depth=-1):
-        """Run comprehensive overlap detection on a slice grid."""
-        from .slicing import check_grid_overlaps
-        return check_grid_overlaps(self._model, grid_result, universe_depth)
-
 
 _MESH_RESULT_FIELDS = {
     "material_ids": 1 << 0,
@@ -3151,8 +3177,16 @@ class AnalysisApi:
         visualization evidence; exhausting it does not make classification
         incomplete. ``occurrence_discovery="exhaustive"`` opts into bounded
         structural occurrence traversal for analytical pages; sampled remains
-        the default. A hit cap or unsupported hierarchy leaves
-        ``occurrence_enumeration_complete`` false without discarding findings.
+        the default. ``max_exhaustive_occurrence_hits`` bounds universe
+        placements per critical tile, including the root; cells in one
+        placement share a hit. Reaching the budget can still be complete if
+        no further placements need visiting. A truncated traversal or
+        unsupported hierarchy leaves ``occurrence_enumeration_complete``
+        false without discarding findings.
+        ``critical_curve_pair_candidate_count`` counts candidate pairs;
+        ``critical_curve_pair_tested_count`` counts intersection solver calls.
+        Two surface IDs sharing a primitive in the same placement require no
+        pair solve, but their transition findings retain the distinct IDs.
         """
         if bounds is None:
             raise ValueError("bounds is required")
@@ -4122,12 +4156,6 @@ class AnalysisApi:
             return (0.0, value, 0.0), (0.0, -1.0, 0.0), (0.0, 0.0, 1.0)
         return (value, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, 1.0)
 
-    def find_overlaps(self, max_pairs: int = 100) -> List[Tuple[Cell, Cell]]:
-        model = self._model
-        model._ensure_sys()
-        pairs = model._sys.find_overlaps(max_pairs)
-        return [(Cell(model, idx1), Cell(model, idx2)) for idx1, idx2 in pairs]
-
     def bounding_sphere(self, tolerance=1.0):
         self._model._ensure_sys()
         return self._model._sys.compute_bounding_sphere(tolerance)
@@ -4190,7 +4218,15 @@ class BackendApi:
 
     @config.setter
     def config(self, settings: Dict[str, Any]) -> None:
+        if not isinstance(settings, dict):
+            raise TypeError("backend config must be a dict")
         self._model._ensure_sys()
+        allowed = set(self._model._sys.get_config())
+        unknown = sorted(set(settings) - allowed)
+        if unknown:
+            raise ValueError(
+                "unknown backend config key(s): " + ", ".join(unknown)
+            )
         self._model._sys.set_config(settings)
 
     def set_verbose(self, enabled: bool) -> None:
@@ -4325,6 +4361,10 @@ class Model:
         Args:
             title: Model title (used in exports).
         """
+        self._sys = None
+        self._title = ""
+        self._document_name: Optional[str] = None
+        self._comments: Optional[str] = None
         self.title = title
         self._materials: Dict[int, Material] = {}
         # Cache live universe views and their optional Python-side names.
@@ -4366,12 +4406,60 @@ class Model:
 
         # Material MCNP ID -> C material index mapping
         self._material_index_map: Dict[int, int] = {}
+        # The native material density convention encodes units in the sign.
+        # Zero and an unset density have no sign, so retain the explicitly
+        # selected unit here until a nonzero value can encode it natively.
+        self._material_density_units: Dict[int, str] = {}
         self._mixture_names: Dict[int, str] = {}  # mixture_id -> name
 
-        # Internal C system (created lazily)
-        self._sys = None
         # Cache keyed by (surface_id, positive) since sense is stored on node
         self._halfspace_node_cache: Dict[Tuple[int, bool], int] = {}
+
+    @property
+    def title(self) -> str:
+        """Human-readable model title preserved by native ALEA I/O."""
+        return self._title
+
+    @title.setter
+    def title(self, value: str) -> None:
+        if not isinstance(value, str):
+            raise TypeError("title must be a string")
+        self._title = value
+        if self._sys is not None:
+            self._sync_native_metadata()
+
+    @property
+    def document_name(self) -> Optional[str]:
+        """Optional machine-oriented ALEA document name."""
+        return self._document_name
+
+    @document_name.setter
+    def document_name(self, value: Optional[str]) -> None:
+        if value is not None and not isinstance(value, str):
+            raise TypeError("document_name must be a string or None")
+        self._document_name = value
+        if self._sys is not None:
+            self._sync_native_metadata()
+
+    @property
+    def comments(self) -> Optional[str]:
+        """Optional model-level comments preserved by native ALEA I/O."""
+        return self._comments
+
+    @comments.setter
+    def comments(self, value: Optional[str]) -> None:
+        if value is not None and not isinstance(value, str):
+            raise TypeError("comments must be a string or None")
+        self._comments = value
+        if self._sys is not None:
+            self._sync_native_metadata()
+
+    def _sync_native_metadata(self) -> None:
+        self._sys.model_set_metadata(
+            name=self._document_name,
+            title=self._title,
+            comments=self._comments,
+        )
 
     @property
     def geometry_revision(self) -> int:
@@ -4416,6 +4504,7 @@ class Model:
             if _alea is None:
                 raise RuntimeError("C extension not available")
             self._sys = _alea.System()
+            self._sync_native_metadata()
 
     def _cell_token(self, cell_id: int) -> int:
         """Return the stable identity token for a live native cell ID."""
@@ -4778,7 +4867,7 @@ class Model:
                  universe: Union[int, 'Universe'] = 0,
                  fill: Optional[Union[int, Universe]] = None,
                  importance: Optional[Mapping[str, float]] = None,
-                 temperature: Optional[float] = None) -> Cell:
+                 temperature_K: Optional[float] = None) -> Cell:
         """Add a cell to the model.
 
         Pushes the cell to the C backend immediately.
@@ -4796,7 +4885,7 @@ class Model:
                 (or None for no fill).
             importance: Mapping of particle name to MCNP importance, e.g.
                 ``{'neutron': 1.0, 'photon': 0.0}``.
-            temperature: Optional cell temperature in Kelvin.
+            temperature_K: Optional cell temperature in kelvin.
 
         Returns:
             Cell wrapper for the created cell.
@@ -4811,10 +4900,10 @@ class Model:
             raise TypeError("density must be numeric") from exc
         if not math.isfinite(density):
             raise ValueError("density must be finite")
-        if temperature is not None:
-            temperature = float(temperature)
-            if not math.isfinite(temperature) or temperature <= 0.0:
-                raise ValueError("temperature must be finite and positive")
+        if temperature_K is not None:
+            temperature_K = float(temperature_K)
+            if not math.isfinite(temperature_K) or temperature_K <= 0.0:
+                raise ValueError("temperature_K must be finite and positive")
         # Accept a Universe object or universe ID (like material below).
         if (hasattr(fill, '_model') and fill._model is not None
                 and fill._model is not self):
@@ -4875,8 +4964,8 @@ class Model:
             density=signed_density,
             universe_id=universe
         )
-        if temperature is not None:
-            self._sys.cell_set_temperature(index, temperature)
+        if temperature_K is not None:
+            self._sys.cell_set_temperature(index, temperature_K)
 
         # Apply mixture if material is a mixture
         if isinstance(material, int) and material != 0 and self._is_mixture(material):
@@ -4888,6 +4977,8 @@ class Model:
 
         # Store Python-side metadata
         self._names[cell_id] = name
+        if name is not None:
+            self._sys.cell_set_name(index, name)
         for particle, value in importance.items():
             self._set_cell_importance(cell_id, particle, value)
         self._regions[cell_id] = region
@@ -4908,7 +4999,7 @@ class Model:
         ``cells`` is a non-empty sequence of dictionaries accepted by
         :meth:`add_cell`.  Each dictionary must supply ``region`` and may
         supply ``cell_id``, ``material``, ``density``, ``density_unit``,
-        ``name``, ``fill``, ``importance``, and ``temperature``. The new cells are all placed
+        ``name``, ``fill``, ``importance``, and ``temperature_K``. The new cells are all placed
         in ``universe``; they are not wrapped in a separate fill universe.
 
         The union of the incoming regions is subtracted from every existing
@@ -4938,7 +5029,7 @@ class Model:
 
         allowed = {
             "region", "cell_id", "material", "density", "density_unit",
-            "name", "fill", "importance", "temperature", "universe",
+            "name", "fill", "importance", "temperature_K", "universe",
         }
         self._ensure_sys()
         existing_ids = {self._sys.get_cell_id(i) for i in range(self._sys.cell_count)}
@@ -5176,17 +5267,33 @@ class Model:
         if idx is None:
             raise KeyError(f"Cell {cell_id} not found")
 
+        # Validate the complete request before applying any part of it. Work
+        # on a native clone as well, so a later backend failure cannot leave a
+        # partially updated cell behind.
+        if isinstance(material, Material):
+            if material._model is not self:
+                raise ValueError("material belongs to a different model")
+            material = material.id
         if material is not None:
-            if isinstance(material, Material):
-                if material._model is not self:
-                    raise ValueError("material belongs to a different model")
-                material = material.id
-            mat_index = self._ensure_material(material)
-            self._sys.cell_set_material(idx, mat_index)
+            if isinstance(material, bool) or not isinstance(material, int):
+                raise TypeError("material must be an integer ID or Material")
+            if material < 0:
+                raise ValueError("material ID must be non-negative")
+
+        normalized_importance = self._normalize_importance(importance)
+        signed = None
         if density is not None or density_unit is not None:
-            # Need current values to compute signed density
             info = self._sys.get_cell_by_index(idx)
-            d = abs(density) if density is not None else abs(info['density'])
+            if density is not None:
+                try:
+                    density = float(density)
+                except (TypeError, ValueError) as exc:
+                    raise TypeError("density must be numeric") from exc
+                if not math.isfinite(density):
+                    raise ValueError("density must be finite")
+                if density < 0.0:
+                    raise ValueError("density must be non-negative")
+            d = density if density is not None else abs(info['density'])
             if density_unit is not None:
                 if density_unit not in ("g/cm3", "atoms/b-cm"):
                     raise ValueError(
@@ -5196,10 +5303,36 @@ class Model:
             else:
                 is_mass = info.get('is_mass_density', True)
             signed = -d if is_mass else d
-            self._sys.cell_set_density(idx, signed)
-        if importance is not None:
-            for particle, value in self._normalize_importance(importance).items():
-                self._set_cell_importance(cell_id, particle, value)
+
+        original = self._sys
+        updated = original.clone()
+        mat_index = -1
+        if material is not None:
+            mixture_index = updated.find_mixture_by_id(material)
+            if material == 0:
+                mat_index = -1
+                updated.cell_set_material(idx, mat_index)
+            elif mixture_index is not None:
+                updated.cell_set_mixture(idx, material)
+            else:
+                mat_index = updated.find_material_by_id(material)
+                if mat_index is None:
+                    mat_index = updated.add_material(material)
+                updated.cell_set_material(idx, mat_index)
+        if signed is not None:
+            updated.cell_set_density(idx, signed)
+        for particle, value in normalized_importance.items():
+            updated.cell_set_importance(idx, particle, value)
+
+        self._sys = updated
+        for region in self._regions.values():
+            if getattr(region, '_sys', None) is original:
+                region._sys = updated
+        if material is not None and material > 0 and mat_index >= 0:
+            self._material_index_map[material] = mat_index
+        if normalized_importance:
+            self._importance_revision += 1
+            self._importance_lookup_cache = None
 
         return Cell(self, idx)
 
@@ -5292,7 +5425,8 @@ class Model:
 
     def add_material(self, material_id: Optional[int] = None,
                      name: Optional[str] = None,
-                     density: Optional[float] = None) -> Material:
+                     density: Optional[float] = None,
+                     density_unit: str = "g/cm3") -> Material:
         """Add a material to the model.
 
         Args:
@@ -5302,6 +5436,7 @@ class Model:
                 existing numbering (e.g. an MCNP input you intend to merge).
             name: Optional material name.
             density: Optional standard density (g/cm3 if positive).
+            density_unit: ``"g/cm3"`` or ``"atoms/b-cm"``.
 
         Returns:
             Material object for adding nuclides/elements. The assigned ID is
@@ -5314,6 +5449,17 @@ class Model:
             steel.add_element(28, 0.12)   # Ni
             model.add_cell(region=..., material=steel, density=7.8)
         """
+        if density_unit not in ("g/cm3", "atoms/b-cm"):
+            raise ValueError(
+                f"density_unit must be 'g/cm3' or 'atoms/b-cm', got {density_unit!r}"
+            )
+        if density is not None:
+            try:
+                density = float(density)
+            except (TypeError, ValueError) as exc:
+                raise TypeError("density must be numeric") from exc
+            if not math.isfinite(density) or density < 0.0:
+                raise ValueError("density must be finite and non-negative")
         if material_id is None:
             # Auto-assign via the backend (alea_add_material accepts 0 for auto).
             self._ensure_sys()
@@ -5329,6 +5475,7 @@ class Model:
 
         mat = Material(self, mat_index, material_id, name=name)
 
+        mat.density_unit = density_unit
         if density is not None:
             mat.density = density
 
@@ -5526,20 +5673,32 @@ class Model:
             result.append(cv)
         return result
 
-    def contains_point(self, x: float, y: float, z: float) -> bool:
-        """Check if point is inside any cell (not void)."""
+    def has_cell_at(self, x: float, y: float, z: float) -> bool:
+        """Return whether any cell owns the point.
+
+        Material-zero cells and undefined-fill containers still count as cell
+        ownership; true unowned space returns ``False``.
+        """
         return self.cell_at(x, y, z) is not None
 
     # =========================================================================
     # Export
     # =========================================================================
 
-    def _expand_all_elements(self) -> None:
-        """Expand element entries to nuclides for all materials before export."""
-        count = self._sys.material_count()
+    @staticmethod
+    def _expand_all_elements(system) -> None:
+        """Expand element entries on an exporter-local native system."""
+        count = system.material_count()
         for i in range(count):
-            if self._sys.material_element_count(i) > 0:
-                self._sys.material_expand_elements(i)
+            if system.material_element_count(i) > 0:
+                system.material_expand_elements(i)
+
+    def _export_system(self):
+        """Return an isolated native clone suitable for lossy preparation."""
+        self._ensure_sys()
+        system = self._sys.clone()
+        self._expand_all_elements(system)
+        return system
 
     def _check_export_boundaries(self, target: str) -> None:
         """Reject boundary semantics unsupported by an export target."""
@@ -5572,9 +5731,8 @@ class Model:
             fill_depth: Fill expansion depth (``0`` for none, ``-1`` to
                 flatten fully, or a positive maximum depth).
         """
-        self._ensure_sys()
-        self._expand_all_elements()
-        self._sys.export_mcnp(
+        system = self._export_system()
+        system.export_mcnp(
             str(filename),
             deduplicate=deduplicate,
             universe_depth=universe_depth,
@@ -5587,9 +5745,7 @@ class Model:
         Args:
             filename: Output file path (geometry.xml).
         """
-        self._ensure_sys()
-        self._expand_all_elements()
-        self._sys.export_openmc(str(filename))
+        self._export_system().export_openmc(str(filename))
 
     def export_serpent(self, filename: Union[str, Path]) -> None:
         """Export model to Serpent input format.
@@ -5599,8 +5755,12 @@ class Model:
         """
         self._ensure_sys()
         self._check_export_boundaries("serpent")
-        self._expand_all_elements()
-        self._sys.export_serpent(str(filename))
+        self._export_system().export_serpent(str(filename))
+
+    def export_alea(self, filename: Union[str, Path]) -> None:
+        """Export the model in native ALEA XML format."""
+        self._ensure_sys()
+        self._sys.export_alea(str(filename))
 
     def to_mcnp_string(self, *, deduplicate: bool = True,
                        universe_depth: int = -1,
@@ -5617,9 +5777,8 @@ class Model:
         Returns:
             MCNP input file contents.
         """
-        self._ensure_sys()
-        self._expand_all_elements()
-        return self._sys.export_mcnp_string(
+        system = self._export_system()
+        return system.export_mcnp_string(
             deduplicate=deduplicate,
             universe_depth=universe_depth,
             fill_depth=fill_depth,
@@ -5627,16 +5786,18 @@ class Model:
 
     def to_openmc_string(self) -> str:
         """Generate OpenMC geometry XML as a string."""
-        self._ensure_sys()
-        self._expand_all_elements()
-        return self._sys.export_openmc_string()
+        return self._export_system().export_openmc_string()
 
     def to_serpent_string(self) -> str:
         """Generate Serpent input as a string."""
         self._ensure_sys()
         self._check_export_boundaries("serpent")
-        self._expand_all_elements()
-        return self._sys.export_serpent_string()
+        return self._export_system().export_serpent_string()
+
+    def to_alea_string(self) -> str:
+        """Generate native ALEA XML in memory."""
+        self._ensure_sys()
+        return self._sys.export_alea_string()
 
     # =========================================================================
     # Mesh Export
@@ -5646,8 +5807,8 @@ class Model:
     # Validation
     # =========================================================================
 
-    def validate(self) -> List[str]:
-        """Validate model for common issues.
+    def validate_structure(self) -> List[str]:
+        """Validate model structure and material references.
 
         Returns:
             List of warning/error messages.
@@ -5663,11 +5824,6 @@ class Model:
                         and self._sys.find_material_by_id(mat_id) is None
                         and self._sys.find_mixture_by_id(mat_id) is None):
                     issues.append(f"Cell {info['cell_id']} uses undefined material {mat_id}")
-
-        # Check for overlaps
-        overlaps = self.analysis.find_overlaps()
-        for c1, c2 in overlaps:
-            issues.append(f"Cells {c1.id} and {c2.id} overlap")
 
         # Check C library validation
         self._ensure_sys()
@@ -5835,8 +5991,6 @@ class Model:
               start: Optional[Tuple[float, float, float]] = None,
               end: Optional[Tuple[float, float, float]] = None,
               max_distance: float = 0,
-              cell_aware: bool = False,
-              global_pipeline: bool = False,
               include_paths: bool = False) -> TraceResult:
         """Trace a ray through the geometry.
 
@@ -5850,16 +6004,9 @@ class Model:
             start: Start point for point-to-point trace
             end: End point for point-to-point trace
             max_distance: Maximum trace distance (0 = infinite)
-            cell_aware: Deprecated/no-op. Tracing now always uses the fast
-                hierarchical pipeline, which already tests only the surfaces of
-                cells along the ray. Pass ``global_pipeline=True`` to force the
-                legacy global surface-BVH raycast instead.
-            global_pipeline: If True, use the legacy global surface-BVH raycast
-                (``alea_raycast``). Much slower on large models; kept only for
-                comparison/compatibility.
             include_paths: Attach the resolved hierarchy path to each segment.
                 This enables hierarchy-depth selection and detailed ownership
-                diagnostics. Not available with ``global_pipeline=True``.
+                diagnostics.
 
         Returns:
             TraceResult containing segments along the ray
@@ -5871,9 +6018,6 @@ class Model:
             # Trace between points
             result = model.trace(start=(0,0,0), end=(100,0,0))
 
-            # Compatibility argument (currently the same native tracer)
-            result = model.trace(origin=(0,0,0), direction=(1,0,0), cell_aware=True)
-
             # Iterate segments
             for seg in result:
                 print(f"{seg.cell}: {seg.length} cm")
@@ -5881,6 +6025,12 @@ class Model:
         self._ensure_sys()
 
         # Determine origin and direction
+        ray_args = origin is not None or direction is not None
+        segment_args = start is not None or end is not None
+        if ray_args and segment_args:
+            raise ValueError(
+                "trace accepts either (origin, direction) or (start, end), not both"
+            )
         if start is not None and end is not None:
             # Point-to-point mode
             ox, oy, oz = start
@@ -5888,8 +6038,7 @@ class Model:
             dx, dy, dz = ex - ox, ey - oy, ez - oz
             dist = math.sqrt(dx*dx + dy*dy + dz*dz)
             if dist < 1e-10:
-                return TraceResult(self, [], origin=(ox, oy, oz),
-                                   direction=(0.0, 0.0, 0.0))
+                raise ValueError("start and end must be distinct")
             # Normalize direction
             dx, dy, dz = dx/dist, dy/dist, dz/dist
             max_distance = dist
@@ -5899,24 +6048,15 @@ class Model:
             # Normalize direction
             norm = math.sqrt(dx*dx + dy*dy + dz*dz)
             if norm < 1e-10:
-                return TraceResult(self, [], origin=(ox, oy, oz),
-                                   direction=(0.0, 0.0, 0.0))
+                raise ValueError("direction must be non-zero")
             dx, dy, dz = dx/norm, dy/norm, dz/norm
         else:
             raise ValueError("Must provide either (origin, direction) or (start, end)")
 
         self._ensure_query_caches()
 
-        # Call C raycast. The fast hierarchical pipeline tests only surfaces of
-        # cells along the ray and is the default; the global surface-BVH path is
-        # available behind global_pipeline for comparison/compatibility.
-        if global_pipeline:
-            if include_paths:
-                raise ValueError("include_paths requires the hierarchical ray tracer")
-            result = self._sys.raycast(ox, oy, oz, dx, dy, dz, max_distance)
-            return TraceResult(self, result['segments'],
-                               origin=(ox, oy, oz), direction=(dx, dy, dz),
-                               hits=result['hits'])
+        # The public tracer uses hierarchical ownership resolution. The raw
+        # global crossing pipeline remains a backend implementation detail.
         segments = self._sys.raycast_hier_fast(
             ox, oy, oz, dx, dy, dz, t_max=max_distance,
             include_paths=include_paths)
@@ -6034,32 +6174,48 @@ class Model:
 
         Args:
             filename: Output file path
-            format: Export format ('mcnp', 'openmc', or 'serpent').
+            format: Export format ('mcnp', 'openmc', 'serpent', or 'alea').
                 If None, detected from extension.
 
         Example:
             model.save("output.inp")              # MCNP (default)
             model.save("geometry.xml")            # OpenMC (from extension)
+            model.save("geometry.alea.xml")       # Native ALEA XML
             model.save("geometry.serp")           # Serpent (from extension)
             model.save("output", format="mcnp")   # Explicit format
         """
         path = Path(filename)
 
+        supported = {'alea', 'openmc', 'serpent', 'mcnp'}
         # Determine format
         if format is None:
             ext = path.suffix.lower()
-            if ext in ('.xml',):
+            if path.name.lower().endswith('.alea.xml'):
+                format = 'alea'
+            elif ext in ('.xml',):
                 format = 'openmc'
             elif ext in ('.serp', '.sss', '.serpent'):
                 format = 'serpent'
             else:
                 format = 'mcnp'
 
-        if format == 'openmc':
+        else:
+            if not isinstance(format, str):
+                raise TypeError("format must be a string or None")
+            format = format.lower()
+            if format not in supported:
+                expected = ", ".join(sorted(supported))
+                raise ValueError(
+                    f"unknown export format {format!r}; expected one of: {expected}"
+                )
+
+        if format == 'alea':
+            self.export_alea(filename)
+        elif format == 'openmc':
             self.export_openmc(filename)
         elif format == 'serpent':
             self.export_serpent(filename)
-        else:
+        elif format == 'mcnp':
             self.export_mcnp(filename)
 
     # =========================================================================

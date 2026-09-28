@@ -10,7 +10,6 @@ functions delegate here:
 
 - find_label_positions
 - find_surface_label_positions
-- check_grid_overlaps
 
 Model methods with the same names forward to this module via lazy imports.
 """
@@ -281,44 +280,3 @@ def find_surface_label_positions(
             boundary_by=(boundary_by or 'cell'),
         ),
     )
-
-
-# =========================================================================
-# Overlap checking
-# =========================================================================
-
-def check_grid_overlaps(
-    model: 'Model',
-    grid_result: Dict[str, Any],
-    universe_depth: int = -1,
-) -> List[int]:
-    """Return per-pixel error flags from a grid result.
-
-    If the grid came from ``model.analysis.coverage_grid()``, the returned list
-    contains the error flag for each pixel (0 = OK, 1 = overlap,
-    2 = undefined).  A ``-1`` means that bounded refinement left the pixel
-    inconclusive; it must not be interpreted as a geometry gap.  If error
-    data is not available, every pixel is reported as OK (0).
-
-    Args:
-        model: The Model (unused currently, reserved for future use).
-        grid_result: Dict returned by ``model.analysis.coverage_grid()``.
-        universe_depth: Passed through if re-querying is needed (not used
-            currently — the errors are taken from the grid_result directly).
-
-    Returns:
-        Flat list of ints, one per pixel, same length as grid_result['cell_ids'].
-    """
-    if 'errors' in grid_result:
-        errors = list(grid_result['errors'])
-        if 'provisional_mask' in grid_result:
-            provisional = grid_result['provisional_mask']
-            if len(provisional) != len(errors):
-                raise ValueError("provisional_mask must match the error grid size")
-            errors = [-1 if provisional[i] else error
-                      for i, error in enumerate(errors)]
-        return errors
-
-    # No error data — return all-OK
-    n = len(grid_result['cell_ids'])
-    return [0] * n

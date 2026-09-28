@@ -18,7 +18,8 @@ aleathor is in alpha. The codebase is usable, but the public API is still being 
 - Cell collection filtering by material, universe, fill, bounding box, and custom predicates.
 - Axis-aligned and arbitrary-plane slice sampling.
 - Matplotlib/numpy slice plotting, contours, labels, multi-view plots, and optional tally overlays. Plotting dependencies are installed with aleathor.
-- MCNP, OpenMC XML, and Serpent export through `model.save()` and explicit export methods.
+- MCNP, OpenMC XML, native ALEA XML, and Serpent export through `model.save()`
+  and explicit export methods.
 - Structured mesh sampling and export to Gmsh or VTK.
 - Volume estimation, bounding-box tightening, ID renumbering, and void-region generation helpers.
 - Transport-style geometry validation with `model.analysis.validate_geometry()`, `validate_ray()`, and `validate_slice()`, returning structured `ValidationResult` errors (gaps, overlaps, non-adjacent transitions, missing neighbors, ambiguous boundaries). Results can be overlaid on slices with `plot_validation_overlay`.

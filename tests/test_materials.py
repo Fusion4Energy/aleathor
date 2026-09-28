@@ -89,6 +89,38 @@ class TestMaterialDensity:
         mat = model.add_material(1)
         assert mat.density is None
 
+    def test_density_uses_explicit_units(self, model):
+        mat = model.add_material(
+            1, density=0.05, density_unit="atoms/b-cm")
+        assert mat.density == pytest.approx(0.05)
+        assert mat.density_unit == "atoms/b-cm"
+
+        mat.density_unit = "g/cm3"
+        assert mat.density == pytest.approx(0.05)
+        assert mat.density_unit == "g/cm3"
+
+    def test_density_unit_can_be_selected_before_density(self, model):
+        mat = model.add_material(1)
+        mat.density_unit = "atoms/b-cm"
+        assert mat.density is None
+        assert mat.density_unit == "atoms/b-cm"
+
+        mat.density = 0.05
+        assert mat.density == pytest.approx(0.05)
+        assert mat.density_unit == "atoms/b-cm"
+
+    def test_zero_density_retains_explicit_unit(self, model):
+        mat = model.add_material(
+            1, density=0.0, density_unit="atoms/b-cm")
+        assert mat.density == 0.0
+        assert mat.density_unit == "atoms/b-cm"
+
+    @pytest.mark.parametrize("density", [-1.0, float("nan"), float("inf")])
+    def test_density_rejects_invalid_magnitude(self, model, density):
+        mat = model.add_material(1)
+        with pytest.raises(ValueError, match="density"):
+            mat.density = density
+
 
 # ---------------------------------------------------------------------------
 # Weight / atom fractions
@@ -313,20 +345,20 @@ class TestMaterialCellIntegration:
         model.add_material(1, name="UO2", density=10.97)
         sphere = ath.Sphere(0, 0, 0, radius=5)
         cell = model.add_cell(
-            region=-sphere, material=1, density=10.97, temperature=600.0)
+            region=-sphere, material=1, density=10.97, temperature_K=600.0)
 
         assert cell.has_temperature
-        assert cell.temperature == pytest.approx(600.0)
-        assert "temperature=600" in repr(cell)
+        assert cell.temperature_K == pytest.approx(600.0)
+        assert "temperature_K=600" in repr(cell)
 
-        cell.temperature = 900.0
-        assert cell.temperature == pytest.approx(900.0)
-        cell.temperature = None
-        assert cell.temperature is None
+        cell.temperature_K = 900.0
+        assert cell.temperature_K == pytest.approx(900.0)
+        cell.temperature_K = None
+        assert cell.temperature_K is None
         assert not cell.has_temperature
 
         with pytest.raises(ValueError, match="finite and positive"):
-            cell.temperature = 0.0
+            cell.temperature_K = 0.0
 
     def test_loaded_model_materials(self):
         """Materials from loaded MCNP models should be queryable."""
