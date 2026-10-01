@@ -100,7 +100,8 @@ jobs:
           Remove-Item Env:WINDOWS_CLANG_CL -ErrorAction SilentlyContinue
 
           python -m pip install --upgrade pip
-          python -m pip install build pytest 'matplotlib>=3.5'
+          python -m pip install build pytest 'matplotlib>=3.5' `
+            'panel>=1.9' 'bokeh>=3.4' 'jupyter_bokeh>=4.0.4'
           python -m build --wheel
 
           $wheel = Get-ChildItem dist/*.whl | Select-Object -First 1

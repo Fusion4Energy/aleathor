@@ -46,7 +46,7 @@ notebook = [
     "ipykernel>=6.0",
 ]
 test = [
-    "matplotlib>=3.5",
+    "aleathor[viewer]",
     "pytest>=7.0",
     "pytest-cov>=4.0",
 ]
@@ -85,5 +85,11 @@ omit = ["*/tests/*"]
 build = "cp312-* cp313-* cp314-*"
 skip = "*-win32 *-win_amd64 *-manylinux_i686 *-musllinux_*"
 environment = { PORTABLE = "1", MPLBACKEND = "Agg" }
-test-requires = ["pytest", "matplotlib>=3.5"]
+test-requires = [
+    "pytest",
+    "matplotlib>=3.5",
+    "panel>=1.9",
+    "bokeh>=3.4",
+    "jupyter_bokeh>=4.0.4",
+]
 test-command = "pytest {project}/tests -x"
