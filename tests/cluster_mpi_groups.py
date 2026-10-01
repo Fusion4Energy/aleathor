@@ -13,7 +13,7 @@ try:
         assert session.size == 2
         model = session.read_mcnp("tests/data/sphere_simple.inp" if session.is_root else None)
         if color == 0:
-            result = session.estimate_volumes(model, max_rays=600)
+            result = session.estimate_volumes(model, max_rays=600, radius=10)
             assert result["rank_count"] == 2
         else:
             result = session.render_3d(model, width=16, height=12)

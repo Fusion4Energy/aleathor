@@ -4171,8 +4171,14 @@ class AnalysisApi:
         max_rays: Optional[int] = None,
         batch_size: int = 10000,
         progress: Optional[Callable[[int, int, float], bool]] = None,
+        center=None,
+        radius: float = 0.0,
     ):
         """Estimate physical volumes per concrete hierarchical placement.
+
+        An explicit enclosing sphere is required: supply a positive ``radius``
+        and optionally ``center=(x, y, z)`` (default: origin). It must enclose
+        every finite physical placement; enclosure is the caller's responsibility.
 
         ``seed`` selects a ray-indexed reproducible sample stream. ``rng`` may
         be ``"philox4x32-10"`` (the production default) or
@@ -4198,6 +4204,8 @@ class AnalysisApi:
             max_rays=max_rays,
             batch_size=batch_size,
             progress=progress,
+            center=None if center is None else tuple(center),
+            radius=radius,
         )
 
     def volume_path_at_point(self, x, y, z):

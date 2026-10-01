@@ -303,7 +303,9 @@ cluster.initialize()
 try:
     with cluster.ClusterSession() as session:
         model = session.read_mcnp("model.i" if session.is_root else None)
-        result = session.estimate_volumes(model, max_rays=100000)
+        # Choose a sphere enclosing all finite placements in your model.
+        result = session.estimate_volumes(
+            model, max_rays=100000, center=(0, 0, 0), radius=500)
         image = session.render_3d(model, width=640, height=480)
         validation = session.validate_geometry(model, ray_count=10000)
         if session.is_root:

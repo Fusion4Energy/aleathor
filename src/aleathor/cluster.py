@@ -115,9 +115,9 @@ class ClusterSession:
                          center=None, radius=None) -> dict:
         """Estimate path volumes collectively; results are available on every rank.
 
-        ``radius`` selects an explicit sampling sphere around ``center``.
-        Without a radius, libalea derives the sampling sphere from the model.
-        The explicit sphere must contain every finite instance being estimated.
+        A positive ``radius`` is required; ``center`` defaults to the origin.
+        The sphere must contain every finite instance being estimated.
+        Enclosure is the caller's responsibility.
         """
         error = None
         try:
@@ -135,10 +135,7 @@ class ClusterSession:
             if not math.isfinite(target_rel_error) or not (0 <= target_rel_error <= 1):
                 raise ValueError("target_rel_error must be in [0, 1]")
             if radius is None:
-                if center is not None:
-                    raise ValueError("center requires radius")
-                center = (0.0, 0.0, 0.0)
-                radius = 0.0
+                raise ValueError("an explicit enclosing sphere radius is required")
             else:
                 radius = float(radius)
                 if not math.isfinite(radius) or radius <= 0:

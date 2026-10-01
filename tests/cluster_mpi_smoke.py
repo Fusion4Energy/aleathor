@@ -18,12 +18,19 @@ try:
 
         model = session.read_mcnp("tests/data/sphere_simple.inp" if session.is_root else None)
         try:
-            session.estimate_volumes(model, max_rays=0 if session.is_root else 100)
+            session.estimate_volumes(model, max_rays=100,
+                                     radius=None if session.is_root else 10)
+        except (ValueError, RuntimeError):
+            pass
+        else:
+            raise AssertionError("missing enclosure did not fail collectively")
+        try:
+            session.estimate_volumes(model, max_rays=0 if session.is_root else 100, radius=10)
         except (ValueError, RuntimeError):
             pass
         else:
             raise AssertionError("rank-local invalid option did not fail on every rank")
-        volumes = session.estimate_volumes(model, max_rays=1000)
+        volumes = session.estimate_volumes(model, max_rays=1000, radius=10)
         assert volumes["rays_completed"] == 1000
         assert volumes["rank_count"] == session.size
         assert len(volumes["paths"]) == len(volumes["volumes"])
@@ -55,7 +62,7 @@ try:
             assert frame["rgb"].shape == (24, 32, 3)
             assert validation is not None
             assert isinstance(validation.errors, list)
-            serial_volumes = model.analysis.estimate_volumes(n_rays=1000)
+            serial_volumes = model.analysis.estimate_volumes(n_rays=1000, radius=10)
             assert np.allclose(volumes["volumes"], serial_volumes["volumes"], rtol=1e-6)
             serial_frame = model.render_3d(width=32, height=24)
             assert np.array_equal(frame["rgb"], serial_frame["rgb"])

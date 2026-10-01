@@ -602,7 +602,7 @@ class TestHierarchicalQueries:
         assert lattice.lattice_outer_universe == 2
 
     def test_estimate_volumes(self, simple_model):
-        result = simple_model.analysis.estimate_volumes(n_rays=200)
+        result = simple_model.analysis.estimate_volumes(n_rays=200, radius=20)
 
         assert set(result) >= {
             "volumes", "rel_errors", "paths", "rays_completed", "seed",
@@ -628,6 +628,7 @@ class TestHierarchicalQueries:
 
         kwargs = dict(
             n_rays=300,
+            radius=20,
             seed=1234,
             workers=1,
             batch_size=50,
@@ -644,13 +645,45 @@ class TestHierarchicalQueries:
         assert receipts[-1][0:2] == (100, 300)
 
         legacy = simple_model.analysis.estimate_volumes(
-            n_rays=100, seed=1234, rng="legacy-lcg32", workers=1
+            n_rays=100, seed=1234, rng="legacy-lcg32", workers=1, radius=20
         )
         assert legacy["rng_algorithm"] == "legacy-lcg32"
         assert legacy["volumes"] != first["volumes"]
 
         with pytest.raises(ValueError, match="unknown RNG"):
-            simple_model.analysis.estimate_volumes(n_rays=10, rng="mt19937")
+            simple_model.analysis.estimate_volumes(n_rays=10, rng="mt19937", radius=20)
+
+    @pytest.mark.parametrize("kwargs", [
+        {}, {"radius": 0}, {"radius": -1}, {"radius": float("nan")},
+        {"radius": float("inf")}, {"radius": 20, "center": (0, float("nan"), 0)},
+    ])
+    def test_volume_estimation_requires_explicit_enclosure(self, simple_model, kwargs):
+        with pytest.raises(ValueError, match="enclosing sphere"):
+            simple_model.analysis.estimate_volumes(n_rays=10, **kwargs)
+
+    @pytest.mark.parametrize("filled", [False, True])
+    @pytest.mark.parametrize("workers", [1, 2])
+    def test_core_shell_physical_volumes(self, filled, workers):
+        import aleathor as ath
+
+        model = ath.Model()
+        center = (30, -10, 50)
+        core = ath.Sphere(*center, radius=1)
+        outer = ath.Sphere(*center, radius=10)
+        if filled:
+            parent = model.add_cell(-outer, material=0)
+            inner = model.add_cell(-core, material=0, universe=1)
+            shell = model.add_cell(+core, material=0, universe=1)
+            parent.fill = 1
+        else:
+            inner = model.add_cell(-core, material=0)
+            shell = model.add_cell(-outer & +core, material=0)
+
+        result = model.analysis.estimate_volumes(
+            n_rays=200_000, seed=42, workers=workers, center=center, radius=11)
+        volumes = {p["cell_id"]: v for p, v in zip(result["paths"], result["volumes"])}
+        assert volumes[inner.id] == pytest.approx(4 * math.pi / 3, rel=0.1)
+        assert volumes[shell.id] == pytest.approx(4 * math.pi * 999 / 3, rel=0.02)
 
     def test_volume_estimation_has_one_public_entry_point(self, simple_model):
         assert not hasattr(simple_model.analysis, "estimate_cell_volumes")

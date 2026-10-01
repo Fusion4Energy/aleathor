@@ -1227,11 +1227,16 @@ Compute a tight bounding sphere. Returns `(cx, cy, cz, radius)`.
 ### model.analysis.estimate_volumes
 
 ```python
-model.analysis.estimate_volumes(n_rays: int = 100000) -> dict
+model.analysis.estimate_volumes(
+    n_rays: int = 100000, *, center=None, radius: float = 0.0, **options
+) -> dict
 ```
 
-Estimate physical volumes using Cauchy-Crofton random ray tracing. Query
-acceleration and the bounding sphere are prepared automatically. Returns
+Estimate physical volumes using Cauchy-Crofton random ray tracing. A finite,
+positive `radius` is required; `center=(x, y, z)` defaults to the origin.
+The caller must choose a sphere enclosing every finite physical placement,
+including children clipped by their parent fills. Enclosure is not automatically
+certified. Query acceleration is prepared automatically. Returns
 `{'volumes': list, 'rel_errors': list, 'paths': list}`. Each path describes one
 concrete placement and includes its `path_id`, `cell_id`, material, universe,
 fill ancestry, transform, and lattice coordinates. This identity remains
@@ -2297,6 +2302,7 @@ validation results are returned on the group root; other ranks receive `None`.
 The current cluster renderer exposes `width`, `height`, `eye`, `target`, `up`,
 and `custom_colors`.
 
-`estimate_volumes` also accepts an optional `center=(x, y, z)` and positive
-`radius` to select a sampling sphere; without them libalea derives the sphere
-from the model. Every finite instance must fit inside an explicit sphere.
+`estimate_volumes` requires a finite positive `radius` and accepts an optional
+`center=(x, y, z)` (default: origin). The caller must ensure every finite
+physical instance fits inside this sphere. Missing or invalid radii are rejected
+collectively; the Python API does not derive a sampling sphere automatically.
