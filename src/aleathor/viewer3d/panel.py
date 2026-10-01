@@ -366,8 +366,13 @@ class Panel3DViewer(pn.viewable.Viewer):
             self._select_clip, "value")
         self._clip_axis_watcher = self.clip_axis.param.watch(
             self._set_clip_axis, "value")
+        camera_controls = pn.Column(
+            self.eye_controls, self.target_controls, self.up_controls,
+            self.fov, margin=0)
+        image_controls = pn.Column(
+            self.width, self.height, self.aa_samples, margin=0)
         clip_controls = pn.Column(
-            "### Clipping", self.clip_mode, self.clip_selector,
+            self.clip_mode, self.clip_selector,
             pn.Row(self.add_clip_button, self.remove_clip_button),
             self.clip_enabled, self.clip_axis,
             self.clip_point_controls, self.clip_normal_controls,
@@ -376,18 +381,21 @@ class Panel3DViewer(pn.viewable.Viewer):
                 "AND keeps points inside every enabled plane; OR keeps points "
                 "inside at least one.", margin=(4, 0)), margin=0)
         filter_controls = pn.Column(
-            "### Visibility filters", self.material_filter_mode,
-            self.material_ids, self.cell_filter_mode, self.cell_ids,
+            self.material_filter_mode, self.material_ids,
+            self.cell_filter_mode, self.cell_ids,
             self.clear_filters_button,
             pn.pane.Markdown(
                 "Lists use resolved IDs. Hidden cells do not cast shadows.",
                 margin=(4, 0)), margin=0)
+        self.controls = pn.Accordion(
+            ("Camera", camera_controls),
+            ("Image", image_controls),
+            ("Visibility filters", filter_controls),
+            ("Clipping", clip_controls),
+            active=[0], toggle=True, width=CONTROL_WIDTH,
+            css_classes=["aleathor-3d-controls"])
         self.sidebar = pn.WidgetBox(
-            "### 3D viewer", self.width, self.height,
-            self.eye_controls, self.target_controls, self.up_controls,
-            self.fov, self.aa_samples,
-            filter_controls,
-            clip_controls,
+            "### 3D viewer", self.controls,
             pn.Row(self.fit_button, self.render_button),
             self.export_button,
             self.rendering,

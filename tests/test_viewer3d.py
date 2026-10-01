@@ -389,6 +389,11 @@ def test_panel3d_viewer_loads_extension_and_uses_image_pane(monkeypatch):
     assert component.rendering.value is False
     assert component.sidebar.width == SIDEBAR_WIDTH == 270
     assert component.sidebar.sizing_mode == "fixed"
+    assert isinstance(component.controls, pn.Accordion)
+    assert component.controls.active == [0]
+    assert component.controls.toggle is True
+    assert component.controls._names == [
+        "Camera", "Image", "Visibility filters", "Clipping"]
     assert component.viewport.min_width == 0
     assert component.width.width == CONTROL_WIDTH == 238
     for name, values in {
