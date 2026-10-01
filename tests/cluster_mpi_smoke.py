@@ -63,7 +63,8 @@ try:
             raise AssertionError("rank-local invalid camera did not fail on every rank")
 
         frame = session.render_3d(model, width=32, height=24)
-        validation = session.validate_geometry(model, ray_count=32)
+        validation = session.validate_geometry(
+            model, ray_count=32, max_breakpoints=64)
         if session.is_root:
             assert frame["rgb"].shape == (24, 32, 3)
             assert validation is not None
@@ -72,7 +73,8 @@ try:
             assert np.allclose(volumes["volumes"], serial_volumes["volumes"], rtol=1e-6)
             serial_frame = model.render_3d(width=32, height=24)
             assert np.array_equal(frame["rgb"], serial_frame["rgb"])
-            serial_validation = model.analysis.validate_geometry(ray_count=32)
+            serial_validation = model.analysis.validate_geometry(
+                ray_count=32, max_breakpoints=64)
             assert validation.summary == serial_validation.summary
         else:
             assert frame is None

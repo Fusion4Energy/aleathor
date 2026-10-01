@@ -187,7 +187,8 @@ class ClusterSession:
                           strict: bool = True, allow_exterior_void: bool = False,
                           max_errors: int = 10000,
                           max_samples_per_signature: int = 4,
-                          max_crossings: int = 0, sample_offset: float = 0.0,
+                          max_crossings: int = 0, max_breakpoints: int = 0,
+                          sample_offset: float = 0.0,
                           t_max: float = 0.0, domain_bounds=None):
         """Validate collectively; return ValidationResult on root and None elsewhere."""
         error = None
@@ -201,7 +202,8 @@ class ClusterSession:
                 strict=strict, allow_exterior_void=allow_exterior_void,
                 max_errors=max_errors,
                 max_samples_per_signature=max_samples_per_signature,
-                max_crossings=max_crossings, sample_offset=sample_offset,
+                max_crossings=max_crossings, max_breakpoints=max_breakpoints,
+                sample_offset=sample_offset,
                 t_max=t_max, domain_bounds=domain_bounds)
         except Exception as caught:
             error = caught
