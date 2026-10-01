@@ -2,21 +2,27 @@
 # SPDX-License-Identifier: EUPL-1.2
 """Run manually: PYTHONPATH=src mpiexec -n 2 python tests/cluster_mpi_smoke.py"""
 
+from pathlib import Path
+
 from aleathor import cluster
 import numpy as np
+
+DATA_DIR = Path(__file__).resolve().parent / "data"
 
 assert cluster.is_available()
 cluster.initialize()
 try:
     with cluster.ClusterSession() as session:
         try:
-            session.read_mcnp("tests/data/does-not-exist.inp" if session.is_root else None)
+            session.read_mcnp(DATA_DIR / "does-not-exist.inp"
+                              if session.is_root else None)
         except RuntimeError:
             pass
         else:
             raise AssertionError("missing input did not fail on every rank")
 
-        model = session.read_mcnp("tests/data/sphere_simple.inp" if session.is_root else None)
+        model = session.read_mcnp(DATA_DIR / "sphere_simple.inp"
+                                  if session.is_root else None)
         try:
             session.estimate_volumes(model, max_rays=100,
                                      radius=None if session.is_root else 10)

@@ -46,6 +46,7 @@ notebook = [
     "ipykernel>=6.0",
 ]
 test = [
+    "matplotlib>=3.5",
     "pytest>=7.0",
     "pytest-cov>=4.0",
 ]
@@ -84,5 +85,5 @@ omit = ["*/tests/*"]
 build = "cp312-* cp313-* cp314-*"
 skip = "*-win32 *-win_amd64 *-manylinux_i686 *-musllinux_*"
 environment = { PORTABLE = "1", MPLBACKEND = "Agg" }
-test-requires = "pytest"
+test-requires = ["pytest", "matplotlib>=3.5"]
 test-command = "pytest {project}/tests -x"
