@@ -16,6 +16,9 @@ from aleathor.viewer.inspection import InspectionService
 from .state import ClipPlane, Vector3, Viewer3DState, _clip_planes, _vector
 
 
+_UNSET = object()
+
+
 class Viewer3D:
     """Render and display a model using libalea's exact 3D ray renderer."""
 
@@ -38,6 +41,8 @@ class Viewer3D:
         material_ids: Tuple[int, ...] = (),
         cell_filter_mode: str = "all",
         cell_ids: Tuple[int, ...] = (),
+        density_min: Optional[float] = None,
+        density_max: Optional[float] = None,
     ):
         self.model = model
         self.color_mapper = model_color_mapper(model)
@@ -59,6 +64,8 @@ class Viewer3D:
             material_ids=tuple(material_ids),
             cell_filter_mode=cell_filter_mode,
             cell_ids=tuple(cell_ids),
+            density_min=density_min,
+            density_max=density_max,
         )
         self._component = None
         self.last_result = None
@@ -213,8 +220,9 @@ class Viewer3D:
         return self.refresh()
 
     def set_filters(self, *, material_mode=None, material_ids=None,
-                    cell_mode=None, cell_ids=None):
-        """Set any supplied cell/material filters and render."""
+                    cell_mode=None, cell_ids=None,
+                    density_min=_UNSET, density_max=_UNSET):
+        """Set supplied ID or inclusive density-magnitude filters and render."""
         if material_mode is not None:
             self.state.material_filter_mode = material_mode
         if material_ids is not None:
@@ -223,12 +231,18 @@ class Viewer3D:
             self.state.cell_filter_mode = cell_mode
         if cell_ids is not None:
             self.state.cell_ids = tuple(cell_ids)
+        if density_min is not _UNSET:
+            self.state.density_min = density_min
+        if density_max is not _UNSET:
+            self.state.density_max = density_max
         return self.refresh()
 
     def clear_filters(self):
-        """Disable cell and material filters and render."""
+        """Disable cell, material, and density filters and render."""
         self.state.material_filter_mode = "all"
         self.state.cell_filter_mode = "all"
+        self.state.density_min = None
+        self.state.density_max = None
         return self.refresh()
 
     def clear_clip_planes(self):
@@ -283,6 +297,8 @@ def viewer3d(
     material_ids: Tuple[int, ...] = (),
     cell_filter_mode: str = "all",
     cell_ids: Tuple[int, ...] = (),
+    density_min: Optional[float] = None,
+    density_max: Optional[float] = None,
 ) -> Viewer3D:
     """Create a lightweight Panel-ready 3D viewer for ``model``."""
     return Viewer3D(
@@ -303,4 +319,6 @@ def viewer3d(
         material_ids=material_ids,
         cell_filter_mode=cell_filter_mode,
         cell_ids=cell_ids,
+        density_min=density_min,
+        density_max=density_max,
     )

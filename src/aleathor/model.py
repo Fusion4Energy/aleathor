@@ -6148,8 +6148,9 @@ class Model:
         combines them with ``"and"`` (default) or ``"or"``. Material and cell
         filters use ``material_filter_mode`` / ``material_ids`` and
         ``cell_filter_mode`` / ``cell_ids``; modes are ``"all"``, ``"include"``
-        or ``"exclude"``. Hidden geometry is also excluded from shadows. The
-        higher-level viewer accepts point/normal :class:`aleathor.ClipPlane`.
+        or ``"exclude"``. ``density_min`` and ``density_max`` apply an inclusive
+        density-magnitude range. Hidden geometry is also excluded from shadows.
+        The higher-level viewer accepts point/normal :class:`aleathor.ClipPlane`.
         """
         self._ensure_query_caches()
         if "custom_colors" not in kwargs:

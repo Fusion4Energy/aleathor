@@ -95,6 +95,18 @@ def _filter_ids(values, name: str) -> Tuple[int, ...]:
     return tuple(sorted(set(result)))
 
 
+def _density_bound(value, name: str) -> Optional[float]:
+    if value is None:
+        return None
+    try:
+        result = float(value)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"{name} must be a finite non-negative number") from error
+    if not isfinite(result) or result < 0.0:
+        raise ValueError(f"{name} must be a finite non-negative number")
+    return result
+
+
 @dataclass
 class Viewer3DState:
     """Mutable configuration passed to :meth:`Model.render_3d`."""
@@ -117,6 +129,8 @@ class Viewer3DState:
     material_ids: Tuple[int, ...] = ()
     cell_filter_mode: str = "all"
     cell_ids: Tuple[int, ...] = ()
+    density_min: Optional[float] = None
+    density_max: Optional[float] = None
 
     def render_kwargs(self):
         """Return validated keyword arguments for the native renderer."""
@@ -165,6 +179,15 @@ class Viewer3DState:
             raise ValueError("eye and target must be different")
         if kwargs["up"] == (0.0, 0.0, 0.0):
             raise ValueError("up must be non-zero")
+        density_min = _density_bound(self.density_min, "density_min")
+        density_max = _density_bound(self.density_max, "density_max")
+        if (density_min is not None and density_max is not None and
+                density_min > density_max):
+            raise ValueError("density_min must not exceed density_max")
+        if density_min is not None:
+            kwargs["density_min"] = density_min
+        if density_max is not None:
+            kwargs["density_max"] = density_max
         clips = _clip_planes(self.clip_planes)
         coefficients = tuple(plane.coefficients for plane in clips if plane.enabled)
         if coefficients:

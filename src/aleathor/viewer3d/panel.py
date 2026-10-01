@@ -288,6 +288,10 @@ class Panel3DViewer(pn.viewable.Viewer):
         self.cell_ids = pn.widgets.TextInput(
             label="Cell IDs", value=", ".join(map(str, state.cell_ids)),
             placeholder="e.g. 10, 42", width=CONTROL_WIDTH)
+        self.density_min = pn.widgets.FloatInput(
+            label="Minimum", value=state.density_min, start=0, width=112)
+        self.density_max = pn.widgets.FloatInput(
+            label="Maximum", value=state.density_max, start=0, width=112)
         self.clear_filters_button = pn.widgets.Button(
             label="Clear filters", width=CONTROL_WIDTH)
         self._clip_planes = list(
@@ -383,9 +387,12 @@ class Panel3DViewer(pn.viewable.Viewer):
         filter_controls = pn.Column(
             self.material_filter_mode, self.material_ids,
             self.cell_filter_mode, self.cell_ids,
+            pn.pane.Markdown("**Density magnitude**", margin=(5, 0, 0, 0)),
+            pn.Row(self.density_min, self.density_max, margin=0),
             self.clear_filters_button,
             pn.pane.Markdown(
-                "Lists use resolved IDs. Hidden cells do not cast shadows.",
+                "Lists use resolved IDs. Density bounds are inclusive and use "
+                "each cell's configured unit. Hidden cells do not cast shadows.",
                 margin=(4, 0)), margin=0)
         self.controls = pn.Accordion(
             ("Camera", camera_controls),
@@ -445,6 +452,8 @@ class Panel3DViewer(pn.viewable.Viewer):
             self.material_ids.value, "Material IDs")
         state.cell_filter_mode = str(self.cell_filter_mode.value)
         state.cell_ids = self._parse_ids(self.cell_ids.value, "Cell IDs")
+        state.density_min = self.density_min.value
+        state.density_max = self.density_max.value
 
     @staticmethod
     def _parse_ids(text, label):
@@ -506,6 +515,8 @@ class Panel3DViewer(pn.viewable.Viewer):
         self.cell_filter_mode.value = "all"
         self.material_ids.value = ""
         self.cell_ids.value = ""
+        self.density_min.value = None
+        self.density_max.value = None
 
     def _vector_value(self, name):
         return tuple(float(getattr(self, f"{name}_{axis}").value)

@@ -39,6 +39,10 @@ def test_native_3d_cell_and_material_filters_reveal_geometry_behind():
         **camera, material_filter_mode="include", material_ids=(2,))
     np.testing.assert_array_equal(
         only_back_material["cell_ids"], hidden_cell["cell_ids"])
+    only_dense = model.render_3d(**camera, density_min=1.5)
+    assert only_dense["cell_ids"][4, 4] == 2
+    only_light = model.render_3d(**camera, density_max=1.5)
+    assert only_light["cell_ids"][4, 4] == 1
     hidden_with_shadows = model.render_3d(
         **camera, shadows=True, cell_filter_mode="exclude", cell_ids=(1,))
     np.testing.assert_array_equal(
@@ -58,6 +62,8 @@ def test_native_3d_cell_and_material_filters_reveal_geometry_behind():
     with pytest.raises(TypeError, match="integers"):
         model.render_3d(**camera, material_filter_mode="include",
                         material_ids=("1",))
+    with pytest.raises(ValueError, match="density bounds"):
+        model.render_3d(**camera, density_min=2.0, density_max=1.0)
 
 
 def test_native_3d_or_clipping_retains_union_and_default_is_and():
@@ -89,14 +95,20 @@ def test_viewer3d_state_normalizes_filters_and_clip_mode():
     kwargs = Viewer3DState(
         clip_mode="OR", material_filter_mode="include",
         material_ids=(7, 2, 7), cell_filter_mode="exclude",
-        cell_ids=(10, 3)).render_kwargs()
+        cell_ids=(10, 3), density_min=0.5, density_max=8).render_kwargs()
     assert kwargs["clip_mode"] == "or"
     assert kwargs["material_ids"] == (2, 7)
     assert kwargs["cell_ids"] == (3, 10)
+    assert kwargs["density_min"] == 0.5
+    assert kwargs["density_max"] == 8.0
     with pytest.raises(ValueError, match="clip_mode"):
         Viewer3DState(clip_mode="xor").render_kwargs()
     with pytest.raises(ValueError, match="integers"):
         Viewer3DState(cell_ids=(True,)).render_kwargs()
+    with pytest.raises(ValueError, match="must not exceed"):
+        Viewer3DState(density_min=2, density_max=1).render_kwargs()
+    with pytest.raises(ValueError, match="non-negative"):
+        Viewer3DState(density_min=-1).render_kwargs()
 
 
 def test_failed_viewer3d_render_preserves_frame_camera_for_inspection():
@@ -137,7 +149,7 @@ def test_viewer3d_public_signature_lists_supported_options():
         "model", "width", "height", "eye", "target", "up",
         "fov", "background", "shadows", "edges", "aa_samples",
         "clip_planes", "clip_mode", "material_filter_mode", "material_ids",
-        "cell_filter_mode", "cell_ids",
+        "cell_filter_mode", "cell_ids", "density_min", "density_max",
     ]
 
     assert list(inspect.signature(ath.viewer3d).parameters) == expected
@@ -431,12 +443,19 @@ def test_panel3d_viewer_loads_extension_and_uses_image_pane(monkeypatch):
     component.material_ids.value = "3, 7 3"
     component.cell_filter_mode.value = "include"
     component.cell_ids.value = "42"
+    component.density_min.value = 0.5
+    component.density_max.value = 12.0
     component._apply_widgets()
     filtered = viewer.state.render_kwargs()
     assert filtered["clip_mode"] == "or"
     assert len(filtered["clips"]) == 2
     assert filtered["material_ids"] == (3, 7)
     assert filtered["cell_ids"] == (42,)
+    assert filtered["density_min"] == 0.5
+    assert filtered["density_max"] == 12.0
+    component._clear_filters()
+    assert component.density_min.value is None
+    assert component.density_max.value is None
     component._remove_clip()
     component._apply_widgets()
     assert len(viewer.state.render_kwargs()["clips"]) == 1
