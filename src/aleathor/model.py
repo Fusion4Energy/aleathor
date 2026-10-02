@@ -2461,7 +2461,7 @@ class AnalysisApi:
             tile_columns=1, tile_rows=1, options=None,
             max_index_bytes=0, max_pages=4096,
             max_retained_records=20000, workers=0,
-            max_parallel_scratch_bytes=0):
+            max_parallel_scratch_bytes=0, filter_boundary_overlaps=False):
         """Open a reusable native query over an explicit required U/V domain.
 
         Each page is independently classified. The returned scan retains page
@@ -2471,6 +2471,9 @@ class AnalysisApi:
         is 1e-6. Proximity does not reject a representable thin region and is
         independent of primitive deduplication. The transport crossing policy
         planned for this setting is not yet implemented.
+        ``filter_boundary_overlaps=True`` applies libalea's exact-grid
+        boundary-ambiguity filter to overlap point witnesses. Native receipts
+        remain intact; excluded points are annotated in the retained report.
         """
         from .slice_errors import SliceErrorScan
 
@@ -2493,7 +2496,8 @@ class AnalysisApi:
             max_pages=max_pages,
             max_retained_records=max_retained_records,
             workers=workers,
-            max_parallel_scratch_bytes=max_parallel_scratch_bytes)
+            max_parallel_scratch_bytes=max_parallel_scratch_bytes,
+            filter_boundary_overlaps=filter_boundary_overlaps)
 
     def coverage_grid(
             self, *, axis: Optional[str] = None,
@@ -6265,7 +6269,7 @@ class Model:
              surface_label_method: str = 'curves',
              label_min_pixels: int = 100,
              label_margin: int = 20,
-             show_errors: bool = False,
+             errors: bool = False,
              **kwargs):
         """Plot a 2D slice of the geometry.
 
@@ -6300,9 +6304,10 @@ class Model:
                 (e.g. ``resolution=200`` is equivalent to ``(200, 200)``); a
                 tuple is passed through as ``(h, v)``.
             show_contours: Draw cell/material boundary contours.
-            show_errors: Mark slice findings confirmed as geometry errors by
-                local ownership probes. Exterior void and inconclusive
-                findings are not marked.
+            errors: Check the displayed bounds for gaps and overlaps, then
+                draw confirmed error boundaries as red dotted lines. The plot
+                bounds are also the required coverage bounds, so uncovered
+                space inside them is treated as a gap.
             universe_depth: Universe hierarchy depth. ``-1`` means innermost,
                 ``0`` means root only, positive values select that depth. If a
                 point has no cell exactly at the requested positive depth, the
@@ -6336,8 +6341,8 @@ class Model:
                 labels.
             **kwargs: Additional low-level rendering options such as
                 ``cmap``, ``contour_color``, and ``contour_width``. Geometry
-                diagnostics are computed separately through
-                ``model.analysis`` and drawn with dedicated overlay helpers.
+                evidence can be inspected separately through
+                ``model.analysis`` and the diagnostic overlay helpers.
 
         Returns:
             The matplotlib ``Axes`` containing the plot.
@@ -6345,6 +6350,7 @@ class Model:
         Examples:
             ``model.plot(axis="z", value=0, bounds=(-10, 10, -10, 10))``
             ``model.plot(axis="z", value=0, title="Midplane")``
+            ``model.plot(axis="z", value=0, bounds=(-5, 5, -5, 5), errors=True)``
             ``model.plot(axis="z", value=0, color_by="material", show_legend=True)``
             ``model.plot(axis="z", value=0, color_by="density", show_colorbar=True)``
             ``model.plot(origin=(0, 0, 0), normal=(1, 1, 0), bounds=(-5, 5, -5, 5))``
@@ -6366,7 +6372,7 @@ class Model:
             legend_ncol=legend_ncol,
             resolution=resolution,
             show_contours=show_contours,
-            show_errors=show_errors,
+            errors=errors,
             universe_depth=universe_depth,
             title=title,
             save=save,

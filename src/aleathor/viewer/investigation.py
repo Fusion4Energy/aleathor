@@ -73,7 +73,7 @@ class DiagnosticCheckRecord:
     deep_report: Any = None
     selected_component_index: int = -1
     selected_critical_index: int = -1
-    selected_native_kind: str = ""
+    selected_native_kind: str = ""  # Stable evidence ID; legacy saves used a category.
     selected_bounds: Optional[Bounds] = None
     detail_text: str = ""
     evidence_text: str = ""

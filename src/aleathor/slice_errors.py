@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from math import acos, atan2, ceil, cos, isfinite, pi, sin, sqrt
+from math import acos, atan2, ceil, cos, isfinite, pi, sin, sqrt, ulp
 from typing import Any, Dict, Optional
 
 
@@ -32,12 +32,15 @@ class SliceErrorScan:
                  required_bounds, *, tile_columns=1, tile_rows=1,
                  options=None, max_index_bytes=0, max_pages=4096,
                  max_retained_records=20000, workers=0,
-                 max_parallel_scratch_bytes=0):
+                 max_parallel_scratch_bytes=0, filter_boundary_overlaps=False):
         self.view_bounds = _bounds(view_bounds, "view_bounds")
         self.required_bounds = _bounds(required_bounds, "required_bounds")
         self.tile_columns = int(tile_columns)
         self.tile_rows = int(tile_rows)
         self.max_retained_records = int(max_retained_records)
+        self._boundary_grid = (getattr(system, "find_cells_grid", None)
+                               if filter_boundary_overlaps else None)
+        self._plane = (origin, normal, up)
         if isinstance(workers, bool) or not isinstance(workers, int):
             raise TypeError("workers must be an integer")
         if (isinstance(max_parallel_scratch_bytes, bool) or
@@ -99,6 +102,7 @@ class SliceErrorScan:
 
     def _accept_page(self, index: int, page: Dict[str, Any]) -> None:
         self._drop_page(index)
+        page = self._filter_boundary_witnesses(page)
         receipt = page["receipt"]
         if receipt["page_index"] != index:
             raise RuntimeError("native page ordinal does not match request")
@@ -139,7 +143,8 @@ class SliceErrorScan:
         self._gap_witnesses_by_page[index] = int(
             receipt.get("confirmed_gap_witness_count", 0))
         self._overlap_witnesses_by_page[index] = int(
-            receipt.get("confirmed_overlap_witness_count", 0))
+            receipt.get("confirmed_overlap_witness_count", 0)) - int(
+                page.get("boundary_only_overlap_count", 0))
         if self._retained_records + count <= self.max_retained_records:
             retained = page
             self._retained_records += count
@@ -152,6 +157,43 @@ class SliceErrorScan:
         self._pages[index] = retained
         self._receipts[index] = receipt
         self._failures.pop(index, None)
+
+    def _filter_boundary_witnesses(self, page):
+        """Use libalea's exact-grid ambiguity filter for point-only claims.
+
+        Preserve the native receipt and witnesses for export. Suppressed
+        points are annotated; interval and region evidence is untouched.
+        Both local scales must resolve to unique ownership before hiding a
+        point. Errors or ambiguous samples conservatively retain it.
+        """
+        if self._boundary_grid is None:
+            return page
+        span = min((self.required_bounds[1] - self.required_bounds[0]) / self.tile_columns,
+                   (self.required_bounds[3] - self.required_bounds[2]) / self.tile_rows)
+        witnesses = []
+        suppressed = 0
+        for witness in page.get("witnesses", ()):
+            if witness.get("kind") == "overlap" and witness.get("uv") is not None:
+                u, v = witness["uv"]
+                radius = max(span * 1e-6, 64 * ulp(max(abs(u), abs(v), 1.0)))
+                try:
+                    unique = True
+                    for scale in (1.0, 0.01):
+                        step = max(radius * scale, 8 * ulp(max(abs(u), abs(v), 1.0)))
+                        grid = self._boundary_grid(
+                            *self._plane, u - step, u + step, v - step, v + step,
+                            1, 1, universe_depth=int(witness.get("target_depth", -1)),
+                            error_mode="full")
+                        if int(grid["coverage"][0]) != 1 or int(grid["errors"][0]) != 0:
+                            unique = False
+                            break
+                    if unique:
+                        witness = dict(witness, visualization_status="boundary_only")
+                        suppressed += 1
+                except (RuntimeError, ValueError, TypeError, KeyError):
+                    pass
+            witnesses.append(witness)
+        return dict(page, witnesses=witnesses, boundary_only_overlap_count=suppressed)
 
     def run_pages(self, indices, *, workers=None,
                   max_parallel_scratch_bytes=None) -> Dict[str, Any]:
@@ -323,6 +365,7 @@ class SliceErrorScan:
         if self._query is not None:
             self._query.close()
             self._query = None
+        self._boundary_grid = None
 
     def __enter__(self):
         return self
@@ -349,8 +392,9 @@ def slice_error_overlay(report: Dict[str, Any],
         if receipt["query_id"] != query_id:
             raise ValueError("mixed slice error query identities")
         index = receipt["page_index"]
-        for witness in page.get("witnesses", ()):
+        for witness_index, witness in enumerate(page.get("witnesses", ())):
             if (witness.get("evidence_scope") != "verified_point" or
+                    witness.get("visualization_status") == "boundary_only" or
                     witness.get("kind") not in ("gap", "overlap")):
                 continue
             uv = tuple(map(float, witness["uv"]))
@@ -358,12 +402,13 @@ def slice_error_overlay(report: Dict[str, Any],
                 raise ValueError("invalid verified point witness")
             witnesses.append({
                 **witness,
+                "evidence_id": f"native:{query_id}:{index}:witness:{witness_index}",
                 "uv": uv,
                 "owners": [dict(owner) for owner in witness.get("owners", ())],
                 "page_index": index,
                 "scope": "verified_point",
             })
-        for interval in page["intervals"]:
+        for interval_index, interval in enumerate(page["intervals"]):
             if interval["evidence_scope"] != "verified_interval":
                 continue
             kind = next((side for side in (
@@ -376,6 +421,7 @@ def slice_error_overlay(report: Dict[str, Any],
                 omitted_lines += 1
                 continue
             lines.append({
+                "evidence_id": f"native:{query_id}:{index}:interval:{interval_index}:{kind}",
                 "kind": kind, "scope": "verified_interval",
                 "uv_start": tuple(interval["uv_start"]),
                 "uv_end": tuple(interval["uv_end"]),
@@ -388,7 +434,7 @@ def slice_error_overlay(report: Dict[str, Any],
                     list(interval["positive_owner_cell_ids"]),
                 "page_index": index,
             })
-        for circle in page.get("circles", ()):
+        for circle_index, circle in enumerate(page.get("circles", ())):
             if circle.get("evidence_scope") != "verified_circle":
                 continue
             kind = next((side for side in (
@@ -463,6 +509,7 @@ def slice_error_overlay(report: Dict[str, Any],
                     a = start + (end - start) * segment / segments
                     b = start + (end - start) * (segment + 1) / segments
                     lines.append({
+                        "evidence_id": f"native:{query_id}:{index}:circle:{circle_index}:{kind}",
                         "kind": kind, "scope": "verified_circle_drawing",
                         "uv_start": point(a), "uv_end": point(b),
                         "endpoint_uncertainty": (uncertainty, uncertainty),
@@ -475,7 +522,7 @@ def slice_error_overlay(report: Dict[str, Any],
                         "page_index": index,
                     })
         localized_unresolved = 0
-        for region in page["regions"]:
+        for region_index, region in enumerate(page["regions"]):
             polygon = region["polygon_uv"] or [
                 (region["uv_min"][0], region["uv_min"][1]),
                 (region["uv_max"][0], region["uv_min"][1]),
@@ -483,6 +530,7 @@ def slice_error_overlay(report: Dict[str, Any],
                 (region["uv_min"][0], region["uv_max"][1]),
             ]
             shaped_region = {
+                "evidence_id": f"native:{query_id}:{index}:region:{region_index}",
                 "kind": region["kind"], "polygon_uv": polygon,
                 "owner_cell_ids": list(region["owner_cell_ids"]),
                 "page_index": index,
@@ -510,8 +558,9 @@ def slice_error_overlay(report: Dict[str, Any],
                     "uv_max_uncertainty": tuple(
                         region.get("uv_max_uncertainty", (0.0, 0.0))),
                 })
-        for item in page["unresolved"]:
+        for unresolved_index, item in enumerate(page["unresolved"]):
             page_item = {
+                "evidence_id": f"native:{query_id}:{index}:unresolved:{unresolved_index}",
                 **item, "page_index": index,
                 "scope": "unclassified_page",
             }

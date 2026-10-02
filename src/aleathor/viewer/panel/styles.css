@@ -27,6 +27,11 @@
   --aleathor-border:
     var(--vscode-notebook-cellBorderColor,
       var(--vscode-panel-border, var(--jp-border-color1, #d9dde3)));
+  --aleathor-gap: #d32f2f;
+  --aleathor-overlap: #8e24aa;
+  --aleathor-review: #a66a00;
+  --aleathor-clear: #2e7d32;
+  --aleathor-information: #326b9a;
   max-width: 100%; padding: 10px; box-sizing: border-box;
   background: var(--aleathor-shell-background);
   color: var(--aleathor-foreground);
@@ -54,15 +59,36 @@
 .aleathor-panel-stage {
   flex: 1 1 480px; min-width: 0; overflow-y: auto; overflow-x: auto; align-items: center;
 }
-/* Full-width analyst workspace between the plot and persistent feedback. */
+/* Geometry controls and selected location stay adjacent to the plot. */
 .aleathor-issues-workspace {
   margin-top: 8px; min-width: 0; overflow: hidden;
   background: var(--aleathor-surface-background);
   border: 1px solid var(--aleathor-border); border-radius: 4px;
 }
 .aleathor-issues-header {
-  padding: 7px 8px; box-sizing: border-box; align-items: center;
-  border-left: 3px dotted #d32f2f;
+  --aleathor-issue-accent: var(--aleathor-information);
+  padding: 8px 10px; box-sizing: border-box;
+  border-left: 4px solid var(--aleathor-issue-accent);
+}
+.aleathor-issues-header-primary { align-items: center; }
+.aleathor-issues-current { padding: 6px 10px; box-sizing: border-box; }
+.aleathor-issues-current p { margin: 2px 0; }
+.aleathor-issues-progress p { margin: 2px 0; }
+.aleathor-issues-scope-status { margin-left: 2px; }
+.aleathor-issues-scope-status p { margin: 2px 0 0; }
+.aleathor-issues-header.aleathor-issues-state-problem,
+.aleathor-diagnostic-summary.aleathor-issues-state-problem {
+  --aleathor-issue-accent: var(--aleathor-gap);
+}
+.aleathor-issues-header.aleathor-issues-state-review,
+.aleathor-issues-header.aleathor-issues-state-stale,
+.aleathor-diagnostic-summary.aleathor-issues-state-review,
+.aleathor-diagnostic-summary.aleathor-issues-state-stale {
+  --aleathor-issue-accent: var(--aleathor-review);
+}
+.aleathor-issues-header.aleathor-issues-state-clear,
+.aleathor-diagnostic-summary.aleathor-issues-state-clear {
+  --aleathor-issue-accent: var(--aleathor-clear);
 }
 .aleathor-issues-header-status { flex: 1 1 260px; min-width: 180px; }
 .aleathor-issues-header-status p { margin: 0; }
@@ -77,7 +103,7 @@
 .aleathor-issues-findings, .aleathor-issues-detail {
   box-sizing: border-box; padding: 8px 10px; overflow: hidden;
   background: var(--aleathor-shell-background);
-  border: 1px solid var(--aleathor-border); border-radius: 4px;
+  border: 1px solid var(--aleathor-border); border-radius: 2px;
 }
 .aleathor-issues-findings { flex: 1 1 340px; min-width: 280px; }
 .aleathor-issues-detail { flex: 2 1 520px; min-width: 320px; }
@@ -87,10 +113,27 @@
   border-top: 1px solid var(--aleathor-border);
 }
 .aleathor-issues-evidence-tabs { min-width: 0; }
+.aleathor-issues-result {
+  margin-top: 10px; padding: 0 10px;
+  border-left: 1px solid var(--aleathor-border);
+}
+.aleathor-issues-result h4 { margin: 0 0 0.25em; }
+.aleathor-issues-key {
+  display: flex; flex-wrap: wrap; gap: 6px 16px;
+  margin: 0 0 8px; color: var(--aleathor-muted-foreground);
+  font-size: 0.9em;
+}
+.aleathor-issues-key span { white-space: nowrap; }
+.aleathor-key-gap { color: var(--aleathor-gap); }
+.aleathor-key-overlap { color: var(--aleathor-overlap); }
+.aleathor-key-review { color: var(--aleathor-review); }
+.aleathor-issues-list { gap: 4px; }
+.aleathor-issues-selected-evidence { margin-top: 6px; }
 .aleathor-issues-support { margin-top: 2px; width: 100%; min-width: 0; }
 .aleathor-diagnostic-summary {
-  padding: 6px 8px; border-left: 3px dotted #d32f2f;
-  background: color-mix(in srgb, #d32f2f 5%, transparent);
+  --aleathor-issue-accent: var(--aleathor-information);
+  padding: 6px 8px; border-left: 3px solid var(--aleathor-issue-accent);
+  background: color-mix(in srgb, var(--aleathor-issue-accent) 5%, transparent);
 }
 
 /* Persistent feedback below the plot; details such as legend remain optional. */

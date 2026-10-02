@@ -22,6 +22,93 @@ def _halfspace_model():
     return model
 
 
+def test_viewer_uses_native_boundary_filter_without_hiding_finite_overlaps():
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    model = ath.Model("shared boundary")
+    sphere = ath.Sphere(0, 0, 0, radius=2)
+    box = ath.RPP(-6, 6, -4, 4, -2, 2)
+    model.add_cell(region=-sphere, material=1, density=1)
+    model.add_cell(region=-box & +sphere, material=0)
+    session = SliceSession(SliceViewer(model, bounds=(-5, 5, -3, 3), pixel_size=(8, 8)))
+    session.start_geometry_investigation()
+    while session.verified_slice_running:
+        session._run_verified_slice_page()
+    report = session.verified_slice_report
+    assert sum(page["boundary_only_overlap_count"] for page in report["pages"]) >= 2
+    assert "overlap" not in session.investigation_snapshot.verdict.confirmed_categories
+    assert not report["certified_clean"]  # Unsupported geometry still requires review.
+    assert not verified_slice_data(report)["witnesses"]["x"]
+    session.close()
+
+    # A very thin but finite overlap must survive the native filter.
+    model = ath.Model("thin overlap")
+    model.add_cell(region=-ath.XPlane(5e-7), material=0)
+    model.add_cell(region=+ath.XPlane(-5e-7), material=0)
+    with model.analysis.slice_error_scan(
+            axis="z", value=0, required_bounds=(-1, 1, -1, 1),
+            filter_boundary_overlaps=True) as scan:
+        scan.run_page(0)
+        assert scan.report()["confirmed_overlap_witness_count"] > 0
+
+
+def test_native_locations_keep_separate_overlaps_selectable_with_cards():
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+    from aleathor.viewer.panel.presentation import diagnostic_result_catalog
+
+    model = ath.Model("two overlaps")
+    model.add_cell(region=-ath.ZPlane(2), material=0)
+    model.add_cell(region=+ath.XPlane(-4) & -ath.XPlane(-3), material=0)
+    model.add_cell(region=+ath.XPlane(3) & -ath.XPlane(4), material=0)
+    session = SliceSession(SliceViewer(model, bounds=(-5, 5, -3, 3), pixel_size=(8, 8)))
+    session.start_geometry_investigation()
+    while session.verified_slice_running:
+        session._run_verified_slice_page()
+    rows = diagnostic_result_catalog(
+        None, None, investigation_snapshot=session.investigation_snapshot)["rows"]
+    assert len(rows) == 2
+    assert {row["cell_ids"] for row in rows} == {(1, 2), (1, 3)}
+    session.select_diagnostic_result("native", rows[0]["index"], focus=True)
+    first = session.diagnostic_selected_bounds
+    first_key = session.diagnostic_selected_native_kind
+    assert session.diagnostic_selected_cards_text
+    session.select_relative_diagnostic_result(1)
+    second = session.diagnostic_selected_bounds
+    assert session.diagnostic_selected_native_kind != first_key
+    assert first[1] < second[0] or second[1] < first[0]
+    session.close()
+
+
+def test_native_plot_controls_and_start_failure_are_visible():
+    import panel as pn
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.component import PanelSliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(_halfspace_model(), pixel_size=(8, 8)))
+    session.apply(record_history=False)
+    component = PanelSliceViewer(session)
+    component.__panel__()
+    view = component._bokeh_view
+    quality = view.issues_workspace[1][-1][0][1]
+    assert quality.name == "Quality"
+    assert not quality.visible
+    plot = view.plot
+    assert not plot.verified_slice_renderers[0].visible
+    assert not plot.verified_boxes_renderer.visible
+    plot.set_unchecked_areas_visible(True)
+    assert plot.verified_boxes_renderer.visible
+    plot.set_all_diagnostics_visible(True)
+    assert plot.verified_slice_renderers[0].visible
+    session.verified_slice_status = "This area is too large to check at once. Zoom in."
+    assert view.issues_header[1].visible
+    assert "Zoom in" in view.issues_header[1].object
+    assert not view.issues_workspace.visible
+    component.close()
+
+
 def _dispatch_until(queue, predicate, *, timeout=10.0):
     deadline = time.monotonic() + timeout
     while not predicate():
@@ -61,6 +148,8 @@ def test_native_pages_keep_pending_and_verified_segments_separate():
                for item in overlay["witnesses"])
     data = verified_slice_data(final)
     assert len(data["lines"]["xs"]) == 1
+    assert data["lines"]["color"] == ["#d32f2f"]
+    assert data["lines"]["dash"] == ["dotted"]
     assert data["witnesses"]["x"]
     assert set(data["witnesses"]["marker"]) == {"x"}
     assert not data["boxes"]["left"]
@@ -127,7 +216,8 @@ def test_localized_numerical_regions_preserve_source_and_page_scope():
     assert "cell 1310" in data["boxes"]["label"][0]
 
     figure, ax = plt.subplots()
-    ath.plot_slice_error_report(ax, report)
+    ath.plot_slice_error_report(
+        ax, report, show_regions=True, show_unresolved=True)
     assert len(ax.patches) == 2
     assert ax.patches[0].get_facecolor()[3] > 0
     assert ax.patches[1].get_facecolor()[3] == 0
@@ -242,6 +332,8 @@ def test_off_page_arc_does_not_count_as_omitted_drawing():
 
 
 def test_matplotlib_draws_each_verified_interval_without_joining():
+    from matplotlib.collections import PathCollection
+
     model = _halfspace_model()
     with model.analysis.slice_error_scan(
             axis="z", value=0, required_bounds=(-1, 1, -1, 1),
@@ -257,19 +349,19 @@ def test_matplotlib_draws_each_verified_interval_without_joining():
     assert len(segments) == 1
     assert tuple(segments[0][0]) == tuple(
         slice_error_overlay(report)["lines"][0]["uv_start"])
+    assert not ax.patches
+    assert not any(isinstance(collection, PathCollection)
+                   for collection in ax.collections)
     plt.close(figure)
 
 
-def test_model_plot_draws_explicit_verified_report():
+def test_model_plot_errors_checks_and_draws_its_bounds():
     model = _halfspace_model()
-    with model.analysis.slice_error_scan(
-            axis="z", value=0, required_bounds=(-1, 1, -1, 1)) as scan:
-        scan.run_page(0)
-        report = scan.report()
     ax = model.plot(axis="z", value=0, bounds=(-1, 1, -1, 1),
-                    resolution=16, slice_error_report=report)
+                    resolution=16, errors=True)
     assert any(hasattr(collection, "get_segments") and
                collection.get_segments() for collection in ax.collections)
+    assert not ax.patches
     plt.close(ax.figure)
 
 
@@ -286,7 +378,6 @@ def test_panel_session_pages_pause_resume_and_invalidate(tmp_path):
         model, bounds=(-1, 1, -1, 1), pixel_size=(8, 8)))
     queue = []
     session.set_diagnostic_dispatcher(queue.append)
-    session.diagnostic_required_domain = "Displayed viewport is required"
     session.diagnostic_arrangement_tile_span = 1.0
     assert session.investigation_scope_text() == (
         "Z = 0 · U [-1, 1] · V [-1, 1] · cell coverage required")
@@ -317,17 +408,20 @@ def test_panel_session_pages_pause_resume_and_invalidate(tmp_path):
     assert retained.investigation_snapshot is session.investigation_snapshot
     native_kind = session.investigation_snapshot.verdict.confirmed_categories[0]
     session.select_diagnostic_result("native", native_kind, focus=True)
-    assert session.diagnostic_selected_native_kind == native_kind
-    assert "related native evidence" in session.diagnostic_detail_text
+    assert session.diagnostic_selected_native_kind.startswith("native:")
+    assert session.diagnostic_selected_evidence_text
     assert session.diagnostic_selected_bounds is not None
-    assert retained.selected_native_kind == native_kind
+    assert retained.selected_native_kind == session.diagnostic_selected_native_kind
     line_data = verified_slice_data(session.verified_slice_report)["lines"]
     assert line_data["kind"]
     plot = BokehSlicePlot(session)
     plot.verified_slice_lines = ColumnDataSource(line_data)
     session.diagnostic_selected_native_kind = ""
     plot._verified_line_selected("indices", [], [0])
-    assert session.diagnostic_selected_native_kind == line_data["kind"][0]
+    from aleathor.viewer.panel.presentation import diagnostic_result_catalog
+    locations = diagnostic_result_catalog(None, None, investigation_snapshot=session.investigation_snapshot)["rows"]
+    assert any(row["index"] == session.diagnostic_selected_native_kind and
+               line_data["evidence_id"][0] in row["indices"] for row in locations)
     assert session.investigation_primary_action() == {
         "action": "start_native", "label": "Run check again",
         "disabled": False}
@@ -490,6 +584,8 @@ def test_native_page_is_worker_scheduled_and_pause_waits_safely(monkeypatch):
     queue.pop(0)()
     assert started.wait(1.0)
     assert session.verified_slice_page_running
+    assert session.investigation_primary_action() == {
+        "action": "pause_native", "label": "Pause check", "disabled": False}
     session.pause_verified_slice_scan()
     assert session.investigation_primary_action() == {
         "action": "waiting_native", "label": "Pause requested…",

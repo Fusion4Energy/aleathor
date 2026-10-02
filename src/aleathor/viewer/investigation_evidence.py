@@ -42,6 +42,7 @@ class InvestigationEvidence:
     context_cell_ids: Tuple[int, ...] = ()
     surface_id: Optional[int] = None
     record_count: int = 1
+    polygon_uv: Tuple[Point, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -141,9 +142,7 @@ def derive_investigation_verdict(
     if confirmed:
         return InvestigationVerdict(
             state="problems_found",
-            headline=("Problems found · selected area fully checked"
-                      if fully_checked else
-                      "Problems found · check incomplete"),
+            headline="Problems found",
             confirmed_categories=confirmed,
             fully_checked=fully_checked,
             gaps_assessed=gaps_assessed,
@@ -151,14 +150,14 @@ def derive_investigation_verdict(
     if not fully_checked:
         return InvestigationVerdict(
             state="incomplete",
-            headline="No problems found so far · check incomplete",
+            headline="Check incomplete",
             confirmed_categories=(), fully_checked=False,
             gaps_assessed=gaps_assessed, reasons=tuple(reasons))
     return InvestigationVerdict(
         state="verified_clear",
         headline=("No gaps or overlaps found in the checked area"
                   if gaps_assessed else
-                  "No overlaps found in the checked area · gaps not assessed"),
+                  "No overlaps found in the checked area"),
         confirmed_categories=(), fully_checked=True,
         gaps_assessed=gaps_assessed, reasons=())
 
@@ -174,6 +173,8 @@ def _native_evidence(report: Mapping[str, Any], *,
         page_index = int(receipt.get("page_index", -1))
         prefix = "native:{}:{}".format(query_id, page_index)
         for index, witness in enumerate(page.get("witnesses", ())):
+            if witness.get("visualization_status") == "boundary_only":
+                continue
             kind = str(witness.get("kind", "unresolved"))
             if kind == "gap" and not require_coverage:
                 continue
@@ -264,6 +265,7 @@ def _native_evidence(report: Mapping[str, Any], *,
                           else "unresolved"),
                 scope="area", page_index=page_index,
                 bounds=region_bounds,
+                polygon_uv=tuple(tuple(point) for point in region.get("polygon_uv", ())),
                 owner_cell_ids=_ids(region.get("owner_cell_ids", ()))))
         for index, unresolved in enumerate(page.get("unresolved", ())):
             low = _point(unresolved.get("uv_min"))

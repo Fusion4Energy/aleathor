@@ -1091,7 +1091,7 @@ def test_panel_diagnostic_data_marks_witnesses_and_coalesces_provisional_tiles()
 
     assert data["markers"]["x"] == [2.5, 3.5]
     assert data["markers"]["y"] == [1.5, 3.5]
-    assert data["markers"]["color"] == ["#d81b60", "#fdd835"]
+    assert data["markers"]["color"] == ["#8e24aa", "#a66a00"]
     assert data["markers"]["marker"] == ["diamond", "circle"]
     assert data["provisional"] == {
         "left": [0.0], "right": [2.0], "bottom": [0.0], "top": [2.0],
@@ -1231,7 +1231,7 @@ def test_panel_diagnostic_boundaries_trace_retained_sampled_components():
     assert data["finding_index"][-1] == 0
     assert data["scope"][-1] == "critical"
     assert "#d32f2f" in data["color"]
-    assert data["color"][-1] == "#607d8b"
+    assert data["color"][-1] == "#d32f2f"
     assert "context (extent unchecked)" in data["label"][-1]
     assert "#f9a825" in data["color"]
     assert all(xs[0] == xs[1] or ys[0] == ys[1]
@@ -1304,7 +1304,7 @@ def test_selected_component_outline_uses_retained_pixel_extent_only():
     assert data == {
         "left": [-2.0], "right": [1.0],
         "bottom": [-1.0], "top": [1.0],
-        "color": ["#d81b60"],
+        "color": ["#8e24aa"],
         "label": ["Selected overlap component extent · 6 retained pixels"],
     }
     assert selected_component_outline_data(report, grid, 2)["left"] == []
@@ -1900,7 +1900,7 @@ def test_session_selects_a_critical_finding_without_inventing_component_area(sim
     assert session.diagnostic_selected_critical_index == 0
     assert session.diagnostic_selected_component_index == -1
     assert session.diagnostic_selected_bounds is None
-    assert "Confirmed overlap" in session.diagnostic_detail_text
+    assert "Overlap confirmed" in session.diagnostic_detail_text
     assert "sample **B**" in session.diagnostic_detail_text
     assert "2 retained sample(s)" in session.diagnostic_detail_text
     assert "A = before · ★ = boundary · B = after" in \
@@ -1956,7 +1956,7 @@ def test_session_rechecks_selected_critical_finding_in_its_local_universe():
     assert "confirmation" not in retained
 
 
-def test_bounded_viewer_diagnostics_require_an_explicit_gap_domain():
+def test_bounded_viewer_diagnostics_default_to_viewport_gap_domain():
     import aleathor as ath
 
     from aleathor.viewer import SliceViewer
@@ -1968,17 +1968,20 @@ def test_bounded_viewer_diagnostics_require_an_explicit_gap_domain():
     session = SliceSession(SliceViewer(model, pixel_size=(32, 32)))
     session.apply(record_history=False)
 
+    assert session.diagnostic_required_domain == "Displayed viewport is required"
+    assert session._diagnostic_required_domain(session.committed_config) == session.committed_config.bounds
     session.run_bounded_diagnostics()
     initial_gaps = [item for item in session.diagnostic_report["components"]
                     if item["category"] == "gap"]
     assert initial_gaps
-    assert all(item["evidence_level"] == "inconclusive" for item in initial_gaps)
+    assert any(item["evidence_level"].startswith("confirmed") for item in initial_gaps)
 
-    session.diagnostic_required_domain = "Displayed viewport is required"
+    session.diagnostic_required_domain = "No required domain (gaps inconclusive)"
     session.run_bounded_diagnostics()
-    declared_gaps = [item for item in session.diagnostic_report["components"]
-                      if item["category"] == "gap"]
-    assert any(item["evidence_level"].startswith("confirmed") for item in declared_gaps)
+    undeclared_gaps = [item for item in session.diagnostic_report["components"]
+                       if item["category"] == "gap"]
+    assert undeclared_gaps
+    assert all(item["evidence_level"] == "inconclusive" for item in undeclared_gaps)
 
     session.diagnostic_required_domain = "Custom U/V domain is required"
     session.diagnostic_domain_u_min, session.diagnostic_domain_u_max = (-9.0, 9.0)
@@ -3490,8 +3493,10 @@ def test_geometry_issue_controls_are_not_duplicated_beside_plot(simple_model):
     view = component._bokeh_view
 
     assert view.issue_navigator is None
-    assert view.stage.objects[0] is view.plot_pane
-    assert view.stage.objects[1].objects == [view.status]
+    assert view.stage.objects[0] is view.issues_header
+    assert view.stage.objects[1] is view.plot_pane
+    assert view.stage.objects[2].objects == [view.status]
+    assert view.stage.objects[3] is view.issues_workspace
 
 
 def test_plot_result_update_is_presentation_only_for_session_state(simple_model):
@@ -3782,20 +3787,26 @@ def test_panel_exposes_one_opinionated_geometry_diagnostic_workflow(simple_model
     assert "Errors & Diagnostics" not in section_titles
     assert "aleathor-issues-workspace" in diagnostics.css_classes
     assert diagnostics[1].visible is False
-    scope, analyst_columns, support = diagnostics[1].objects
+    scope, result_summary, analyst_columns, support = diagnostics[1].objects
     assert scope[0].object == "#### Check scope"
-    assert scope[1].name == "Cell coverage"
+    assert scope[1].name == "Check for"
+    assert result_summary[0].object == "#### Result"
+    assert "Choose what the area must cover" in result_summary[1].object
+    findings = analyst_columns[0]
+    assert "Finding symbols" in findings[2].object
+    assert findings[-1]._names == ["Filter and sort"]
     selected_issue = analyst_columns[1]
-    assert [item.name for item in selected_issue[4]] == [
-        "Context", "Inspect closer", "Check overview"]
-    evidence_tabs = selected_issue[-1][1]
+    assert [item.name for item in selected_issue[0]] == [
+        "Zoom in", "Show checked area"]
+    assert [item.name for item in diagnostics[0][1] if hasattr(item, "clicks")] == ["Previous", "Next", "Locate"]
+    assert diagnostics[0][-1]._names == ["Details"]
+    evidence_tabs = diagnostics[0][-1][0][1][1]
     assert evidence_tabs._names == ["Evidence", "Involved cards"]
     assert support._names == [
         "Check settings", "Plot evidence", "Checkpoint and reproducibility",
         "Advanced diagnostic safety caps", "How geometry checking works"]
     assert diagnostics not in view.rail.objects
-    assert view.root.objects.index(diagnostics) == \
-        view.root.objects.index(view.selection_bar) + 1
+    assert view.stage.objects.index(diagnostics) > view.stage.objects.index(view.plot_pane)
     assert all(getattr(item, "name", None) != "Ray validation"
                for item in diagnostics)
 
@@ -4095,8 +4106,9 @@ def test_selection_region_has_stable_height_and_internal_scrolling(simple_model)
     assert "aleathor-panel-color-legend" in legend_column.css_classes
     assert selection not in view.rail.objects
     assert selection not in view.stage.objects
-    assert layout.objects.index(view.issues_workspace) == \
-        layout.objects.index(selection) + 1
+    assert view.issues_workspace in view.stage.objects
+    assert layout.objects.index(view.main) == \
+        layout.objects.index(selection) - 1
 
 
 def test_visible_view_center_controls_follow_plane_and_navigation(simple_model):

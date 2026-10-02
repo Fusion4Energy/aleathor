@@ -187,7 +187,10 @@ def test_fullscreen_scrolls_without_squeezing_or_overlapping(simple_model, tmp_p
             selection = page.locator(".aleathor-panel-selection").bounding_box()
             assert selection["y"] >= main["y"] + main["height"] - 2
             issues = page.locator(".aleathor-issues-workspace").bounding_box()
-            assert issues["y"] >= selection["y"] + selection["height"] - 2
+            assert issues is None  # Empty results stay hidden until a check or More.
+            header = page.locator(".aleathor-issues-header").bounding_box()
+            current_canvas = page.locator("canvas").first.bounding_box()
+            assert header["y"] + header["height"] <= current_canvas["y"] + 2
             assert page.evaluate("""() => {
                 const root = document.fullscreenElement;
                 root.scrollTop = root.scrollHeight;

@@ -8,7 +8,8 @@ import aleathor as ath
 from aleathor.viewer.investigation_evidence import (
     diagnostic_snapshot, native_slice_snapshot)
 from aleathor.viewer.panel.presentation import investigation_header_text
-from aleathor.viewer.panel.presentation import diagnostic_result_catalog
+from aleathor.viewer.panel.presentation import (
+    diagnostic_result_catalog, investigation_summary_text)
 
 
 def _native_report(**updates):
@@ -60,8 +61,7 @@ def test_incomplete_empty_native_report_never_claims_clear():
         presentation_complete=False))
 
     assert snapshot.verdict.state == "incomplete"
-    assert snapshot.verdict.headline == \
-        "No problems found so far · check incomplete"
+    assert snapshot.verdict.headline == "Check incomplete"
     assert not snapshot.detail_available
 
 
@@ -84,7 +84,7 @@ def test_native_unresolved_scope_is_visible_as_a_needs_review_result():
     assert snapshot.verdict.state == "incomplete"
     assert [(row["source"], row["index"], row["kind"])
             for row in catalog["rows"]] == [
-                ("native", "unresolved", "unresolved")]
+                ("native", snapshot.evidence[0].evidence_id, "unresolved")]
     assert snapshot.evidence[0].bounds == (-0.5, 0.5, -0.25, 0.25)
 
 
@@ -104,7 +104,7 @@ def test_overlap_only_clear_verdict_says_gaps_were_not_assessed():
 
     assert snapshot.verdict.state == "verified_clear"
     assert snapshot.verdict.headline == \
-        "No overlaps found in the checked area · gaps not assessed"
+        "No overlaps found in the checked area"
     assert not snapshot.verdict.gaps_assessed
 
 
@@ -129,6 +129,31 @@ def test_native_boundary_categories_do_not_depend_on_region_count():
     assert snapshot.verdict.state == "problems_found"
     assert snapshot.verdict.confirmed_categories == ("gap", "overlap")
     assert {item.scope for item in snapshot.evidence} == {"boundary"}
+
+
+def test_confirmed_problem_is_not_described_as_incomplete():
+    report = _native_report(
+        finished=False, scope_classified=False, certified_clean=False,
+        defect_interval_count=1,
+        pages=[{
+            "receipt": {"page_index": 0}, "witnesses": [], "circles": [],
+            "regions": [],
+            "intervals": [{
+                "evidence_scope": "verified_interval",
+                "negative_side_kind": "overlap",
+                "positive_side_kind": "normal",
+                "uv_start": (0, -1), "uv_end": (0, 1),
+                "negative_owner_cell_ids": (10, 20),
+                "positive_owner_cell_ids": (10,), "surface_id": 7,
+            }],
+        }])
+
+    snapshot = native_slice_snapshot(report)
+
+    assert snapshot.verdict.headline == "Problems found"
+    assert not snapshot.verdict.fully_checked
+    assert investigation_summary_text(snapshot).startswith(
+        "The findings are confirmed, but some of the selected area remains")
 
 
 def test_existing_diagnostics_enter_the_same_verdict_model():
@@ -170,19 +195,17 @@ def test_notebook_19_geometry_reports_both_problem_categories():
     assert snapshot.verdict.state == "problems_found"
     assert snapshot.verdict.fully_checked
     assert snapshot.verdict.confirmed_categories == ("gap", "overlap")
-    assert investigation_header_text(snapshot) == (
-        "**Problems found · selected area fully checked**")
+    assert investigation_header_text(snapshot) == "**Problems found**"
+    assert investigation_summary_text(snapshot).startswith(
+        "The selected area was fully checked.")
 
     catalog = diagnostic_result_catalog(
         None, None, investigation_snapshot=snapshot)
-    assert [(row["source"], row["index"], row["kind"])
-            for row in catalog["rows"]] == [
-                ("native", "gap", "gap"),
-                ("native", "overlap", "overlap"),
-            ]
-    assert all("related evidence" in row["label"]
-               for row in catalog["rows"])
+    assert {(row["source"], row["kind"]) for row in catalog["rows"]} == {
+        ("native", "gap"), ("native", "overlap")}
+    assert len({row["index"] for row in catalog["rows"]}) == len(catalog["rows"])
+    assert all("U " in row["label"] for row in catalog["rows"])
     overlap_row = next(row for row in catalog["rows"]
-                       if row["index"] == "overlap")
+                       if row["kind"] == "overlap")
     assert "cells 10/20" in overlap_row["label"]
     assert catalog["retained_sample_count"] >= 2

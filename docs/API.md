@@ -467,7 +467,7 @@ Owner records carry `cell_id`, `material_id`, `universe_id`, `fill_universe`,
 Occurrence keys, not cell IDs, are owner identity: a cell placed twice by a
 lattice appears as two owners sharing one cell ID.
 
-### Plotting validator results
+### Plotting geometry errors
 
 ```python
 ax = model.plot(axis="z", value=0.0, bounds=(-10, 10, -10, 10))
@@ -475,13 +475,31 @@ result = model.analysis.validate_geometry(ray_count=5000)
 ath.plot_validation_overlay(ax, result, axis="z", value=0.0, legend=True)
 ```
 
+For the standard geometry-error view, use:
+
+```python
+ax = model.plot(
+    axis="z", value=0.0,
+    bounds=(-10, 10, -10, 10),
+    errors=True,
+)
+```
+
+This runs the verified native check over the plot bounds and draws confirmed
+gap and overlap boundaries as red dotted lines. The plot bounds define the
+area that must be covered, so uncovered space inside them is a gap. Void cells
+count as covered. Point witnesses and region shading are hidden because they
+are evidence samples, not the extent of an error.
+
+Use `model.analysis.slice_error_scan(...)` when you need page receipts,
+parallel limits, retained witnesses, or exported evidence. The resulting
+report can be drawn explicitly with `plot_slice_error_report`; its
+`show_regions`, `show_unresolved`, and `show_witnesses` options enable those
+detailed layers.
+
+For a previously computed validator result,
 `plot_validation_overlay` projects each error point onto the slice plane and
-draws per-type markers. For a simple plot showing only locally confirmed
-geometry errors, use `model.plot(..., show_errors=True)`. It validates the
-displayed slice and marks confirmed gap or overlap witnesses with red crosses.
-It does not show inconclusive findings or treat exterior void as an error.
-The check is sampled, so a plot without crosses does not certify the slice as
-error-free. Use the explicit analysis methods for detailed evidence.
+draws per-type markers.
 
 ### Validator-sourced error lines
 
@@ -824,6 +842,10 @@ plot_slice_filled(
 ```
 
 Grid-based filled plot with contour lines. The recommended way to visualize geometry slices. Low-level grids natively support `color_by="cell"` and `color_by="material"`; derived fields such as density and universe are added automatically by `model.plot()`. `model.plot()` retains categorical cell/material/universe/fill colors for the lifetime of a model, including across slice positions and `plot_views()` calls. Use `show_legend=True` for categorical colors and `show_colorbar=True` for continuous colors.
+
+`plot_slice_filled()` retains its low-level sampled-grid error controls. The
+high-level `model.plot(errors=True)` uses the verified native boundary check
+instead.
 
 Every model owns one `aleathor.colors.ColorMapper`, shared by `model.plot()`, ray plots, the
 2D viewer, and native 3D rendering. Pass that mapper explicitly only when

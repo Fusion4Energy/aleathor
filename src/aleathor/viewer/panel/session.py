@@ -177,7 +177,7 @@ class SliceSession(param.Parameterized):
         default="Path-conditioned tile refinement",
         objects=["Path-conditioned tile refinement", "Exact local coverage"])
     diagnostic_required_domain = param.Selector(
-        default="No required domain (gaps inconclusive)",
+        default="Displayed viewport is required",
         objects=["No required domain (gaps inconclusive)",
                  "Displayed viewport is required", "Custom U/V domain is required"])
     diagnostic_domain_u_min = param.Number(default=-10.0)
@@ -247,7 +247,7 @@ class SliceSession(param.Parameterized):
     diagnostic_selected_evidence_text = param.String(default="", precedence=-1)
     diagnostic_selected_cards_text = param.String(default="", precedence=-1)
     diagnostic_summary_text = param.String(
-        default="**Not scanned.** No geometry diagnostic evidence is available.")
+        default="Choose what the area must cover, then select **Check area**.")
     is_rendering = param.Boolean(default=False, precedence=-1)
     diagnostic_running = param.Boolean(default=False, precedence=-1)
     diagnostic_execution_state = param.Selector(
@@ -1716,7 +1716,8 @@ class SliceSession(param.Parameterized):
         rows = max(1, math.ceil((domain[3] - domain[2]) / span))
         if columns * rows > 4096:
             self.verified_slice_status = (
-                "Required domain exceeds 4096 pages; increase tile span.")
+                "This area is too large to check at once. Zoom in, or increase "
+                "Area per check step in More → Advanced diagnostic safety caps.")
             return
         plane = config.plane
         kwargs = ({"axis": plane.axis, "value": plane.value}
@@ -1729,7 +1730,7 @@ class SliceSession(param.Parameterized):
                 tile_columns=columns, tile_rows=rows,
                 options={"critical_relative_distance_tolerance": float(
                     self.diagnostic_relative_distance_tolerance)},
-                max_retained_records=20000, **kwargs)
+                max_retained_records=20000, filter_boundary_overlaps=True, **kwargs)
         except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
             self.verified_slice_status = "Verified scan unavailable: {}".format(exc)
             return
@@ -2025,7 +2026,8 @@ class SliceSession(param.Parameterized):
         if native:
             report = active.native_slice_report
             owns_live_query = active.check_id == self._verified_slice_check_id
-            if self.verified_slice_page_running and owns_live_query:
+            if (self.verified_slice_page_running and owns_live_query and
+                    not self.verified_slice_running):
                 return {"action": "waiting_native",
                         "label": "Pause requested…",
                         "disabled": True}
@@ -2037,7 +2039,8 @@ class SliceSession(param.Parameterized):
                     not report.get("finished", False)):
                 return {"action": "resume_native", "label": "Resume check",
                         "disabled": False}
-            return {"action": "start_native", "label": "Run check again",
+            return {"action": ("start_native" if self._diagnostic_required_domain(
+                self.committed_config) is not None else "scan"), "label": "Run check again",
                     "disabled": False}
         if (self.diagnostic_report is not None or
                 self.transition_diagnostic_report is not None):
@@ -2091,6 +2094,8 @@ class SliceSession(param.Parameterized):
             self.resume_verified_slice_scan()
         elif action == "waiting_native":
             return
+        elif action == "scan":
+            self.start_bounded_diagnostics()
         else:
             self.start_guided_geometry_check()
 
@@ -3895,20 +3900,36 @@ class SliceSession(param.Parameterized):
                 bounds = self._point_focus_bounds(finding.get("uv"))
         elif source == "native":
             snapshot = self.investigation_snapshot
-            kind = str(index)
+            key = str(index)
+            catalog = diagnostic_result_catalog(
+                None, None, investigation_snapshot=snapshot, maximum=1_000_000)
+            location = next((row for row in catalog["rows"]
+                             if key in row["indices"]), None)
+            if location is None:
+                location = next((row for row in catalog["rows"] if row["kind"] == key), None)
+            if location is not None:
+                key = location["index"]
             records = tuple(
                 item for item in (snapshot.evidence if snapshot else ())
-                if item.source == "native_slice" and item.kind == kind)
+                if item.source == "native_slice" and item.evidence_id == key)
+            if not records:
+                # Accept category selections from older saved investigations.
+                records = tuple(item for item in (snapshot.evidence if snapshot else ())
+                                if item.source == "native_slice" and item.kind == key)[:1]
             if not records:
                 return
+            selected = records[0]
+            kind = selected.kind
+            member_ids = location["indices"] if location is not None else (selected.evidence_id,)
+            supporting = tuple(item for item in snapshot.evidence if item.evidence_id in member_ids)
             self.diagnostic_selected_component_index = -1
             self.diagnostic_selected_critical_index = -1
-            self.diagnostic_selected_native_kind = kind
-            cells = tuple(sorted({cell for item in records
+            self.diagnostic_selected_native_kind = selected.evidence_id
+            cells = tuple(sorted({cell for item in supporting
                                   for cell in item.owner_cell_ids}))
-            context_cells = tuple(sorted({cell for item in records
+            context_cells = tuple(sorted({cell for item in supporting
                                           for cell in item.context_cell_ids}))
-            surfaces = tuple(sorted({item.surface_id for item in records
+            surfaces = tuple(sorted({item.surface_id for item in supporting
                                      if item.surface_id is not None}))
             title = {
                 "gap": "Gap · uncovered space",
@@ -3926,13 +3947,21 @@ class SliceSession(param.Parameterized):
             if surfaces:
                 lines.append("**Surfaces:** {}".format(
                     ", ".join(str(value) for value in surfaces)))
-            lines.extend((
-                "**Support:** {} related native evidence location(s).".format(
-                    len(records)),
-                "The listed locations are related evidence; connectivity "
-                "between them is not implied.",
-            ))
+            location = selected.uv or selected.uv_start
+            if location is not None:
+                lines.append("**Location:** U {:.6g}, V {:.6g}".format(*location))
+            if selected.scope == "point":
+                lines.append("Found at this point; the error boundary has not been resolved.")
+            elif kind == "unresolved":
+                lines.append("This area could not be fully checked. Inspect it before treating the slice as clear.")
             self.diagnostic_detail_text = "  \n".join(lines)
+            self._publish_selected_critical_artifacts({
+                "owner_cell_ids": cells + context_cells,
+                "source_surface_id": selected.surface_id,
+                "tied_surface_ids": surfaces,
+            })
+            self.diagnostic_selected_evidence_text = json.dumps(
+                _json_safe(asdict(selected)), indent=2)
             points = []
             for item in records:
                 points.extend(point for point in
@@ -3955,9 +3984,10 @@ class SliceSession(param.Parameterized):
                     bounds = self._point_focus_bounds(points[0])
             self._sync_diagnostic_review_and_followups()
             self._capture_active_diagnostic_check()
+            self._update_diagnostic_navigator()
         else:
             return
-        if focus and bounds is not None:
+        if bounds is not None:
             self.diagnostic_selected_bounds = tuple(
                 float(value) for value in bounds)
             self.diagnostic_focus_bounds = self._diagnostic_context_bounds(
@@ -3965,7 +3995,9 @@ class SliceSession(param.Parameterized):
             check = self._active_diagnostic_check()
             if check is not None:
                 check.inspection_bounds = self.diagnostic_focus_bounds
-            self.diagnostic_focus_revision += 1
+            if focus:
+                self.diagnostic_focus_revision += 1
+            self._capture_active_diagnostic_check()
 
     def _update_diagnostic_navigator(self) -> None:
         """Publish a compact description for the plot-adjacent navigator."""

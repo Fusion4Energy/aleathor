@@ -21,6 +21,7 @@ from .geometry import data_aspect
 from .presentation import (analytic_boundary_data, arrangement_completion_data, axis_labels,
                            contour_data, critical_finding_data,
                            diagnostic_data,
+                           diagnostic_result_catalog,
                            filter_diagnostic_boundary_data, image_data,
                            sampled_boundary_data,
                            label_data,
@@ -44,6 +45,7 @@ class BokehSlicePlot:
         self.verified_slice_witnesses = None
         self.verified_slice_boxes = None
         self.verified_slice_renderers = []
+        self.verified_boxes_renderer = None
         self.critical_diagnostics = None
         self.arrangement_completion = None
         self.selected_evidence_witness = self.selected_evidence_probe = None
@@ -170,7 +172,10 @@ return Number(offset.toPrecision(12)).toString();
             self.session.deep_diagnostic_report,
             self.session.deep_diagnostic_grid,
             self.session.diagnostic_finding_filter))
-        verified = verified_slice_data(self.session.verified_slice_report)
+        verified = verified_slice_data(
+            self.session.verified_slice_report,
+            self.session.diagnostic_finding_filter,
+            show_details=self._all_diagnostics_visible)
         self.verified_slice_lines = ColumnDataSource(verified["lines"])
         self.verified_slice_regions = ColumnDataSource(verified["regions"])
         self.verified_slice_witnesses = ColumnDataSource(verified["witnesses"])
@@ -305,6 +310,7 @@ return Number(offset.toPrecision(12)).toString();
             fill_color="color", fill_alpha="fill_alpha",
             line_color="color", line_alpha="line_alpha",
             line_dash="line_dash")
+        self.verified_boxes_renderer = verified_boxes
         self.figure.add_tools(HoverTool(
             renderers=[verified_boxes], tooltips=[("Scan coverage", "@label")]))
         verified_lines = self.figure.multi_line(
@@ -423,6 +429,7 @@ return Number(offset.toPrecision(12)).toString();
             *self.verified_slice_renderers,
         ]
         self.diagnostic_context_renderers = [
+            verified_regions,
             self.provisional_renderer, self.arrangement_completion_renderer,
             self.sampled_boundary_halo_renderer,
             self.sampled_boundary_renderer, self.selected_cell_overlay_renderer,
@@ -1008,12 +1015,15 @@ state.frame = requestAnimationFrame(() => {
     def apply_verified_slice_report(self, report):
         if self.verified_slice_lines is None:
             return
-        data = verified_slice_data(report)
+        data = verified_slice_data(
+            report, self.session.diagnostic_finding_filter,
+            show_details=self._all_diagnostics_visible)
         self.verified_slice_lines.data = data["lines"]
         self.verified_slice_regions.data = data["regions"]
         self.verified_slice_witnesses.data = data["witnesses"]
         self.verified_slice_boxes.data = data["boxes"]
         self.set_diagnostics_visible(self._diagnostics_visible)
+        self.sync_diagnostic_selection()
 
     def apply_diagnostics(self, report, grid, deep_report=None, deep_grid=None,
                           transition_report=None, finding_filter="All"):
@@ -1131,10 +1141,18 @@ state.frame = requestAnimationFrame(() => {
         if self._closed or not indices or source is None:
             return
         index = int(indices[0])
-        kinds = source.data.get("kind", ())
-        if index < len(kinds):
+        keys = source.data.get("evidence_id", source.data.get("kind", ()))
+        if index < len(keys) and keys[index]:
+            current = self.session.diagnostic_selected_native_kind
+            catalog = diagnostic_result_catalog(
+                None, None, investigation_snapshot=self.session.investigation_snapshot,
+                maximum=1_000_000)
+            if keys[index] == current or any(
+                    row["index"] == current and keys[index] in row["indices"]
+                    for row in catalog["rows"]):
+                return
             self.session.select_diagnostic_result(
-                "native", str(kinds[index]), focus=False)
+                "native", str(keys[index]), focus=True)
 
     def _verified_line_selected(self, _attribute, _old, indices):
         self._verified_source_selected(self.verified_slice_lines, indices)
@@ -1155,6 +1173,11 @@ state.frame = requestAnimationFrame(() => {
         component = self.session.diagnostic_selected_component_index
         critical = self.session.diagnostic_selected_critical_index
         native = self.session.diagnostic_selected_native_kind
+        catalog = diagnostic_result_catalog(
+            None, None, investigation_snapshot=self.session.investigation_snapshot,
+            maximum=1_000_000)
+        native_keys = next((row["indices"] for row in catalog["rows"]
+                            if row["index"] == native), (native,))
 
         def source_index(source, column, value):
             values = source.data.get(column, ())
@@ -1182,8 +1205,8 @@ state.frame = requestAnimationFrame(() => {
             index < len(sampled_scopes) and sampled_scopes[index] == "viewport"]
 
         def native_indices(source):
-            return [index for index, kind in enumerate(
-                    source.data.get("kind", ())) if native and kind == native]
+            return [index for index, key in enumerate(
+                    source.data.get("evidence_id", ())) if native and key in native_keys]
 
         def apply():
             self.diagnostics.selected.indices = (
@@ -1213,7 +1236,7 @@ state.frame = requestAnimationFrame(() => {
         def apply():
             for renderer in self.diagnostic_overlay_renderers:
                 if renderer is not None:
-                    if renderer is self.provisional_renderer:
+                    if renderer in (self.provisional_renderer, self.verified_boxes_renderer):
                         renderer.visible = (
                             self._diagnostics_visible and
                             self._unchecked_areas_visible)
@@ -1236,6 +1259,7 @@ state.frame = requestAnimationFrame(() => {
         self._all_diagnostics_visible = bool(visible)
         if self._closed:
             return
+        self.apply_verified_slice_report(self.session.verified_slice_report)
         self.set_diagnostics_visible(self._diagnostics_visible)
 
     def set_unchecked_areas_visible(self, visible):

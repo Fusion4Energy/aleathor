@@ -1548,8 +1548,14 @@ def plot_slice_filled(grid_result: Dict[str, Any],
 
 
 def plot_slice_error_report(ax, report, *, maximum_lines=20000,
-                            show_regions=True, show_unresolved=True):
-    """Draw retained verified intervals and the page's unresolved coverage."""
+                            show_regions=False, show_unresolved=False,
+                            show_witnesses=False, show_status=True):
+    """Draw a verified report with a quiet, boundary-first default.
+
+    Confirmed boundaries use the MCNP-style red dotted line. Region shading,
+    point witnesses, and unresolved page boxes are available for detailed
+    evidence review but stay out of the normal geometry plot.
+    """
     from matplotlib.collections import LineCollection
     from matplotlib.patches import Polygon, Rectangle
     from .slice_errors import slice_error_overlay
@@ -1588,17 +1594,41 @@ def plot_slice_error_report(ax, report, *, maximum_lines=20000,
         ax.add_collection(LineCollection(
             lines, colors="#d32f2f", linewidths=2.2,
             linestyles="dotted", zorder=7))
-    for kind, marker, color in (
-            ("gap", "x", "#d32f2f"),
-            ("overlap", "D", "#8e24aa")):
-        points = [item["uv"] for item in overlay["witnesses"]
-                  if item["kind"] == kind]
-        if points:
-            style = ({"color": color} if marker == "x" else
-                     {"facecolors": "none", "edgecolors": color})
-            ax.scatter([point[0] for point in points],
-                       [point[1] for point in points], marker=marker,
-                       s=54, linewidths=1.8, zorder=8, **style)
+    if show_witnesses:
+        for kind, marker, color in (
+                ("gap", "x", "#d32f2f"),
+                ("overlap", "D", "#8e24aa")):
+            points = [item["uv"] for item in overlay["witnesses"]
+                      if item["kind"] == kind]
+            if points:
+                style = ({"color": color} if marker == "x" else
+                         {"facecolors": "none", "edgecolors": color})
+                ax.scatter([point[0] for point in points],
+                           [point[1] for point in points], marker=marker,
+                           s=54, linewidths=1.8, zorder=8, **style)
+    if show_status:
+        problem_count = sum(int(report.get(name, 0)) for name in (
+            "defect_interval_count", "defect_circle_count",
+            "defect_region_count", "confirmed_gap_witness_count",
+            "confirmed_overlap_witness_count"))
+        notes = []
+        if problem_count and not lines:
+            notes.append("Geometry errors found; no boundary line is available.")
+        if (not report.get("finished", False) or
+                not report.get("scope_classified", False) or
+                report.get("unresolved_page_count", 0) or
+                report.get("failed_pages")):
+            notes.append("Geometry check incomplete in part of this view.")
+        if (overlay["omitted_lines"] or
+                overlay.get("omitted_display_records", 0)):
+            notes.append("Some error boundaries were omitted from the plot.")
+        if notes:
+            ax.text(
+                0.01, 0.99, "\n".join(notes), transform=ax.transAxes,
+                ha="left", va="top", color="#8b1a1a", fontsize=9,
+                bbox={"boxstyle": "round,pad=0.3", "facecolor": "white",
+                      "edgecolor": "#d32f2f", "alpha": 0.92},
+                zorder=9)
     return ax
 
 
@@ -2624,37 +2654,18 @@ def get_slice_stats(curves_result: Dict[str, Any],
 # High-level plot orchestration
 # =============================================================================
 
-def _plot_confirmed_slice_errors(ax, model, *, axis, value, origin, normal,
-                                 up, bounds, universe_depth):
-    """Mark only validator findings confirmed by in-plane ownership probes."""
+def _scan_plot_errors(model, *, axis, value, origin, normal, up, bounds):
+    """Run the verified native check over exactly the displayed slice bounds."""
     plane = ({"axis": axis, "value": value} if axis is not None else
              {"origin": origin, "normal": normal, "up": up})
-    result = model.analysis.validate_slice(
-        **plane, bounds=bounds, universe_depth=universe_depth,
-        allow_exterior_void=True)
-    plane_origin, u_axis, v_axis = _validation_plane_basis(
-        axis, value, origin, normal, up)
-    span = min(bounds[1] - bounds[0], bounds[3] - bounds[2])
-    scales = tuple(span * factor for factor in (1e-6, 1e-5, 1e-4))
-    points = []
-    for component in result.components():
-        confirmation = model.analysis.confirm_component(
-            component, u=tuple(u_axis), v=tuple(v_axis),
-            scales=scales, universe_depth=universe_depth)
-        if confirmation["status"] not in ("confirmed_gap", "confirmed_overlap"):
-            continue
-        point = component["representative"].get("sample_point")
-        if point is None:
-            continue
-        offset = np.asarray(point, dtype=float) - plane_origin
-        u = float(np.dot(offset, u_axis))
-        v = float(np.dot(offset, v_axis))
-        if bounds[0] <= u <= bounds[1] and bounds[2] <= v <= bounds[3]:
-            points.append((u, v))
-    if points:
-        ax.scatter(*zip(*points), marker="x", color="crimson",
-                   s=52, linewidths=1.7, zorder=8,
-                   label="_confirmed_errors")
+    page_span = 10.0
+    columns = max(1, ceil((bounds[1] - bounds[0]) / page_span))
+    rows = max(1, ceil((bounds[3] - bounds[2]) / page_span))
+    with model.analysis.slice_error_scan(
+            **plane, required_bounds=bounds, view_bounds=bounds,
+            tile_columns=columns, tile_rows=rows) as scan:
+        scan.run_pages(range(scan.page_count), workers=1)
+        return scan.report()
 
 
 def plot(model: 'Model',
@@ -2694,7 +2705,7 @@ def plot(model: 'Model',
          surface_label_method: str = 'curves',
          label_min_pixels: int = 100,
          label_margin: int = 20,
-         show_errors: bool = False,
+         errors: bool = False,
          **kwargs):
     """Plot geometry slice using grid-based rendering.
 
@@ -2729,8 +2740,9 @@ def plot(model: 'Model',
             ``resolution=200`` is equivalent to ``(200, 200)``); a tuple is
             passed through as ``(h, v)``.
         show_contours: If True, draw boundary contours between cells
-        show_errors: Mark only geometry errors confirmed by local ownership
-            probes. This runs a slice validation when enabled.
+        errors: Check the displayed bounds for gaps and overlaps and draw
+            confirmed error boundaries as red dotted lines. Uncovered space
+            inside the plot bounds is treated as a gap.
         contour_color: Color for normal contour lines (default ``'black'``).
         contour_width: Width of contour lines (default ``0.5``).
         contour_style: Line style for normal contours (``'solid'``,
@@ -2766,6 +2778,7 @@ def plot(model: 'Model',
 
     diagnostic_options = {
         'detect_errors', 'error_mode', 'error_layers', 'error_source',
+        'show_errors', 'slice_error_report',
         'show_error_pixels', 'show_error_lines',
         'overlap_color', 'undefined_color', 'show_undefined_fill',
         'undefined_fill_color', 'error_contour_style',
@@ -2775,7 +2788,8 @@ def plot(model: 'Model',
         names = ", ".join(sorted(supplied_diagnostic_options))
         raise TypeError(
             f"plot() no longer accepts geometry diagnostic option(s): {names}. "
-            "Use model.analysis and the diagnostic overlay helpers explicitly."
+            "Use errors=True for the standard plot, or model.analysis and "
+            "the diagnostic overlay helpers for detailed evidence."
         )
 
     color_by = _normalize_color_by(color_by)
@@ -2974,11 +2988,11 @@ def plot(model: 'Model',
                       method=surface_label_method)),
                   'S', 'darkred')
 
-    if show_errors:
-        _plot_confirmed_slice_errors(
-            ax, model, axis=axis, value=value, origin=origin,
-            normal=normal, up=up, bounds=bounds,
-            universe_depth=universe_depth)
+    if errors:
+        error_report = _scan_plot_errors(
+            model, axis=axis, value=value, origin=origin,
+            normal=normal, up=up, bounds=bounds)
+        plot_slice_error_report(ax, error_report)
 
     if save:
         _save_slice_figure(fig, (ax,), save, resolution)

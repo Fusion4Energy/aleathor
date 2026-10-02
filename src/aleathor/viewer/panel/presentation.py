@@ -26,37 +26,47 @@ from ..plane import SlicePlane
 
 
 LEGEND_PAGE_SIZE = 50
+ERROR_BOUNDARY_COLOR = "#d32f2f"
 
 
-def verified_slice_data(report):
+def verified_slice_data(report, finding_filter="All", *, show_details=True):
     """Make separate Bokeh sources for native verified and unresolved evidence."""
     lines = {"xs": [], "ys": [], "color": [], "dash": [],
-             "kind": [], "label": []}
-    regions = {"xs": [], "ys": [], "color": [], "kind": [], "label": []}
+             "kind": [], "label": [], "evidence_id": []}
+    regions = {"xs": [], "ys": [], "color": [], "kind": [], "label": [], "evidence_id": []}
     witnesses = {"x": [], "y": [], "color": [], "marker": [],
-                 "kind": [], "label": []}
+                 "kind": [], "label": [], "evidence_id": []}
     boxes = {"left": [], "right": [], "bottom": [], "top": [],
              "color": [], "fill_alpha": [], "line_alpha": [],
-             "line_dash": [], "kind": [], "label": []}
+             "line_dash": [], "kind": [], "label": [], "evidence_id": []}
     if report is None:
         return {"lines": lines, "regions": regions,
                 "witnesses": witnesses, "boxes": boxes}
     overlay = slice_error_overlay(report)
+    classified_pages = {page["receipt"]["page_index"] for page in report.get("pages", ())
+                        if page["receipt"].get("scope_classified", False)}
+    outlined = {(item["page_index"], item["kind"]) for item in overlay["lines"]}
     for item in overlay["lines"]:
+        if not diagnostic_filter_matches(item["kind"], finding_filter):
+            continue
+        lines["evidence_id"].append(item.get("evidence_id", ""))
         start, end = item["uv_start"], item["uv_end"]
         lines["xs"].append([start[0], end[0]])
         lines["ys"].append([start[1], end[1]])
-        lines["color"].append(
-            "#d32f2f" if item["kind"] == "gap" else "#8e24aa")
-        lines["dash"].append(
-            "dashed" if item["kind"] == "gap" else "dotted")
+        # Match the familiar MCNP plot convention: every confirmed geometry
+        # error boundary is a red dotted line. Category remains available in
+        # the marker shape, hover label, result list, and retained evidence.
+        lines["color"].append(ERROR_BOUNDARY_COLOR)
+        lines["dash"].append("dotted")
         lines["kind"].append(item["kind"])
         lines["label"].append(
             "Verified {} boundary · surface {} · page {}".format(
                 item["kind"], item["surface_id"], item["page_index"] + 1))
     for item in overlay["regions"]:
-        if item["kind"] not in ("gap", "overlap"):
+        if (item["kind"] not in ("gap", "overlap") or
+                not diagnostic_filter_matches(item["kind"], finding_filter)):
             continue
+        regions["evidence_id"].append(item.get("evidence_id", ""))
         polygon = item["polygon_uv"]
         regions["xs"].append([point[0] for point in polygon])
         regions["ys"].append([point[1] for point in polygon])
@@ -67,6 +77,12 @@ def verified_slice_data(report):
             "Verified {} region · page {}".format(
                 item["kind"], item["page_index"] + 1))
     for item in overlay["witnesses"]:
+        if not diagnostic_filter_matches(item["kind"], finding_filter):
+            continue
+        if (not show_details and item["page_index"] in classified_pages and
+                (item["page_index"], item["kind"]) in outlined):
+            continue
+        witnesses["evidence_id"].append(item.get("evidence_id", ""))
         witnesses["x"].append(item["uv"][0])
         witnesses["y"].append(item["uv"][1])
         witnesses["color"].append(
@@ -83,6 +99,9 @@ def verified_slice_data(report):
                 item["page_index"] + 1))
     for kind in ("unresolved", "unclassified", "pending"):
         for item in overlay[kind]:
+            if not diagnostic_filter_matches("unresolved", finding_filter):
+                continue
+            boxes["evidence_id"].append(item.get("evidence_id", ""))
             lo, hi = item["uv_min"], item["uv_max"]
             boxes["left"].append(lo[0])
             boxes["right"].append(hi[0])
@@ -124,15 +143,15 @@ def _visible_critical_finding(finding):
 
 
 DIAGNOSTIC_COLORS = {
-    "gap": "#e53935",
-    "overlap": "#d81b60",
+    "gap": "#d32f2f",
+    "overlap": "#8e24aa",
     "transition": "#fb8c00",
-    "unresolved": "#fdd835",
+    "unresolved": "#a66a00",
     "provisional": "#1e88e5",
 }
 
 DIAGNOSTIC_MARKERS = {
-    "gap": "triangle",
+    "gap": "x",
     "overlap": "diamond",
     "transition": "x",
     "unresolved": "circle",
@@ -985,7 +1004,7 @@ def _diagnostic_boundary_data_single(report, grid, *, scope,
         if len(empty["xs"]) + len(runs) > maximum_lines:
             break
         confirmed = kind != "unresolved"
-        color = "#d32f2f" if confirmed else "#f9a825"
+        color = ERROR_BOUNDARY_COLOR if confirmed else "#f9a825"
         label = "{} sampled {} boundary ({})".format(
             "Confirmed" if confirmed else "Unresolved",
             component.get("category", "diagnostic"), scope)
@@ -1027,7 +1046,7 @@ def _critical_boundary_data(report, *, finding_filter, maximum_lines):
         if not diagnostic_filter_matches(kind, finding_filter):
             continue
         confirmed = kind != "unresolved"
-        color = "#607d8b" if confirmed else "#f9a825"
+        color = ERROR_BOUNDARY_COLOR if confirmed else "#f9a825"
         retained = {}
         for sample_index in indices:
             sample = findings[sample_index]
@@ -1385,7 +1404,8 @@ def selected_critical_evidence_data(report, index, plane, *, display_span):
     finding = findings[index]
     finding_kind = diagnostic_finding_kind(finding)
     boundary_color = (
-        "#f9a825" if finding_kind == "unresolved" else "#607d8b")
+        "#f9a825" if finding_kind == "unresolved" else
+        ERROR_BOUNDARY_COLOR)
     uv = finding.get("uv")
     direction = finding.get("probe_direction")
     if uv is None or len(uv) != 2:
@@ -1540,7 +1560,7 @@ def _diagnostic_data_single(report, grid, *, tile_size=(16, 16), scope="viewport
 def diagnostic_summary_text(report, transition_report) -> str:
     """Return a persistent verdict that never conflates empty with complete."""
     if report is None and transition_report is None:
-        return "**Not scanned.** No geometry diagnostic evidence is available."
+        return "Choose what the area must cover, then select **Check area**."
     certification = slice_diagnostic_certification(report, transition_report)
     counts = certification["counts"]
     coverage_complete = certification["coverage_complete"]
@@ -1677,12 +1697,40 @@ def investigation_header_text(snapshot, *, running=False, stale=False) -> str:
     return text
 
 
-def investigation_summary_text(snapshot) -> str:
-    """Explain the shared verdict without exposing backend record counts."""
+def investigation_presentation_state(snapshot, *, running=False,
+                                     stale=False) -> str:
+    """Return the visual state for the geometry-check workspace."""
+    if running:
+        return "running"
+    if stale:
+        return "stale"
     if snapshot is None:
-        return "**Not checked.** No geometry evidence is available."
+        return "idle"
+    return {
+        "problems_found": "problem",
+        "conflict": "problem",
+        "incomplete": "review",
+        "verified_clear": "clear",
+    }.get(snapshot.verdict.state, "review")
+
+
+def investigation_summary_text(snapshot) -> str:
+    """Explain coverage below the headline without repeating the verdict."""
+    if snapshot is None:
+        return "Choose what the area must cover, then select **Check area**."
     verdict = snapshot.verdict
-    lines = ["**{}**".format(verdict.headline)]
+    if verdict.fully_checked:
+        lines = ["The selected area was fully checked."]
+    elif verdict.confirmed_categories:
+        lines = [
+            "The findings are confirmed, but some of the selected area "
+            "remains unchecked or unresolved."
+        ]
+    else:
+        lines = [
+            "No problems have been confirmed, but some of the selected area "
+            "remains unchecked or unresolved."
+        ]
     labels = {
         "gap": "Gaps",
         "overlap": "Overlaps",
@@ -1698,6 +1746,43 @@ def investigation_summary_text(snapshot) -> str:
     if not snapshot.detail_available:
         lines.append("Some retained drawing details are unavailable.")
     return "  \n".join(lines)
+
+
+def native_evidence_locations(evidence):
+    """Attach supporting samples to their verified convex region, never bridge regions."""
+    regions = [item for item in evidence
+               if item.scope == "area" and item.strength == "confirmed" and item.bounds]
+    groups = {item.evidence_id: [item] for item in regions}
+    region_index = {}
+    for region in regions:
+        region_index.setdefault(
+            (region.page_index, region.kind, region.owner_cell_ids), []).append(region)
+
+    def contains(region, point):
+        u, v = point
+        lo_u, hi_u, lo_v, hi_v = region.bounds
+        if not (lo_u <= u <= hi_u and lo_v <= v <= hi_v):
+            return False
+        polygon = region.polygon_uv
+        if not polygon:
+            return True  # Native regions without a polygon use their rectangular bounds.
+        crosses = [(b[0] - a[0]) * (v - a[1]) - (b[1] - a[1]) * (u - a[0])
+                   for a, b in zip(polygon, polygon[1:] + polygon[:1])]
+        return all(value >= 0 for value in crosses) or all(value <= 0 for value in crosses)
+
+    for item in evidence:
+        if item.evidence_id in groups:
+            continue
+        points = [point for point in (item.uv, item.uv_start, item.uv_end) if point is not None]
+        candidates = region_index.get((item.page_index, item.kind, item.owner_cell_ids), ())
+        owner = next((region for region in candidates
+                      if item.scope in ("point", "boundary") and item.radius is None and points and
+                      all(contains(region, point) for point in points)), None)
+        if owner is not None:
+            groups[owner.evidence_id].append(item)
+        else:
+            groups[item.evidence_id] = [item]
+    return tuple(tuple(group) for group in groups.values())
 
 
 def diagnostic_result_catalog(report, transition_report, *, finding_filter="All",
@@ -1785,26 +1870,27 @@ def diagnostic_result_catalog(report, transition_report, *, finding_filter="All"
         tuple(item for item in investigation_snapshot.evidence
               if item.source == "native_slice")
         if investigation_snapshot is not None else ())
-    for kind in ("gap", "overlap", "unresolved", "problem"):
-        records = tuple(item for item in native_evidence
-                        if item.kind == kind and
-                        (item.strength == "confirmed" or kind == "unresolved"))
+    for records in native_evidence_locations(native_evidence):
+        item = records[0]
+        kind = item.kind
         display_kind = kind if kind in ("gap", "overlap") else "unresolved"
-        if not records or not diagnostic_filter_matches(
+        if (item.strength != "confirmed" and kind != "unresolved") or not diagnostic_filter_matches(
                 display_kind, finding_filter):
             continue
-        cells = tuple(sorted({cell for item in records
-                              for cell in item.owner_cell_ids}))
-        context_cells = tuple(sorted({cell for item in records
-                                      for cell in item.context_cell_ids}))
+        cells = tuple(sorted({cell for record in records for cell in record.owner_cell_ids}))
+        context_cells = tuple(sorted({cell for record in records for cell in record.context_cell_ids}))
         title = {
             "gap": "Gap · uncovered space",
             "overlap": "Overlap · multiple cells own space",
             "unresolved": "Needs review · area not fully classified",
             "problem": "Geometry problem · retained native evidence",
         }[kind]
-        location_text = ("1 verified location" if len(records) == 1 else
-                         "{} related evidence locations".format(len(records)))
+        point = item.uv or item.uv_start
+        if point is None and item.bounds is not None:
+            point = ((item.bounds[0] + item.bounds[1]) / 2,
+                     (item.bounds[2] + item.bounds[3]) / 2)
+        location_text = ("U {:.5g}, V {:.5g}".format(*point) if point else
+                         "location unavailable")
         relationship = ""
         if kind == "overlap" and cells:
             relationship = " · cells {}".format(
@@ -1813,13 +1899,13 @@ def diagnostic_result_catalog(report, transition_report, *, finding_filter="All"
             relationship = " · near cells {}".format(
                 "/".join(str(cell) for cell in context_cells))
         rows.append({
-            "source": "native", "index": kind, "kind": display_kind,
-            "complete": all(item.strength == "confirmed" for item in records),
+            "source": "native", "index": item.evidence_id, "kind": display_kind,
+            "complete": item.strength == "confirmed",
             "universe_id": -1,
             "cell_ids": tuple(sorted(set(cells + context_cells))),
-            "witness_count": len(records), "indices": (kind,),
-            "evidence_group_count": len(records),
-            "record_count": sum(item.record_count for item in records),
+            "witness_count": len(records), "indices": tuple(record.evidence_id for record in records),
+            "evidence_group_count": 1,
+            "record_count": sum(record.record_count for record in records),
             "coverage_pixel_count": 0,
             "label": "{}{} · {}".format(
                 title, relationship, location_text),
@@ -1863,19 +1949,23 @@ def diagnostic_result_catalog(report, transition_report, *, finding_filter="All"
 
 
 def _coverage_result_label(kind, universe, cells, component):
-    title = {"gap": "Gap", "overlap": "Overlap",
-             "transition": "Transition", "unresolved": "Unresolved"}[kind]
-    owners = "/".join("C{}".format(value) for value in cells) or "no owner"
-    return "{} · U{} · {} · {} pixels".format(
-        title, universe if universe is not None else "?", owners,
-        int(component.get("pixel_count", 0)))
+    title = {"gap": "Gap · uncovered space",
+             "overlap": "Overlap",
+             "transition": "Boundary mismatch",
+             "unresolved": "Needs review"}[kind]
+    location = "universe U{}".format(
+        universe if universe is not None else "?")
+    if kind == "overlap" and cells:
+        owners = " and ".join("C{}".format(value) for value in cells)
+        return "{} · cells {} · {}".format(title, owners, location)
+    return "{} · {}".format(title, location)
 
 
 def _critical_result_label(kind, finding, count, evidence_groups=1):
     title = {"gap": "Gap", "overlap": "Overlap",
              "transition": diagnostic_display_label(finding.get(
                  "subtype", finding.get("kind", "unexpected_transition"))),
-             "unresolved": "Unresolved"}[kind]
+             "unresolved": "Needs review"}[kind]
     current = finding.get("current_cell_id", "?")
     after = finding.get("after_cell_id")
     owners = tuple(finding.get("owner_cell_ids", ()) or ())
@@ -1892,11 +1982,8 @@ def _critical_result_label(kind, finding, count, evidence_groups=1):
     else:
         relationship = "after C{} at S{} · ownership unknown".format(
             current, surface)
-    support = "{} sample{}".format(count, "s" if count != 1 else "")
-    if evidence_groups > 1:
-        support += " in {} evidence groups".format(evidence_groups)
-    return "{} · {} · U{} · {}".format(
-        title, relationship, finding.get("universe_id", "?"), support)
+    return "{} · {} · universe U{}".format(
+        title, relationship, finding.get("universe_id", "?"))
 
 
 def diagnostic_row_contains(row, selected):
@@ -1992,17 +2079,16 @@ def diagnostic_component_explanation_text(component) -> str:
             "confirmed"),
     })
     owners = tuple(component.get("owner_cell_ids", ()) or ())
-    status = "Needs verification" if kind == "unresolved" else "Confirmed"
-    title = {"gap": "gap", "overlap": "overlap",
-             "transition": "boundary mismatch",
-             "unresolved": "possible geometry issue"}[kind]
+    title = {"gap": "Gap confirmed", "overlap": "Overlap confirmed",
+             "transition": "Boundary mismatch confirmed",
+             "unresolved": "Needs review"}[kind]
     if kind == "overlap" and owners:
         explanation = "Cells {} claim the sampled region.".format(
             " and ".join("**C{}**".format(value) for value in owners))
     elif kind == "gap":
-        explanation = "No cell owns the sampled region inside the required domain."
+        explanation = "No cell covers this location inside the required area."
     else:
-        explanation = "The sampled region needs a more focused check before it can be classified."
+        explanation = "The check could not determine whether this location contains an error."
     representative = component.get("representative", {}) or {}
     point = representative.get("point")
     location = ""
@@ -2010,8 +2096,8 @@ def diagnostic_component_explanation_text(component) -> str:
         location = "  \n**World location:** `({})`".format(
             ", ".join("{:.6g}".format(float(value)) for value in point))
     return (
-        "### {} {}\n\n{}  \n**Support:** {} sampled pixel(s){}"
-        .format(status, title, explanation,
+        "### {}\n\n{}  \n**Support:** {} sampled pixel(s){}"
+        .format(title, explanation,
                 int(component.get("pixel_count", 0)), location))
 
 
@@ -2021,11 +2107,12 @@ def critical_finding_explanation_text(finding) -> str:
         return "Select a finding to see what was detected and where."
     kind = diagnostic_finding_kind(finding)
     complete = bool(finding.get("complete", False)) and kind != "unresolved"
-    status = "Confirmed" if complete else "Needs verification"
-    title = {"gap": "gap", "overlap": "overlap",
+    title = {"gap": "Gap confirmed", "overlap": "Overlap confirmed",
              "transition": diagnostic_display_label(finding.get(
                  "subtype", finding.get("kind", "unexpected_transition"))),
-             "unresolved": "possible geometry issue"}[kind]
+             "unresolved": "Needs review"}[kind]
+    if kind == "transition" and complete:
+        title += " confirmed"
     current = finding.get("current_cell_id", "?")
     after = finding.get("after_cell_id")
     surface = finding.get(
@@ -2045,8 +2132,8 @@ def critical_finding_explanation_text(finding) -> str:
             current, surface)
     elif kind == "gap":
         explanation = (
-            "The probe leaves **C{}** across **S{}**, but no cell owns sample "
-            "**B** inside the declared required domain.".format(
+            "The probe leaves **C{}** across **S{}**, but no cell covers sample "
+            "**B** inside the required area.".format(
                 current, surface))
         relationship = "C{} → no owner across S{}".format(current, surface)
     elif kind == "transition" and after not in (None, -1):
@@ -2081,11 +2168,11 @@ def critical_finding_explanation_text(finding) -> str:
     matching = tuple(finding.get("matching_finding_indices", ()) or ())
     support = max(1, len(matching))
     return (
-        "### {} {}\n\n{}  \n**Boundary relationship:** {}  \n"
+        "### {}\n\n{}  \n**Boundary relationship:** {}  \n"
         "**Plot:** A = before · ★ = boundary · B = after  \n"
         "**Cell highlight:** source blue · retained after-side owners red"
         "  \n**Universe:** U{}  \n**Support:** {} retained sample(s){}{}"
-        .format(status, title, explanation, relationship,
+        .format(title, explanation, relationship,
                 finding.get("universe_id", "?"), support, location,
                 limit_text))
 

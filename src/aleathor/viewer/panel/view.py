@@ -149,7 +149,7 @@ class PanelBokehView:
                      "transition_diagnostic_report",
                      "diagnostic_finding_filter"])
         self._watch(self.vm, lambda _event: self.plot.apply_verified_slice_report(
-            self.vm.verified_slice_report), "verified_slice_report")
+            self.vm.verified_slice_report), ["verified_slice_report", "diagnostic_finding_filter"])
         # self.vm.param.watch(lambda event: self._set_catalog_detail(event.new), "catalog_detail_text")
         self._watch(self.vm, lambda _event: self.plot.sync_selection_markers(), "selection_revision")
         self._watch(self.vm, lambda _event: self.plot.sync_diagnostic_selection(),
@@ -194,7 +194,9 @@ class PanelBokehView:
             controls, css_classes=["aleathor-panel-rail"], width=290, min_width=0)
         status_row = pn.Row(self.status, sizing_mode="stretch_width", min_height=28)
         self.stage = pn.Column(
+            *([self.issues_header] if not self.compact else []),
             self.plot_pane, status_row,
+            *([self.issues_workspace] if not self.compact else []),
             css_classes=["aleathor-panel-stage"], sizing_mode="stretch_width", min_width=0)
         # Construct the fullscreen sizing chain before registering callbacks
         # so every browser transition can update the same scoped models.
@@ -225,7 +227,7 @@ requestAnimationFrame(() => requestAnimationFrame(() => {
         # nor a child competing with Bokeh inside the plot stage.
         objects = [topbar, self.main]
         if not self.compact:
-            objects.extend([self.selection_bar, self.issues_workspace])
+            objects.append(self.selection_bar)
         if self._capability_probe is not None:
             objects.append(self._capability_probe)
         self.root.objects = objects
