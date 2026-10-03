@@ -83,6 +83,37 @@ For a source build from an unpacked GitHub Release source archive:
 PORTABLE=0 python -m pip install --no-cache-dir .
 ```
 
+## Examples
+
+Start with **01** for the basics. For geometry errors, use **15** for the
+interactive viewer or **19** for plots and scripted checks.
+
+| Notebook | Focus |
+| --- | --- |
+| [01 · Getting started](examples/01_getting_started.ipynb) | Build, query, plot, and export a model |
+| [02 · Loading and querying](examples/02_loading_and_querying.ipynb) | Load MCNP models and inspect cells and materials |
+| [03 · Cell mutation](examples/03_cell_mutation.ipynb) | Edit cells, materials, and universe fills |
+| [04 · Visualization](examples/04_visualization.ipynb) | Slice plots, arbitrary planes, and ray paths |
+| [05 · Advanced features](examples/05_advanced.ipynb) | Volumes, mixtures, void generation, and simplification |
+| [06 · Nuclear data](examples/06_nuclear_data.ipynb) | Inspect ACE tables and material response curves |
+| [07 · Jupyter viewer](examples/07_jupyter_viewer.ipynb) | Explore geometry in the interactive 2-D viewer |
+| [08 · Ray tracing](examples/08_trace_and_trace_many.ipynb) | Single and batched rays through nested geometry |
+| [09 · Ray-slice plots](examples/09_plot_ray_slice.ipynb) | Ray-based rendering and sampled diagnostics |
+| [12 · 3-D viewer and rendering](examples/12_render_3d.ipynb) | Camera controls, clipping, visibility filters, and PNG export |
+| [13 · Advanced ray coverage](examples/13_coverage_diagnostics.ipynb) | Ownership along sampled rays and required-domain policies |
+| [14 · Filtering](examples/14_filtering.ipynb) | Select cells by properties and predicates |
+| [15 · Interactive geometry checks](examples/15_jupyter_geometry_diagnostics.ipynb) | Check an area, navigate error locations, and inspect evidence |
+| [16 · Lost-particle analysis](examples/16_lost_particle_analysis.ipynb) | Parse and investigate MCNP lost-particle reports |
+| [17 · Neutron-to-photon response](examples/17_neutron_to_photon_response.ipynb) | Photon sources under prescribed fluxes and source attribution |
+| [18 · Material response rates](examples/18_engineering_and_detector_analysis.ipynb) | Apply a local neutron flux to a cell's material; no detector calculation |
+| [19 · Verified slice errors](examples/19_verified_slice_geometry_errors.ipynb) | `model.plot(errors=True)`, bounded scans, and classification evidence |
+
+Install `.[notebook]` to run the notebook viewers. Notebooks **06**, **17**, and
+**18** use optional external nuclear data and skip those sections when no
+xsdir is configured. See the [examples guide](examples/README.md) for data
+settings, execution instructions, and distributed examples, or the
+[cheatsheet](examples/cheatsheet.py) for a compact API reference.
+
 ## Quick Start
 
 ```python

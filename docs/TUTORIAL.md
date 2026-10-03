@@ -586,15 +586,18 @@ For runnable, end-to-end examples, see `examples/` in the repository:
 - `examples/02_loading_and_querying.ipynb` — load an MCNP input and inspect cells.
 - `examples/03_cell_mutation.ipynb` — mutation, FILLs, and a density parameter study via ray tracing.
 - `examples/04_visualization.ipynb` — slices, multi-view, arbitrary planes, and ray-path bar charts (`trace.plot()`).
-- `examples/05_advanced.ipynb` — surface gallery, volume estimation, mixtures, sub-region extraction, void generation, validation, and backend configuration.
+- `examples/05_advanced.ipynb` — surfaces, enclosed volume estimation, mixtures, void generation, proof-assisted simplification, and backend configuration.
 - `examples/06_nuclear_data.ipynb` — optional ACE-backed pointwise and macroscopic cross sections.
 - `examples/07_jupyter_viewer.ipynb` — self-contained interactive Panel/Bokeh slice viewer.
 - `examples/08_trace_and_trace_many.ipynb` — hierarchical single and batched ray tracing.
 - `examples/09_plot_ray_slice.ipynb` — ray-traced slices and diagnostic overlays.
-- `examples/12_render_3d.ipynb` — native CPU rendering and auxiliary image buffers.
-- `examples/13_coverage_diagnostics.ipynb` — lower-level exact ownership, ray coverage, and required-domain semantics.
+- `examples/12_render_3d.ipynb` — 3-D viewer controls, clipping, material/cell/density filters, auxiliary buffers, and PNG export.
+- `examples/13_coverage_diagnostics.ipynb` — advanced ownership along sampled rays and required-domain semantics; not exhaustive slice/model verification.
 - `examples/14_filtering.ipynb` — declarative cell filtering and collection helpers.
-- `examples/15_jupyter_geometry_diagnostics.ipynb` — recommended interactive pre-MCNP slice checking, full 2D verification, certification, and checkpoints.
+- `examples/15_jupyter_geometry_diagnostics.ipynb` — interactive Geometry check, required-area policy, location navigation, and evidence export.
 - `examples/16_lost_particle_analysis.ipynb` — parse MCNP `outp` lost-particle records and diagnose them against a model.
-- `examples/cheatsheet.py` — the entire public API in one file as a quick reference.
-- `examples/README.md` — index of the above plus an OpenMC ↔ aleathor mapping table.
+- `examples/17_neutron_to_photon_response.ipynb` — optional ACE-backed photon responses, prescribed fluxes, and source attribution.
+- `examples/18_engineering_and_detector_analysis.ipynb` — cell material responses and local rates under a prescribed flux; no detector transport.
+- `examples/19_verified_slice_geometry_errors.ipynb` — `model.plot(errors=True)`, native slice scans, and classification receipts.
+- `examples/cheatsheet.py` — selected public API workflows as a copy-paste reference.
+- `examples/README.md` — maintained-example index, learning paths, and execution instructions.

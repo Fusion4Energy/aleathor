@@ -31,6 +31,9 @@ MAINTAINED_NOTEBOOKS = (
     "14_filtering.ipynb",
     "15_jupyter_geometry_diagnostics.ipynb",
     "16_lost_particle_analysis.ipynb",
+    "17_neutron_to_photon_response.ipynb",
+    "18_engineering_and_detector_analysis.ipynb",
+    "19_verified_slice_geometry_errors.ipynb",
 )
 
 
@@ -127,7 +130,7 @@ def main() -> int:
         if args.execute and not current:
             current.extend(execute(path, args.timeout, args.kernel))
         status = "PASS" if not current else "FAIL"
-        print(f"{status} {path.relative_to(ROOT)}")
+        print(f"{status} {path.relative_to(ROOT)}", flush=True)
         errors.extend(current)
 
     for error in errors:

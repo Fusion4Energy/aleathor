@@ -4,14 +4,14 @@
 # SPDX-License-Identifier: EUPL-1.2
 
 """
-aleathor cheatsheet — the public API in one file.
+aleathor cheatsheet — selected public API workflows.
 
 Audience: MCNP/OpenMC users who already know CSG. This file is a
 copy-paste reference, not a tutorial. Each section is independent;
 run a single block to see it work.
 
 The guided learning path is in 01..06_*.ipynb. See README.md for the
-order and OpenMC ↔ aleathor mapping.
+current notebook index and learning paths.
 """
 
 import aleathor as ath
@@ -103,6 +103,9 @@ trace.path_length(material=1)          # total path in material 1
 # 6. Plot
 # -----------------------------------------------------------------------------
 # model.plot(axis="z", value=0, bounds=(-1, 1, -1, 1))
+# model.plot(axis="z", value=0, bounds=(-0.6, 0.6, -0.6, 0.6), errors=True)
+# errors=True requires cell coverage inside these bounds and draws confirmed
+# error boundaries as red dotted lines. It does not certify the 3-D model.
 # model.plot(axis="z", value=0, bounds=(-1, 1, -1, 1),
 #            color_by="material", show_legend=True)
 # model.plot_views(bounds=(-1, 1, -1, 1, -1, 1), save="views.png")

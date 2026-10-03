@@ -97,6 +97,21 @@ jobs:
           python -c "import aleathor, pyalea; print(pyalea._alea.__file__); assert aleathor.HAS_NATIVE"
           pytest tests -v
 
+  test-notebooks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Install notebook dependencies
+        run: pip install -e ".[test,notebook]"
+      - name: Validate and execute maintained examples
+        # ACE-dependent sections explicitly skip without a local xsdir.
+        run: python scripts/check_notebook_examples.py --execute --timeout 180
+
   test-macos:
     runs-on: macos-latest
     steps:
