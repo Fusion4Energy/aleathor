@@ -28,7 +28,7 @@ aleathor is in alpha. The codebase is usable, but the public API is still being 
 
 - OpenMC and Serpent conversion paths need broader real-world validation.
 - Overlap detection is sampling-based unless you use grid-level checks on a selected slice.
-- `Cell.estimate_volume()` is a deterministic, universe-local interval-octree
+- `Cell.estimate_volume()` is a deterministic, universe-local adaptive interval
   estimate with explicit lower/upper bounds and an unresolved-volume receipt.
   Stochastic physical-placement estimates are separate analysis operations and
   report their sampling uncertainty.

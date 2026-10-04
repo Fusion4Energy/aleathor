@@ -1512,10 +1512,13 @@ cell.expr(style: str = "mcnp") -> str  # Get CSG expression string ("mcnp" or "o
 cell.estimate_volume(
     method: str = "octree",
     *,
+    split_strategy: str = "adaptive",
+    max_evaluations: int = 16000000,
+    max_memory_bytes: int = 67108864,
     bounds: tuple[float, float, float, float, float, float] | None = None,
     relative_tolerance: float = 1e-3,
     absolute_tolerance: float = 0.0,
-    max_depth: int = 10,
+    max_depth: int = 14,
     min_size: float = 0.0,
     samples_per_axis: int = 2,
     workers: int = 0,
@@ -1566,6 +1569,53 @@ cell, or when adaptive search isolated an envelope without proving global
 boundedness. This cell-local
 quantity is distinct from `model.analysis.estimate_volumes()`, which estimates
 each concrete placement in the global filled/lattice hierarchy.
+
+Subdivision uses a deterministic queue of unresolved boxes and bounded batches.
+`split_strategy="adaptive"` selects useful axes from locally unresolved CSG
+boundaries and measured interval tightening. For an aligned cylinder bounded by
+end planes, it can refine its cross-section without repeating work along its
+length. `"octree"` splits all three axes, and `"longest_axis"` splits one longest
+eligible edge. `method="octree"` remains the compatibility name for this interval
+integration family; the returned `split_strategy` identifies the subdivision.
+The default strategy is now adaptive and the default `max_depth` increased from
+10 to 14. Existing explicit depth values retain their meaning as maximum
+halvings per axis. `stats["deepest_level"]` records actual subdivision operations
+along the deepest path; `stats["max_axis_depth"]` reports the deepest halvings
+for X, Y, and Z separately.
+
+`max_evaluations` limits integration interval evaluations, including speculative
+axis probes. `max_memory_bytes` limits explicit integration queue and batch
+allocations; its minimum is 1024 bytes. These limits exclude geometry storage,
+bounds discovery, and the parallel backend's thread stacks. Point samples are
+not charged as interval evaluations. The separate parallel scratch option
+controls worker selection. `stats["peak_memory_bytes"]` is allocated integration
+storage, not process resident memory. Exhaustion retains every pending box in
+the returned bounds. `evaluation_limit_reached` and `memory_limit_reached`
+identify the resource that stopped refinement. Statistics count unresolved
+leaves stopped by depth, minimum size, or midpoint precision separately; several
+conditions can apply.
+
+For adaptive and longest-axis subdivision, `min_size` prevents splitting an
+edge at or below that size while permitting other eligible axes to refine.
+Conventional octree subdivision retains the existing shortest-edge stopping
+rule. Split priorities and accumulation order do not depend on worker count.
+Sampling is delayed until terminal leaves or until it can affect a stopping
+decision; every convergence decision uses the sampled estimate.
+
+`relative_uncertainty` is the full bound width divided by the estimated volume,
+not a symmetric plus-or-minus error or statistical confidence interval. More
+samples can improve the estimate but do not narrow these interval bounds.
+Convergence requires `unresolved_volume <= max(absolute_tolerance,
+relative_tolerance * abs(volume))`. Tight tolerances can still exhaust resources,
+especially for thin shells. Check `converged` before treating the requested
+tolerance as achieved. These bounds use the engine's floating-point interval
+calculations; they are not a formal proof of outward rounding at every step.
+
+```python
+result = cell.estimate_volume(max_depth=14, max_evaluations=2_000_000)
+print(result.lower_bound, result.upper_bound, result.converged)
+print(result.evaluation_limit_reached, result.memory_limit_reached)
+```
 
 `simplify()` is an exact, proof-assisted operation on the cell definition in
 its own universe. Spatial sign patterns propose cheaper associative union or

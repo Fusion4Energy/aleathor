@@ -762,6 +762,139 @@ class TestCellVolumeEstimation:
             cell.estimate_volume(**kwargs)
 
 
+    @pytest.mark.parametrize("strategy", ["octree", "longest_axis", "adaptive"])
+    def test_partial_work_budgets_preserve_partition_and_worker_determinism(self, strategy):
+        import aleathor as ath
+
+        model = ath.Model()
+        cell = model.add_cell(-ath.Sphere(0, 0, 0, radius=1), material=0)
+        exact = 4 * math.pi / 3
+        previous = None
+        for budget in (1, 200, 2000, 20000):
+            serial = cell.estimate_volume(split_strategy=strategy, max_depth=14,
+                relative_tolerance=0, max_evaluations=budget, workers=1)
+            parallel = cell.estimate_volume(split_strategy=strategy, max_depth=14,
+                relative_tolerance=0, max_evaluations=budget, workers=4)
+            assert serial.lower_bound <= exact <= serial.upper_bound
+            assert serial.lower_bound <= serial.volume <= serial.upper_bound
+            assert serial.unresolved_volume == pytest.approx(serial.upper_bound - serial.lower_bound)
+            assert serial.stats['interval_evaluations'] <= budget
+            assert serial.stats['total_nodes'] <= serial.stats['interval_evaluations']
+            assert serial.evaluation_limit_reached
+            assert serial.resource_limit_reached
+            assert (serial.volume, serial.lower_bound, serial.upper_bound) == (
+                parallel.volume, parallel.lower_bound, parallel.upper_bound)
+            assert serial.stats['axis_splits'] == parallel.stats['axis_splits']
+            if previous:
+                assert serial.lower_bound >= previous.lower_bound
+                assert serial.upper_bound <= previous.upper_bound
+            previous = serial
+
+    @pytest.mark.parametrize("memory", [1024, 4096, 65536])
+    def test_memory_exhaustion_retains_all_pending_volume(self, memory):
+        import aleathor as ath
+
+        model = ath.Model()
+        cell = model.add_cell(-ath.Sphere(0, 0, 0, radius=1), material=0)
+        result = cell.estimate_volume(max_memory_bytes=memory, relative_tolerance=0)
+        assert result.lower_bound <= 4 * math.pi / 3 <= result.upper_bound
+        assert result.memory_limit_reached
+        assert result.resource_limit_reached
+        assert not result.converged
+        assert result.stats['peak_memory_bytes'] <= memory
+        assert result.unresolved_volume == pytest.approx(result.upper_bound - result.lower_bound)
+
+    def test_adaptive_cylinder_resolves_cross_section_without_axial_splits(self):
+        import aleathor as ath
+
+        model = ath.Model()
+        cell = model.add_cell(-ath.ZCylinder(0, 0, 1) & +ath.ZPlane(0) & -ath.ZPlane(200), material=0)
+        result = cell.estimate_volume(max_depth=14, max_evaluations=300000, workers=2)
+        assert result.lower_bound <= 200 * math.pi <= result.upper_bound
+        assert result.converged
+        assert result.relative_uncertainty <= 1e-3
+        assert result.stats['axis_splits'][2] == 0
+        assert result.stats['max_axis_depth'][2] == 0
+        assert not result.resource_limit_reached
+        shallow = cell.estimate_volume(max_depth=4, relative_tolerance=0)
+        assert shallow.stats['max_depth_reached'] > 0
+        assert shallow.stats['axis_splits'][2] == 0
+        assert not shallow.resource_limit_reached
+
+    def test_min_size_allows_remaining_eligible_axes(self):
+        import aleathor as ath
+
+        model = ath.Model()
+        cell = model.add_cell(-ath.ZCylinder(0, 0, 1) & +ath.ZPlane(0) & -ath.ZPlane(.001), material=0)
+        adaptive = cell.estimate_volume(min_size=.01, max_depth=14, relative_tolerance=0)
+        octree = cell.estimate_volume(split_strategy="octree", min_size=.01, relative_tolerance=0)
+        assert adaptive.unresolved_volume < octree.unresolved_volume
+        assert adaptive.stats['min_size_reached'] > 0
+        assert adaptive.lower_bound <= .001 * math.pi <= adaptive.upper_bound
+        assert octree.stats['total_nodes'] == 1
+
+    @pytest.mark.parametrize("strategy", ["octree", "longest_axis", "adaptive"])
+    def test_clipped_and_disconnected_cells_remain_enclosed(self, strategy):
+        import aleathor as ath
+
+        model = ath.Model()
+        region = -ath.Sphere(-2, 0, 0, radius=1) | -ath.Sphere(2, 0, 0, radius=1)
+        cell = model.add_cell(region, material=0)
+        result = cell.estimate_volume(split_strategy=strategy, max_evaluations=30000,
+                                     bounds=(-5, 5, -3, 3, -2, 2))
+        assert result.lower_bound <= 8 * math.pi / 3 <= result.upper_bound
+        clipped = cell.estimate_volume(split_strategy=strategy, max_evaluations=30000,
+                                      bounds=(-2, 2, -1, 1, -1, 1))
+        assert clipped.lower_bound <= 4 * math.pi / 3 <= clipped.upper_bound
+        assert not clipped.complete_cell_domain
+
+    @pytest.mark.parametrize("scale,offset", [(0.001, 0), (1, 1000), (1000, -10000)])
+    def test_translated_scaled_sphere_enclosure(self, scale, offset):
+        import aleathor as ath
+
+        model = ath.Model()
+        cell = model.add_cell(-ath.Sphere(offset, offset, offset, radius=scale), material=0)
+        result = cell.estimate_volume(max_evaluations=30000)
+        assert result.lower_bound <= 4 * math.pi / 3 * scale**3 <= result.upper_bound
+
+    @pytest.mark.parametrize("region,exact", [
+        ("rcc", math.pi * math.sqrt(29)),
+        ("trc", math.pi * math.sqrt(29) * (1 + .5 + .25) / 3),
+        ("rec", math.pi * 2 * .5 * 3),
+        ("rhp", 2 * math.sqrt(3) * 3),
+    ])
+    def test_macrobodies_enclose_actual_solid_volume(self, region, exact):
+        import aleathor as ath
+
+        shapes = {
+            "rcc": ath.RCC(0, 0, 0, 2, 3, 4, 1),
+            "trc": ath.TRC(0, 0, 0, 2, 3, 4, 1, .5),
+            "rec": ath.REC(0, 0, 0, 0, 0, 3, 2, 0, 0, 0, .5, 0),
+            "rhp": ath.RHP(0, 0, 0, 0, 0, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0),
+        }
+        model = ath.Model()
+        cell = model.add_cell(-shapes[region], material=0)
+        result = cell.estimate_volume(max_evaluations=50000)
+        assert result.lower_bound <= exact <= result.upper_bound
+
+    @pytest.mark.parametrize("kwargs,error", [
+        ({"split_strategy": "random"}, ValueError),
+        ({"max_evaluations": 0}, ValueError),
+        ({"max_evaluations": True}, TypeError),
+        ({"max_evaluations": 2**64}, ValueError),
+        ({"max_memory_bytes": 1000}, ValueError),
+        ({"max_memory_bytes": 1.5}, TypeError),
+        ({"max_depth": 2**31}, ValueError),
+    ])
+    def test_refinement_option_validation(self, kwargs, error):
+        import aleathor as ath
+
+        model = ath.Model()
+        cell = model.add_cell(-ath.Sphere(0, 0, 0, radius=1), material=0)
+        with pytest.raises(error):
+            cell.estimate_volume(**kwargs)
+
+
 class TestCellProofSimplification:
     def test_dry_run_is_read_only_and_apply_updates_the_cell_view(self):
         import aleathor as ath

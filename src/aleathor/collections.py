@@ -30,7 +30,7 @@ except ImportError:
 
 @dataclass(frozen=True)
 class CellVolumeEstimate:
-    """Deterministic octree estimate of one cell's universe-local volume."""
+    """Deterministic interval estimate of one cell's universe-local volume."""
 
     cell_id: int
     universe_id: int
@@ -48,7 +48,10 @@ class CellVolumeEstimate:
     bounds_search_expansions: int
     requested_workers: int
     actual_workers: int
-    stats: Dict[str, int]
+    stats: Dict[str, Any]
+    split_strategy: str = "adaptive"
+    evaluation_limit_reached: bool = False
+    memory_limit_reached: bool = False
 
 
 @dataclass(frozen=True)
@@ -480,10 +483,13 @@ class Cell:
         self,
         method: str = "octree",
         *,
+        split_strategy: str = "adaptive",
+        max_evaluations: int = 16_000_000,
+        max_memory_bytes: int = 64 * 1024 * 1024,
         bounds: Optional[Tuple[float, float, float, float, float, float]] = None,
         relative_tolerance: float = 1e-3,
         absolute_tolerance: float = 0.0,
-        max_depth: int = 10,
+        max_depth: int = 14,
         min_size: float = 0.0,
         samples_per_axis: int = 2,
         workers: int = 0,
@@ -494,9 +500,17 @@ class Cell:
         ``bounds`` is optional. When supplied it is the universe-local
         integration domain and the returned volume is clipped to that box.
         Without it, finite cell bounds are used or discovered automatically.
+        ``split_strategy`` selects adaptive interval-based axes, conventional
+        octree subdivision, or binary longest-axis subdivision. ``max_depth``
+        bounds the number of halvings per axis. ``max_evaluations`` counts
+        classified boxes and speculative axis probes; ``max_memory_bytes``
+        bounds explicit integration queue and batch storage.
         """
         if method != "octree":
             raise ValueError("method must be 'octree'")
+
+        if split_strategy not in ("adaptive", "octree", "longest_axis"):
+            raise ValueError("split_strategy must be 'adaptive', 'octree', or 'longest_axis'")
 
         def real_number(name: str, value: Any) -> float:
             if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -519,12 +533,20 @@ class Cell:
                 raise ValueError(f"{name} must be non-negative")
             return value
 
+        max_evaluations = nonnegative_integer("max_evaluations", max_evaluations)
+        max_memory_bytes = nonnegative_integer("max_memory_bytes", max_memory_bytes)
+        if not 1 <= max_evaluations <= 2**64 - 1:
+            raise ValueError("max_evaluations must be between 1 and 2**64 - 1")
+        if not 1024 <= max_memory_bytes <= 2**64 - 1:
+            raise ValueError("max_memory_bytes must be between 1024 and 2**64 - 1")
         relative_tolerance = nonnegative_number(
             "relative_tolerance", relative_tolerance)
         absolute_tolerance = nonnegative_number(
             "absolute_tolerance", absolute_tolerance)
         min_size = nonnegative_number("min_size", min_size)
         max_depth = nonnegative_integer("max_depth", max_depth)
+        if max_depth > (2**31 - 1) // 3:
+            raise ValueError("max_depth must be at most 715827882")
         workers = nonnegative_integer("workers", workers)
         max_parallel_scratch_bytes = nonnegative_integer(
             "max_parallel_scratch_bytes", max_parallel_scratch_bytes)
@@ -557,6 +579,9 @@ class Cell:
         raw = self._model._sys.estimate_cell_volume(
             self._resolve_index(),
             bounds=normalized_bounds,
+            split_strategy=split_strategy,
+            max_evaluations=max_evaluations,
+            max_memory_bytes=max_memory_bytes,
             relative_tolerance=relative_tolerance,
             absolute_tolerance=absolute_tolerance,
             max_depth=max_depth,
@@ -583,6 +608,9 @@ class Cell:
             requested_workers=raw['requested_workers'],
             actual_workers=raw['actual_workers'],
             stats=dict(raw['stats']),
+            split_strategy=raw['split_strategy'],
+            evaluation_limit_reached=bool(raw['evaluation_limit_reached']),
+            memory_limit_reached=bool(raw['memory_limit_reached']),
         )
 
     def simplify(
