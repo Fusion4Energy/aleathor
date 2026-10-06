@@ -23,11 +23,9 @@ from .plot import BokehSlicePlot
 from .presentation import LEGEND_PAGE_SIZE, color_legend_view
 
 
-# The legend's controls plus one 50-ID page need more vertical room than the
-# former selection-only row. The list itself remains scrollable for narrower
-# viewports where wrapping produces additional rows.
-SELECTION_BAR_HEIGHT = 270
-SELECTION_CONTENT_HEIGHT = 265
+# Long inspection paths scroll within a bounded section; short selections
+# and small legends take only the space they need.
+SELECTION_CONTENT_MAX_HEIGHT = 220
 
 
 class PanelBokehView:
@@ -122,11 +120,14 @@ class PanelBokehView:
             sizing_mode="stretch_width", min_height=28)
         self.selection_text = pn.pane.Markdown(
             pn.bind(lambda value: value, self.vm.param.selection_text), sizing_mode="stretch_width", min_width=0,
+            margin=(2, 0), stylesheets=["p {margin: 0;}"],
             styles={"overflow-wrap": "anywhere"})
         self.collection_text = pn.pane.Markdown(
             pn.bind(lambda value: value, self.vm.param.collection_text), sizing_mode="stretch_width", min_width=0,
+            margin=(2, 0), stylesheets=["p {margin: 0;}"],
             styles={"overflow-wrap": "anywhere"})
-        self.legend_title = pn.pane.Markdown("**Color legend**", width=80)
+        self.legend_title = pn.pane.Markdown(
+            "**Color legend**", width=80, margin=(2, 0), stylesheets=["p {margin: 0;}"])
         self.legend_content = pn.pane.HTML(sizing_mode="stretch_width", min_width=0)
         self.legend_search = pn.widgets.TextInput(label="Exact ID", placeholder="Find visible ID", width=145)
         self.legend_previous = pn.widgets.Button(label="Previous", width=82)
@@ -172,9 +173,9 @@ class PanelBokehView:
         selection_content = pn.Column(
             self.selection_text, self.collection_text,
             css_classes=["aleathor-panel-selection-content"],
-            height=SELECTION_CONTENT_HEIGHT, min_width=0)
+            max_height=SELECTION_CONTENT_MAX_HEIGHT, min_width=0, margin=0)
         selection_column = pn.Column(
-            pn.pane.Markdown("**Selection**"), selection_content,
+            pn.pane.Markdown("**Selection**", margin=(2, 0), stylesheets=["p {margin: 0;}"]), selection_content,
             css_classes=["aleathor-panel-feedback-column", "aleathor-panel-selection-column"],
             styles={"flex": "0 1 30%"}, sizing_mode="stretch_width", min_width=0)
         legend_column = pn.Column(
@@ -185,7 +186,7 @@ class PanelBokehView:
         self.selection_bar = pn.Row(
             selection_column, legend_column,
             css_classes=["aleathor-panel-selection", "aleathor-panel-feedback-row"],
-            sizing_mode="stretch_width", height=SELECTION_BAR_HEIGHT, min_width=0)
+            sizing_mode="stretch_width", min_width=0)
         self._update_color_legend(self.vm.render_result)
         # catalog_detail = pn.Row(
         #     pn.pane.Markdown("**Details**", width=80), self.catalog_detail,
@@ -194,9 +195,7 @@ class PanelBokehView:
             controls, css_classes=["aleathor-panel-rail"], width=290, min_width=0)
         status_row = pn.Row(self.status, sizing_mode="stretch_width", min_height=28)
         self.stage = pn.Column(
-            *([self.issues_header] if not self.compact else []),
             self.plot_pane, status_row,
-            *([self.issues_workspace] if not self.compact else []),
             css_classes=["aleathor-panel-stage"], sizing_mode="stretch_width", min_width=0)
         # Construct the fullscreen sizing chain before registering callbacks
         # so every browser transition can update the same scoped models.
@@ -227,7 +226,8 @@ requestAnimationFrame(() => requestAnimationFrame(() => {
         # nor a child competing with Bokeh inside the plot stage.
         objects = [topbar, self.main]
         if not self.compact:
-            objects.append(self.selection_bar)
+            objects.extend([
+                self.selection_bar, self.issues_header, self.issues_workspace])
         if self._capability_probe is not None:
             objects.append(self._capability_probe)
         self.root.objects = objects
@@ -460,7 +460,7 @@ if (root && !root.dataset.aleathorFullscreenListener) {
         self.legend_title.object = "**{}**".format(state["title"])
         self.legend_content.object = state["html"]
         categorical = state["kind"] == "categorical"
-        self.legend_controls.visible = categorical
+        self.legend_controls.visible = bool(categorical and (state["total"] > 12 or self.legend_search.value))
         if categorical:
             self.legend_previous.disabled = state["page"] <= 0
             self.legend_next.disabled = state["page"] >= state["pages"] - 1

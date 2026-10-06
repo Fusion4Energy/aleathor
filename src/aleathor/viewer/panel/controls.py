@@ -305,11 +305,7 @@ class SliceControls:
         verify_area = pn.widgets.Button(
             label="Recheck neighborhood", disabled=True)
         undo_remove = pn.widgets.Button(label="Undo remove", disabled=True)
-        focus_first = pn.widgets.Button(
-            label="Show first finding", disabled=True)
         cancel = pn.widgets.Button(label="Cancel", width=72, disabled=True)
-        previous = pn.widgets.Button(label="Previous", width=86, disabled=True)
-        next_result = pn.widgets.Button(label="Next", width=64, disabled=True)
         location_position = pn.pane.Markdown(min_width=110)
         sample_previous = pn.widgets.Button(label="Previous sample", width=120,
                                             disabled=True)
@@ -335,17 +331,14 @@ class SliceControls:
             label="Load arrangement checkpoint")
         save_workspace = pn.widgets.Button(label="Save investigation")
         load_workspace = pn.widgets.Button(label="Load investigation")
-        expanded = pn.widgets.Toggle(label="More", value=False, width=75)
+        expanded = pn.widgets.Toggle(label="Check settings", value=False, width=125)
         show_on_plot = pn.widgets.Toggle(
-            label="Show on plot", value=vm.diagnostic_overlays_visible,
-            width=105, color="default")
+            label="Show error boundaries", value=vm.diagnostic_overlays_visible,
+            width=160, color="default")
         show_all_evidence = pn.widgets.Toggle(
             label="Advanced details", value=vm.diagnostic_advanced_visible,
             width=125,
             color="default")
-        show_unchecked = pn.widgets.Toggle(
-            label="Show unchecked areas", value=vm.diagnostic_unchecked_visible,
-            width=155, color="default")
         header_status = pn.pane.Markdown(
             investigation_header_text(
                 vm.investigation_snapshot,
@@ -378,9 +371,6 @@ class SliceControls:
 
         self._watch(quality, update_quality_model, "value")
         self._watch(vm, update_quality_widget, "diagnostic_quality")
-        summary = pn.pane.Markdown(
-            vm.diagnostic_summary_text, sizing_mode="stretch_width",
-            css_classes=["aleathor-diagnostic-summary"])
         detail = pn.pane.Markdown(vm.diagnostic_detail_text, sizing_mode="stretch_width")
         followup_text = pn.pane.Markdown(
             vm.diagnostic_followup_text, sizing_mode="stretch_width")
@@ -444,9 +434,9 @@ if (navigator.clipboard && window.isSecureContext) {
         legacy_limits = pn.Column()
         native_settings = pn.Column()
         domain_fields = pn.Column()
-        results_header = pn.pane.Markdown("No diagnostic results.")
+        results_header = pn.pane.Markdown(visible=False)
         results = pn.Column(
-            sizing_mode="stretch_width",
+            sizing_mode="stretch_width", max_height=240, scroll=True, margin=0,
             css_classes=["aleathor-issues-list"])
         result_buttons = {}
         page_state = {"index": 0, "rows": []}
@@ -508,8 +498,6 @@ if (navigator.clipboard && window.isSecureContext) {
             lambda _event: vm.export_diagnostic_workspace())
         load_workspace.on_click(
             lambda _event: vm.load_diagnostic_workspace())
-        self._watch(vm, lambda event: setattr(summary, "object", event.new),
-                    "diagnostic_summary_text")
         self._watch(vm, lambda event: setattr(detail, "object", event.new),
                     "diagnostic_detail_text")
         self._watch(vm, lambda event: setattr(followup_text, "object", event.new),
@@ -545,6 +533,7 @@ if (navigator.clipboard && window.isSecureContext) {
             running = bool(
                 vm.diagnostic_running or vm.verified_slice_running or
                 vm.verified_slice_page_running)
+            header_status.visible = bool(not page_state["rows"] or running or vm.diagnostic_stale)
             header_status.object = investigation_header_text(
                 vm.investigation_snapshot,
                 running=running,
@@ -555,22 +544,11 @@ if (navigator.clipboard && window.isSecureContext) {
                 native_status != "No verified slice scan." and
                 (running or vm.verified_slice_report is None or
                  not vm.verified_slice_report.get("finished", False)))
-            if (not running and vm.verified_slice_report is not None and
-                    vm.verified_slice_report.get("finished", False) and
-                    not vm.verified_slice_report.get("scope_classified", False)):
-                progress_status.object = (
-                    "Some areas could not be fully checked. Select a Needs review "
-                    "location to inspect it, or check a smaller area.")
-                progress_status.visible = True
             tone = investigation_presentation_state(
                 vm.investigation_snapshot, running=running,
                 stale=vm.diagnostic_stale)
             header.css_classes = [
                 "aleathor-issues-header",
-                "aleathor-issues-state-{}".format(tone),
-            ]
-            summary.css_classes = [
-                "aleathor-diagnostic-summary",
                 "aleathor-issues-state-{}".format(tone),
             ]
             show_on_plot.disabled = bool(vm.diagnostic_stale)
@@ -619,8 +597,7 @@ if (navigator.clipboard && window.isSecureContext) {
         def update_expansion(event):
             body.visible = bool(event.new)
             workspace.visible = bool(event.new or page_state["rows"])
-            expanded.label = (
-                "Less" if event.new else "More")
+
 
         def update_overlay_visibility(event):
             vm.diagnostic_overlays_visible = bool(event.new)
@@ -630,14 +607,9 @@ if (navigator.clipboard && window.isSecureContext) {
             vm.diagnostic_advanced_visible = bool(event.new)
             self.view.plot.set_all_diagnostics_visible(bool(event.new))
 
-        def update_unchecked_visibility(event):
-            vm.diagnostic_unchecked_visible = bool(event.new)
-            self.view.plot.set_unchecked_areas_visible(bool(event.new))
-
         self._watch(expanded, update_expansion, "value")
         self._watch(show_on_plot, update_overlay_visibility, "value")
         self._watch(show_all_evidence, update_all_evidence_visibility, "value")
-        self._watch(show_unchecked, update_unchecked_visibility, "value")
 
         def update_selected_actions(_event=None):
             evidence_text.value = vm.diagnostic_selected_evidence_text
@@ -653,12 +625,9 @@ if (navigator.clipboard && window.isSecureContext) {
         update_selected_actions()
         def update_primary_action(_event=None):
             action = vm.investigation_primary_action()
-            run.label = action["label"]
+            run.label = "Check again" if action["label"] == "Run check again" else action["label"]
             run.disabled = action["disabled"]
-            run.color = (
-                "primary" if action["action"] in {
-                    "verify", "resume", "resume_native"}
-                else "warning")
+            run.color = "default"
             cancel.visible = bool(
                 vm.diagnostic_running and action["action"] == "running")
             native = (vm.verified_slice_report is not None or
@@ -769,14 +738,17 @@ if (navigator.clipboard && window.isSecureContext) {
             selected_index = next((index for index, row in enumerate(rows)
                                    if diagnostic_row_contains(row, selected)),
                                   None)
-            location_position.object = (
-                "Location **{} of {}**".format(selected_index + 1, len(rows))
-                if selected_index is not None else "**{} locations**".format(len(rows)))
-            previous.disabled = bool(
-                vm.diagnostic_stale or selected_index in (None, 0))
-            next_result.disabled = bool(
-                vm.diagnostic_stale or not rows or
-                (selected_index is not None and selected_index >= len(rows) - 1))
+            counts = {kind: sum(row["kind"] == kind for row in rows)
+                      for kind in ("gap", "overlap", "transition", "problem")}
+            finding_counts = " · ".join(
+                "{} {}{}".format(count, kind, "" if count == 1 else "s")
+                for kind, count in counts.items() if count)
+            location_position.object = "**{}**".format(finding_counts or "No findings")
+            location_position.visible = bool(rows)
+            header_status.visible = bool(
+                not rows or vm.diagnostic_stale or vm.diagnostic_running or
+                vm.verified_slice_running or vm.verified_slice_page_running)
+            finding_details.visible = selected_info.visible = selected_index is not None
             navigation = vm.diagnostic_sample_navigation()
             sample_status.object = navigation["label"]
             sample_status.visible = navigation["count"] > 1
@@ -797,15 +769,33 @@ if (navigator.clipboard && window.isSecureContext) {
             result_buttons.clear()
             objects = []
             for row in shown:
+                label = row["label"]
+                if row["source"] == "native":
+                    label = {"gap": "Gap — uncovered space", "overlap": "Overlap",
+                             "problem": "Geometry problem"}.get(row["kind"], label)
+                    if row["kind"] == "overlap" and row["cell_ids"]:
+                        label += " — cells " + ", ".join(map(str, row["cell_ids"]))
                 button = pn.widgets.Button(
-                    label=row["label"], sizing_mode="stretch_width",
-                    align="start", disabled=vm.diagnostic_stale)
+                    label=label, sizing_mode="stretch_width", margin=0,
+                    align="start", disabled=vm.diagnostic_stale,
+                    variant="outline",
+                    stylesheets=[".bk-btn {justify-content: flex-start; text-align: left;}"],
+                    css_classes=["aleathor-finding-select"])
                 button.on_click(lambda _event, source=row["source"],
                                 index=row["index"]:
                                 vm.select_diagnostic_result(
-                                    source, index, focus=True))
+                                    source, index, focus=False))
+                show = pn.widgets.Button(
+                    label="Show on plot", width=110, margin=0,
+                    disabled=vm.diagnostic_stale)
+                def show_finding(_event, source=row["source"], index=row["index"]):
+                    vm.diagnostic_overlays_visible = True
+                    show_on_plot.value = True
+                    vm.select_diagnostic_result(source, index, focus=True)
+                show.on_click(show_finding)
                 result_buttons[(row["source"], row["index"])] = (button, row)
-                objects.append(button)
+                objects.append(pn.Row(button, show, sizing_mode="stretch_width",
+                                      margin=0, css_classes=["aleathor-finding-row"]))
             results.objects = objects or [
                 pn.pane.Markdown(
                     "Run a check to find geometry errors." if vm.investigation_snapshot is None else
@@ -829,8 +819,6 @@ if (navigator.clipboard && window.isSecureContext) {
             compact_selection.visible = bool(rows)
             workspace.visible = bool(rows or expanded.value)
             page_state["rows"] = rows
-            focus_first.disabled = bool(
-                vm.diagnostic_stale or not rows)
             selected = (("coverage", vm.diagnostic_selected_component_index)
                         if vm.diagnostic_selected_component_index >= 0 else
                         ("critical", vm.diagnostic_selected_critical_index)
@@ -841,6 +829,7 @@ if (navigator.clipboard && window.isSecureContext) {
                                   None)
             if selected_index is not None:
                 page_state["index"] = selected_index // page_size
+            results_header.visible = bool(catalog["omitted"])
             if catalog["omitted"]:
                 results_header.object = (
                     "Showing **{} of {}** finding groups; **{}** more are "
@@ -852,48 +841,16 @@ if (navigator.clipboard && window.isSecureContext) {
                     "**{} location{}**".format(group_count, "" if group_count == 1 else "s"))
             render_result_page()
 
-        def select_relative(change):
-            rows = page_state["rows"]
-            if not rows:
-                return
-            selected = (("coverage", vm.diagnostic_selected_component_index)
-                        if vm.diagnostic_selected_component_index >= 0 else
-                        ("critical", vm.diagnostic_selected_critical_index)
-                        if vm.diagnostic_selected_critical_index >= 0 else
-                        ("native", vm.diagnostic_selected_native_kind))
-            current = next((index for index, row in enumerate(rows)
-                            if diagnostic_row_contains(row, selected)), -1)
-            target = min(max(current + change, 0), len(rows) - 1)
-            row = rows[target]
-            page_state["index"] = target // page_size
-            render_result_page()
-            vm.select_diagnostic_result(row["source"], row["index"], focus=True)
-
         def change_page(change):
             page_state["index"] = max(0, page_state["index"] + change)
             render_result_page()
 
-        previous.on_click(lambda _event: select_relative(-1))
-        next_result.on_click(lambda _event: select_relative(1))
         sample_previous.on_click(
             lambda _event: vm.select_relative_diagnostic_sample(-1))
         sample_next.on_click(
             lambda _event: vm.select_relative_diagnostic_sample(1))
         page_previous.on_click(lambda _event: change_page(-1))
         page_next.on_click(lambda _event: change_page(1))
-
-        def focus_first_result(_event=None):
-            catalog = diagnostic_result_catalog(
-                vm.diagnostic_report, vm.transition_diagnostic_report,
-                finding_filter=vm.diagnostic_finding_filter,
-                sort_by=vm.diagnostic_result_sort, maximum=1,
-                investigation_snapshot=vm.investigation_snapshot)
-            if catalog["rows"]:
-                row = catalog["rows"][0]
-                vm.select_diagnostic_result(
-                    row["source"], row["index"], focus=True)
-
-        focus_first.on_click(focus_first_result)
 
         self._watch(vm, update_results,
                     ["diagnostic_report", "transition_diagnostic_report",
@@ -1014,12 +971,6 @@ if (navigator.clipboard && window.isSecureContext) {
                            "Investigation JSON", self._watch),
             pn.Row(load_workspace, save_workspace),
         )
-        finding_key = pn.pane.HTML(
-            '<div class="aleathor-issues-key" aria-label="Finding symbols">'
-            '<span class="aleathor-key-overlap">◆ <b>Overlap</b></span>'
-            '<span class="aleathor-key-gap">× <b>Gap</b></span>'
-            '<span class="aleathor-key-review">? <b>Needs review</b></span>'
-            '</div>', sizing_mode="stretch_width")
         finding_options = pn.Accordion(
             ("Filter and sort", pn.Column(
                 _select_widget(vm, "diagnostic_finding_filter",
@@ -1028,33 +979,18 @@ if (navigator.clipboard && window.isSecureContext) {
                                "Sort by", self._watch),
                 margin=0)),
             active=[], toggle=True, sizing_mode="stretch_width")
-        finding_controls = pn.Column(
-            check_selector,
-            pn.pane.Markdown("#### Findings"), finding_key,
-            results_header, results,
-            focus_first,
-            pn.Row(page_previous, page_next, page_text), finding_options,
-            css_classes=["aleathor-issues-findings"],
-            sizing_mode="stretch_width", min_width=280)
+        selected_info = pn.Column(
+            detail, visible=False, margin=(4, 0), sizing_mode="stretch_width")
         finding_details = pn.Accordion(
-            ("Details", pn.Column(
-                review_status, selected_actions,
+            ("Evidence and actions", pn.Column(
+                pn.FlexBox(show_context, inspect_closer, show_overview,
+                           flex_wrap="wrap", gap="6px"),
+                pn.FlexBox(sample_status, sample_previous, sample_next,
+                           flex_wrap="wrap", gap="6px", align_items="center"),
+                verify_area, followup_text, review_status, selected_actions,
                 sizing_mode="stretch_width", margin=0)),
-            active=[], toggle=True, sizing_mode="stretch_width",
+            active=[], toggle=True, sizing_mode="stretch_width", visible=False,
             css_classes=["aleathor-issues-selected-evidence"])
-        selected_detail = pn.Column(
-            pn.FlexBox(inspect_closer, show_overview,
-                       flex_wrap="wrap", gap="6px"),
-            pn.FlexBox(sample_status, sample_previous, sample_next,
-                       flex_wrap="wrap", gap="6px", align_items="center"),
-            verify_area,
-            followup_text,
-            css_classes=["aleathor-issues-detail"],
-            sizing_mode="stretch_width", min_width=320)
-        analyst_workspace = pn.FlexBox(
-            finding_controls, selected_detail, flex_wrap="wrap", gap="16px",
-            css_classes=["aleathor-issues-columns"],
-            sizing_mode="stretch_width")
         coverage_scope = _select_widget(
             vm, "diagnostic_required_domain", "Check for", self._watch,
             options={
@@ -1088,45 +1024,42 @@ if (navigator.clipboard && window.isSecureContext) {
                 "the samples. It can take longer and uses explicit memory and "
                 "work limits. This setting applies to the next check."))]
         supporting_controls = pn.Accordion(
-            ("Check settings", check_settings_content),
+            ("Quality and history", check_settings_content),
             ("Plot evidence", pn.FlexBox(
-                show_on_plot, show_unchecked, show_all_evidence,
+                show_on_plot, show_all_evidence,
                 flex_wrap="wrap", gap="6px")),
             ("Checkpoint and reproducibility", checkpoint_content),
             ("Advanced diagnostic safety caps", advanced_content),
             ("How geometry checking works", how_it_works_content),
             active=[], toggle=True, sizing_mode="stretch_width",
             css_classes=["aleathor-issues-support"])
-        result_summary = pn.Column(
-            pn.pane.Markdown("#### Result"), summary,
-            css_classes=["aleathor-issues-result"],
-            sizing_mode="stretch_width")
         body = pn.Column(
-            scope_controls, result_summary, analyst_workspace,
+            scope_status, scope_controls, check_selector, finding_options,
             supporting_controls,
             visible=False, sizing_mode="stretch_width",
             css_classes=["aleathor-issues-body"])
-        show_context.label = "Locate"
         compact_selection = pn.Column(
-            detail,
-            pn.FlexBox(previous, next_result, location_position, show_context,
-                       flex_wrap="wrap", gap="6px", align_items="center"),
-            finding_details,
-            visible=False, sizing_mode="stretch_width",
+            results_header, results,
+            pn.Row(page_previous, page_next, page_text, margin=0),
+            selected_info, finding_details,
+            visible=False, sizing_mode="stretch_width", margin=0,
             css_classes=["aleathor-issues-current"])
         header_primary = pn.FlexBox(
-            pn.pane.Markdown("**Geometry check**"), header_status, run, cancel, expanded,
+            pn.pane.Markdown("**Geometry errors**", margin=(5, 10)),
+            location_position, header_status,
+            pn.Spacer(width=0, height=0, styles={"flex": "1 1 0px"}),
+            run, cancel, expanded,
             flex_wrap="wrap", gap="6px", align_items="center",
             css_classes=["aleathor-issues-header-primary"],
-            sizing_mode="stretch_width")
+            sizing_mode="stretch_width", margin=0)
         header = pn.Column(
-            header_primary, progress_status, scope_status,
-            css_classes=["aleathor-issues-header"],
+            header_primary, progress_status,
+            css_classes=["aleathor-issues-header"], margin=(8, 5, 0, 5),
             sizing_mode="stretch_width")
         self.view.issues_header = header
         workspace = pn.Column(
             compact_selection, body, css_classes=["aleathor-issues-workspace"],
-            sizing_mode="stretch_width", min_width=0)
+            sizing_mode="stretch_width", min_width=0, margin=(0, 5, 5, 5))
         update_results()
         update_header()
         return workspace

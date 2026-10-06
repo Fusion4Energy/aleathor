@@ -1089,15 +1089,15 @@ def test_panel_diagnostic_data_marks_witnesses_and_coalesces_provisional_tiles()
 
     data = diagnostic_data(report, grid, tile_size=(2, 2))
 
-    assert data["markers"]["x"] == [2.5, 3.5]
-    assert data["markers"]["y"] == [1.5, 3.5]
-    assert data["markers"]["color"] == ["#8e24aa", "#a66a00"]
-    assert data["markers"]["marker"] == ["diamond", "circle"]
+    assert data["markers"]["x"] == [2.5]
+    assert data["markers"]["y"] == [1.5]
+    assert data["markers"]["color"] == ["#8e24aa"]
+    assert data["markers"]["marker"] == ["diamond"]
     assert data["provisional"] == {
         "left": [0.0], "right": [2.0], "bottom": [0.0], "top": [2.0],
         "scope": ["viewport"],
     }
-    assert data["markers"]["component_index"] == [0, 1]
+    assert data["markers"]["component_index"] == [0]
 
 
 def test_panel_hides_boundary_only_overlap_from_diagnostic_visuals():
@@ -1226,14 +1226,14 @@ def test_panel_diagnostic_boundaries_trace_retained_sampled_components():
     data = diagnostic_boundary_data(
         report, grid, transition_report=transition_report)
 
-    assert len(data["xs"]) == 11
-    assert set(data["component_index"]) == {-1, 0, 1}
+    assert len(data["xs"]) == 7
+    assert set(data["component_index"]) == {-1, 0}
     assert data["finding_index"][-1] == 0
     assert data["scope"][-1] == "critical"
     assert "#d32f2f" in data["color"]
     assert data["color"][-1] == "#d32f2f"
     assert "context (extent unchecked)" in data["label"][-1]
-    assert "#f9a825" in data["color"]
+    assert "#f9a825" not in data["color"]
     assert all(xs[0] == xs[1] or ys[0] == ys[1]
                for xs, ys in zip(data["xs"], data["ys"]))
     confirmed = diagnostic_boundary_data(
@@ -1374,7 +1374,7 @@ def test_panel_critical_findings_are_boundary_markers_with_exact_details():
     assert "Occurrence:** O123 / UO45" in text
 
 
-def test_panel_diagnostic_filter_and_verdict_keep_incomplete_distinct_from_clean():
+def test_panel_diagnostic_filter_and_summary_show_observations_without_verdicts():
     from aleathor.viewer.panel.presentation import (
         critical_finding_data, diagnostic_summary_text)
 
@@ -1401,16 +1401,14 @@ def test_panel_diagnostic_filter_and_verdict_keep_incomplete_distinct_from_clean
     incomplete = diagnostic_summary_text(
         {"components": [], "incomplete": True},
         {"critical_findings": [], "verification_complete": False})
-    assert "Screen complete" in complete
-    assert "full 2D arrangement not yet verified" in complete
-    assert "clean verdict is unavailable" in incomplete
+    assert complete == incomplete == "No geometry errors found."
 
     verified = diagnostic_summary_text(
         {"components": [], "incomplete": False},
         {"critical_findings": [], "verification_complete": True,
          "verification_scope": "full_view", "arrangement_complete": True,
          "occurrence_enumeration_complete": True})
-    assert "2D arrangement verified · no geometry errors found" in verified
+    assert verified == "No geometry errors found."
 
 
 def test_arrangement_completion_map_compacts_implicit_queue_and_prioritizes_risk():
@@ -1482,7 +1480,7 @@ def test_arrangement_completion_map_compacts_centre_out_suffix_to_four_bands():
     ]
 
 
-def test_full_view_diagnostic_summary_reports_arrangement_receipt():
+def test_full_view_diagnostic_summary_omits_arrangement_bookkeeping():
     from aleathor.viewer.panel.presentation import diagnostic_summary_text
 
     text = diagnostic_summary_text(
@@ -1494,10 +1492,7 @@ def test_full_view_diagnostic_summary_reports_arrangement_receipt():
          "incomplete_verification_page_count": 1,
          "verification_tiles_queued": 11})
 
-    assert "7 completed" in text
-    assert "2 subdivided" in text
-    assert "1 terminal incomplete" in text
-    assert "11 queued" in text
+    assert text == "No geometry errors found."
 
 
 def test_diagnostic_result_catalog_groups_sorts_filters_and_caps():
@@ -1522,8 +1517,8 @@ def test_diagnostic_result_catalog_groups_sorts_filters_and_caps():
 
     catalog = diagnostic_result_catalog(
         report, transitions, sort_by="Severity", maximum=2)
-    assert catalog["total"] == 3
-    assert catalog["omitted"] == 1
+    assert catalog["total"] == 2
+    assert catalog["omitted"] == 0
     assert [row["kind"] for row in catalog["rows"]] == ["overlap", "transition"]
     assert catalog["rows"][1]["witness_count"] == 2
     assert "C139259 → C140583 at S140476" in catalog["rows"][1]["label"]
@@ -1573,9 +1568,8 @@ def test_diagnostic_catalog_families_show_owners_and_preserve_occurrences():
 
     mixed_certainty = diagnostic_result_catalog(None, {
         "critical_findings": [base, dict(base, complete=False)]})
-    assert mixed_certainty["total"] == 2
-    assert {row["kind"] for row in mixed_certainty["rows"]} == {
-        "overlap", "unresolved"}
+    assert mixed_certainty["total"] == 1
+    assert {row["kind"] for row in mixed_certainty["rows"]} == {"overlap"}
 
 
 def test_session_navigates_samples_inside_a_related_finding_family(simple_model):
@@ -2292,9 +2286,7 @@ def test_viewer_full_arrangement_action_requires_screen_and_resumes_pages(
     assert complete["verified_arrangement_page_count"] == 4
     assert complete["verification_tiles_queued"] == 0
     assert "sampled occurrence discovery" in session.status_text
-    assert "clean verdict is unavailable" in session.diagnostic_summary_text
-    assert "Arrangement pages: **4 completed**" in \
-        session.diagnostic_summary_text
+    assert session.diagnostic_summary_text == "Gaps: **1**"
 
 
 def test_guided_diagnostic_action_tracks_scan_verify_resume_retry_and_rescan(
@@ -3493,10 +3485,10 @@ def test_geometry_issue_controls_are_not_duplicated_beside_plot(simple_model):
     view = component._bokeh_view
 
     assert view.issue_navigator is None
-    assert view.stage.objects[0] is view.issues_header
-    assert view.stage.objects[1] is view.plot_pane
-    assert view.stage.objects[2].objects == [view.status]
-    assert view.stage.objects[3] is view.issues_workspace
+    assert view.stage.objects[0] is view.plot_pane
+    assert view.stage.objects[1].objects == [view.status]
+    assert view.root.objects[2:5] == [
+        view.selection_bar, view.issues_header, view.issues_workspace]
 
 
 def test_plot_result_update_is_presentation_only_for_session_state(simple_model):
@@ -3787,26 +3779,19 @@ def test_panel_exposes_one_opinionated_geometry_diagnostic_workflow(simple_model
     assert "Errors & Diagnostics" not in section_titles
     assert "aleathor-issues-workspace" in diagnostics.css_classes
     assert diagnostics[1].visible is False
-    scope, result_summary, analyst_columns, support = diagnostics[1].objects
+    scope_status, scope, history, finding_options, support = diagnostics[1].objects
     assert scope[0].object == "#### Check scope"
     assert scope[1].name == "Check for"
-    assert result_summary[0].object == "#### Result"
-    assert "Choose what the area must cover" in result_summary[1].object
-    findings = analyst_columns[0]
-    assert "Finding symbols" in findings[2].object
-    assert findings[-1]._names == ["Filter and sort"]
-    selected_issue = analyst_columns[1]
-    assert [item.name for item in selected_issue[0]] == [
-        "Zoom in", "Show checked area"]
-    assert [item.name for item in diagnostics[0][1] if hasattr(item, "clicks")] == ["Previous", "Next", "Locate"]
-    assert diagnostics[0][-1]._names == ["Details"]
-    evidence_tabs = diagnostics[0][-1][0][1][1]
-    assert evidence_tabs._names == ["Evidence", "Involved cards"]
+    assert history.name == "Previous checks"
+    assert finding_options._names == ["Filter and sort"]
+    assert diagnostics[0][-1]._names == ["Evidence and actions"]
+    assert diagnostics[0][-1].visible is False
+    assert diagnostics[0][1].max_height == 240
     assert support._names == [
-        "Check settings", "Plot evidence", "Checkpoint and reproducibility",
+        "Quality and history", "Plot evidence", "Checkpoint and reproducibility",
         "Advanced diagnostic safety caps", "How geometry checking works"]
     assert diagnostics not in view.rail.objects
-    assert view.stage.objects.index(diagnostics) > view.stage.objects.index(view.plot_pane)
+    assert view.root.objects.index(diagnostics) > view.root.objects.index(view.selection_bar)
     assert all(getattr(item, "name", None) != "Ray validation"
                for item in diagnostics)
 
@@ -4081,13 +4066,12 @@ def test_panel_components_have_independent_shells_and_major_regions(simple_model
     assert second._bokeh_view.vm.view_name != "first-only"
 
 
-def test_selection_region_has_stable_height_and_internal_scrolling(simple_model):
+def test_selection_region_fits_content_and_caps_long_details(simple_model):
     from aleathor.viewer import SliceViewer
     from aleathor.viewer.panel.component import PanelSliceViewer
     from aleathor.viewer.panel.session import SliceSession
     from aleathor.viewer.panel.view import (
-        SELECTION_BAR_HEIGHT,
-        SELECTION_CONTENT_HEIGHT,
+        SELECTION_CONTENT_MAX_HEIGHT,
     )
 
     session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
@@ -4099,14 +4083,17 @@ def test_selection_region_has_stable_height_and_internal_scrolling(simple_model)
     selection_column, legend_column = selection.objects
     content = selection_column.objects[1]
 
-    assert selection.height == SELECTION_BAR_HEIGHT
-    assert content.height == SELECTION_CONTENT_HEIGHT
+    assert selection.height is None
+    assert content.height is None
+    assert content.max_height == SELECTION_CONTENT_MAX_HEIGHT
     assert "aleathor-panel-selection-content" in content.css_classes
     assert "aleathor-panel-selection-column" in selection_column.css_classes
     assert "aleathor-panel-color-legend" in legend_column.css_classes
     assert selection not in view.rail.objects
     assert selection not in view.stage.objects
-    assert view.issues_workspace in view.stage.objects
+    assert view.issues_workspace not in view.stage.objects
+    assert layout.objects.index(view.issues_header) == layout.objects.index(selection) + 1
+    assert layout.objects.index(view.issues_workspace) == layout.objects.index(selection) + 2
     assert layout.objects.index(view.main) == \
         layout.objects.index(selection) - 1
 
@@ -4690,3 +4677,49 @@ def test_viewer_collect_mode_and_marker_clear(simple_model):
     viewer.clear_selection()
     assert len(viewer.selections) == 0
     assert component.cleared
+
+
+def test_compact_findings_preserve_view_until_show_on_plot():
+    import aleathor as ath
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.component import PanelSliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    model = ath.Model('compact inspector')
+    model.add_cell(region=-ath.XPlane(0), cell_id=10, material=0)
+    model.add_cell(region=-ath.Sphere(0, 0, 0, radius=0.6), cell_id=20, material=0)
+    session = SliceSession(SliceViewer(model, bounds=(-1, 1, -1, 1), pixel_size=(8, 8)))
+    session.apply(record_history=False)
+    session.start_geometry_investigation()
+    while session.verified_slice_running:
+        session._run_verified_slice_page()
+    component = PanelSliceViewer(session)
+    try:
+        component.__panel__()
+        view = component._bokeh_view
+        inspector, settings = view.issues_workspace.objects
+        results = inspector[1]
+        assert len(results) == 2
+        assert [row[1].name for row in results] == ['Show on plot', 'Show on plot']
+        assert not settings.visible
+        assert not view.legend_controls.visible
+        before = session.diagnostic_focus_revision
+        bounds = session.committed_config.bounds
+        results[1][0].clicks += 1
+        assert session.diagnostic_selected_native_kind
+        assert session.diagnostic_focus_revision == before
+        assert session.committed_config.bounds == bounds
+        assert inspector[-2].visible
+        assert 'Overlap' in inspector[-2][0].object
+        assert view.plot.verified_slice_lines.selected.indices
+        results[1][1].clicks += 1
+        assert session.diagnostic_focus_revision == before + 1
+        # Clicking a boundary selects its group without reframing, too.
+        gap = next(i for i, kind in enumerate(view.plot.verified_slice_lines.data['kind'])
+                   if kind == 'gap')
+        before = session.diagnostic_focus_revision
+        view.plot._verified_line_selected('indices', [], [gap])
+        assert session.diagnostic_focus_revision == before
+        assert 'Gap' in session.diagnostic_detail_text
+    finally:
+        component.close()

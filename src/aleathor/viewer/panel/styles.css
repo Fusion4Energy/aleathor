@@ -59,16 +59,15 @@
 .aleathor-panel-stage {
   flex: 1 1 480px; min-width: 0; overflow-y: auto; overflow-x: auto; align-items: center;
 }
-/* Geometry controls and selected location stay adjacent to the plot. */
+/* Compact findings inspector below selection information. */
 .aleathor-issues-workspace {
-  margin-top: 8px; min-width: 0; overflow: hidden;
-  background: var(--aleathor-surface-background);
-  border: 1px solid var(--aleathor-border); border-radius: 4px;
+  min-width: 0; overflow: hidden;
+  border-bottom: 1px solid var(--aleathor-border);
 }
 .aleathor-issues-header {
   --aleathor-issue-accent: var(--aleathor-information);
-  padding: 8px 10px; box-sizing: border-box;
-  border-left: 4px solid var(--aleathor-issue-accent);
+  padding: 4px 0; box-sizing: border-box;
+  border-bottom: 1px solid var(--aleathor-border);
 }
 .aleathor-issues-header-primary { align-items: center; }
 .aleathor-issues-current { padding: 6px 10px; box-sizing: border-box; }
@@ -128,6 +127,7 @@
 .aleathor-key-overlap { color: var(--aleathor-overlap); }
 .aleathor-key-review { color: var(--aleathor-review); }
 .aleathor-issues-list { gap: 4px; }
+.aleathor-finding-row { align-items: center; }
 .aleathor-issues-selected-evidence { margin-top: 6px; }
 .aleathor-issues-support { margin-top: 2px; width: 100%; min-width: 0; }
 .aleathor-diagnostic-summary {
@@ -151,7 +151,7 @@
 .aleathor-panel-color-legend { min-height: 0; }
 .aleathor-panel-legend-controls { align-items: end; margin-bottom: 4px; }
 .aleathor-panel-legend-list {
-  height: 165px; max-height: 165px; overflow-y: scroll; padding-right: 4px;
+  max-height: 165px; overflow-y: auto; padding-right: 4px;
 }
 .aleathor-panel-legend-entry {
   display: inline-flex; align-items: center; min-width: 155px; margin: 1px 12px 1px 0;

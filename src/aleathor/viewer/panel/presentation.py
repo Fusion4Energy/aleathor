@@ -1378,7 +1378,8 @@ def diagnostic_finding_kind(finding):
 
 def diagnostic_filter_matches(kind, finding_filter):
     requested = str(finding_filter or "All").lower()
-    return requested == "all" or requested.rstrip("s") == kind.rstrip("s")
+    return ((requested == "all" and kind != "unresolved") or
+            requested.rstrip("s") == kind.rstrip("s"))
 
 
 def critical_finding_identity(finding):
@@ -1558,143 +1559,41 @@ def _diagnostic_data_single(report, grid, *, tile_size=(16, 16), scope="viewport
 
 
 def diagnostic_summary_text(report, transition_report) -> str:
-    """Return a persistent verdict that never conflates empty with complete."""
+    """Summarize findings independently of completion elsewhere in the scan."""
     if report is None and transition_report is None:
-        return "Choose what the area must cover, then select **Check area**."
-    certification = slice_diagnostic_certification(report, transition_report)
-    counts = certification["counts"]
-    coverage_complete = certification["coverage_complete"]
-    verification_complete = bool(
-        (transition_report or {}).get("verification_complete",
-                                      (transition_report or {}).get("critical_complete", False)))
-    confirmed = certification["confirmed_error_group_count"]
-    full_view = (transition_report or {}).get(
-        "verification_scope") == "full_view"
-    arrangement_complete = bool(
-        (transition_report or {}).get("arrangement_complete", False))
-    occurrence_complete = certification["occurrence_enumeration_complete"]
-    queued = int((transition_report or {}).get("verification_tiles_queued", 0))
-    if certification["state"] == "verified_clean":
-        verdict = "**2D arrangement verified · no geometry errors found.**"
-    elif (full_view and arrangement_complete and not occurrence_complete and
-          certification["state"] == "errors_found"):
-        verdict = (
-            "**Geometry errors found · {} confirmed evidence group(s); all planned "
-            "pages completed with sampled occurrence discovery, so a clean "
-            "verdict is unavailable.**".format(confirmed))
-    elif (full_view and arrangement_complete and not occurrence_complete):
-        verdict = (
-            "**Bounded 2D analysis completed · no geometry errors found; "
-            "occurrence discovery was sampled, so this is not a clean "
-            "certification.**")
-    elif (certification["state"] == "errors_found" and
-          certification["analysis_complete"]):
-        verdict = "**2D arrangement verified · {} confirmed evidence group(s).**".format(
-            confirmed)
-    elif (certification["state"] == "errors_found" and
-          certification["arrangement_complete"]):
-        verdict = (
-            "**2D arrangement verified · {} confirmed evidence group(s); "
-            "unresolved coverage evidence remains, so a clean verdict is "
-            "unavailable.**".format(confirmed))
-    elif certification["state"] == "errors_found":
-        verdict = (
-            "**Geometry errors found · {} confirmed evidence group(s); the full "
-            "2D arrangement is not yet verified, so a clean verdict is "
-            "unavailable.**".format(confirmed))
-    elif full_view and arrangement_complete:
-        verdict = (
-            "**2D arrangement completed · unresolved evidence remains; "
-            "a clean verdict is unavailable.**")
-    elif full_view and queued:
-        verdict = (
-            "**Partial 2D arrangement · {} page(s) remain; a clean verdict "
-            "is unavailable.**".format(queued))
-    elif full_view:
-        verdict = (
-            "**Incomplete 2D arrangement · a clean verdict is unavailable.** "
-            "Completed evidence remains selectable.")
-    elif coverage_complete and verification_complete:
-        verdict = (
-            "**Screen complete · {} diagnostic group(s); full 2D arrangement "
-            "not yet verified, so a clean verdict is unavailable.**".format(
-                confirmed + counts["unresolved"]))
-    else:
-        verdict = ("**Incomplete screen · a clean verdict is unavailable.** "
-                   "Completed evidence remains selectable.")
-    summary = (verdict + "  \n" +
-               "Gaps: **{}** · Overlaps: **{}** · NULL transitions: **{}** · "
-               "Unresolved: **{}**".format(
-                   counts["gap"], counts["overlap"], counts["transition"],
-                   counts["unresolved"]))
-    occurrence_mode = str((transition_report or {}).get(
-        "occurrence_enumeration_mode", "sampled_seed_paths"))
-    if occurrence_mode.startswith("exhaustive"):
-        discovery_label = "Exhaustive discovery"
-        discovery_status = (
-            "complete" if occurrence_complete else
-            "partial; retained evidence remains valid")
-    else:
-        discovery_label = "Sampled discovery"
-        discovery_status = "finished; full occurrence coverage was not established"
-    summary += "  \nOccurrence discovery: **{}** · {}".format(
-        discovery_label, discovery_status)
-    if (transition_report or {}).get("verification_scope") == "full_view":
-        summary += ("  \nArrangement pages: **{} completed** · {} subdivided · "
-                    "{} terminal incomplete · {} queued".format(
-                        (transition_report or {}).get(
-                            "verified_arrangement_page_count", 0),
-                        (transition_report or {}).get(
-                            "subdivided_verification_page_count", 0),
-                        (transition_report or {}).get(
-                            "incomplete_verification_page_count", 0),
-                        (transition_report or {}).get(
-                            "verification_tiles_queued", 0)))
-    catalog = diagnostic_result_catalog(
-        report, transition_report, maximum=1_000_000)
-    summary += (
-        "  \nRetained evidence: **{} related finding family(s)** · "
-        "{} occurrence-aware group(s) · {} boundary sample(s)"
-        .format(catalog["total"], catalog["evidence_group_count"],
-                catalog["retained_sample_count"]))
-    return summary
+        return "Select **Check area** to find geometry errors."
+    counts = slice_diagnostic_certification(report, transition_report)["counts"]
+    labels = {"gap": "Gaps", "overlap": "Overlaps", "transition": "Transitions"}
+    return " · ".join("{}: **{}**".format(label, counts[kind])
+                      for kind, label in labels.items() if counts[kind]) or \
+        "No geometry errors found."
 
 
 def diagnostic_header_text(report, transition_report, *, running=False,
                            stale=False) -> str:
-    """Return the compact, certification-backed geometry-issues status."""
+    """Return a compact status focused on observed geometry errors."""
     if running:
-        return "**Checking geometry…** Completed evidence remains selectable."
+        return "**Checking geometry…**"
     if stale:
         return "**Results stale** · the geometry or displayed slice changed."
     if report is None and transition_report is None:
-        return "**Not checked** · no geometry evidence is available."
-    certification = slice_diagnostic_certification(report, transition_report)
-    confirmed = int(certification["confirmed_error_group_count"])
-    unresolved = int(certification["counts"]["unresolved"])
-    if certification["state"] == "verified_clean":
-        return "**Verified clean** · the complete 2D arrangement passed."
-    if confirmed:
-        return "**{} confirmed** · {} unresolved".format(
-            confirmed, unresolved)
-    if unresolved:
-        return "**No confirmed errors** · {} unresolved".format(unresolved)
-    return "**Incomplete check** · a clean verdict is not yet available."
+        return "**Not checked**"
+    count = slice_diagnostic_certification(
+        report, transition_report)["confirmed_error_group_count"]
+    return "**{} finding{}**".format(count, "" if count == 1 else "s") if count else \
+        "**No geometry errors found**"
 
 
 def investigation_header_text(snapshot, *, running=False, stale=False) -> str:
     """Return the shared product verdict for every geometry-check backend."""
     if running:
-        return "**Checking selected area…** Completed evidence remains available."
+        return "**Checking selected area…**"
     if stale:
         return "**Historical result** · the geometry has changed."
     if snapshot is None:
-        return "**Not checked** · no geometry evidence is available."
-    verdict = snapshot.verdict
-    text = "**{}**".format(verdict.headline)
-    if not snapshot.detail_available:
-        text += " · some retained drawing details are unavailable"
-    return text
+        return "**Not checked**"
+    return ("**Problems found**" if snapshot.verdict.confirmed_categories else
+            "**No geometry errors found**")
 
 
 def investigation_presentation_state(snapshot, *, running=False,
@@ -1706,50 +1605,31 @@ def investigation_presentation_state(snapshot, *, running=False,
         return "stale"
     if snapshot is None:
         return "idle"
-    return {
-        "problems_found": "problem",
-        "conflict": "problem",
-        "incomplete": "review",
-        "verified_clear": "clear",
-    }.get(snapshot.verdict.state, "review")
+    return "problem" if snapshot.verdict.confirmed_categories else "idle"
 
 
 def investigation_summary_text(snapshot) -> str:
-    """Explain coverage below the headline without repeating the verdict."""
+    """Describe the findings without surfacing analysis completeness states."""
     if snapshot is None:
-        return "Choose what the area must cover, then select **Check area**."
-    verdict = snapshot.verdict
-    if verdict.fully_checked:
-        lines = ["The selected area was fully checked."]
-    elif verdict.confirmed_categories:
-        lines = [
-            "The findings are confirmed, but some of the selected area "
-            "remains unchecked or unresolved."
-        ]
-    else:
-        lines = [
-            "No problems have been confirmed, but some of the selected area "
-            "remains unchecked or unresolved."
-        ]
+        return "Select **Check area** to find geometry errors."
     labels = {
-        "gap": "Gaps",
-        "overlap": "Overlaps",
-        "transition": "Transitions needing review",
-        "problem": "Confirmed geometry problems",
+        "gap": "Gaps", "overlap": "Overlaps", "transition": "Transitions",
+        "problem": "Geometry problems",
     }
-    if verdict.confirmed_categories:
-        lines.append("Confirmed: {}.".format(
-            ", ".join(labels.get(kind, kind.replace("_", " ").title())
-                      for kind in verdict.confirmed_categories)))
-    if not verdict.gaps_assessed:
-        lines.append("Gaps were not assessed for this check.")
-    if not snapshot.detail_available:
-        lines.append("Some retained drawing details are unavailable.")
-    return "  \n".join(lines)
+    categories = snapshot.verdict.confirmed_categories
+    return ("Found: {}.".format(
+        ", ".join(labels.get(kind, kind.replace("_", " ").title())
+                  for kind in categories)) if categories else
+        "No geometry errors found.")
 
 
 def native_evidence_locations(evidence):
-    """Attach supporting samples to their verified convex region, never bridge regions."""
+    """Collect connected findings, retaining every supporting record."""
+    connected = {}
+    for item in evidence:
+        if item.region_id:
+            connected.setdefault(item.region_id, []).append(item)
+    evidence = tuple(item for item in evidence if not item.region_id)
     regions = [item for item in evidence
                if item.scope == "area" and item.strength == "confirmed" and item.bounds]
     groups = {item.evidence_id: [item] for item in regions}
@@ -1782,7 +1662,9 @@ def native_evidence_locations(evidence):
             groups[owner.evidence_id].append(item)
         else:
             groups[item.evidence_id] = [item]
-    return tuple(tuple(group) for group in groups.values())
+    return tuple(tuple(sorted(group, key=lambda item:
+                             {"area": 0, "boundary": 1, "point": 2}.get(item.scope, 3)))
+                 for group in (*connected.values(), *groups.values()))
 
 
 def diagnostic_result_catalog(report, transition_report, *, finding_filter="All",
@@ -1873,7 +1755,7 @@ def diagnostic_result_catalog(report, transition_report, *, finding_filter="All"
     for records in native_evidence_locations(native_evidence):
         item = records[0]
         kind = item.kind
-        display_kind = kind if kind in ("gap", "overlap") else "unresolved"
+        display_kind = kind if kind in ("gap", "overlap", "problem") else "unresolved"
         if (item.strength != "confirmed" and kind != "unresolved") or not diagnostic_filter_matches(
                 display_kind, finding_filter):
             continue

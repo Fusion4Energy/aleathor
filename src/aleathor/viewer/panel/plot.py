@@ -1152,7 +1152,7 @@ state.frame = requestAnimationFrame(() => {
                     for row in catalog["rows"]):
                 return
             self.session.select_diagnostic_result(
-                "native", str(keys[index]), focus=True)
+                "native", str(keys[index]), focus=False)
 
     def _verified_line_selected(self, _attribute, _old, indices):
         self._verified_source_selected(self.verified_slice_lines, indices)

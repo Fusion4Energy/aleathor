@@ -210,7 +210,8 @@ def test_localized_numerical_regions_preserve_source_and_page_scope():
     assert page_scope["scope"] == "unclassified_page"
     assert page_scope["uv_min"] == (-1.0, -1.0)
 
-    data = verified_slice_data(report)
+    assert not verified_slice_data(report)["boxes"]["left"]
+    data = verified_slice_data(report, finding_filter="Unresolved")
     assert data["boxes"]["left"] == [0.1, -1.0]
     assert data["boxes"]["fill_alpha"] == [0.12, 0.0]
     assert "cell 1310" in data["boxes"]["label"][0]

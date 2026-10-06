@@ -137,7 +137,7 @@ class SliceSession(param.Parameterized):
                  "Exhaustive discovery (experimental)"])
     diagnostic_finding_filter = param.Selector(
         default="All",
-        objects=["All", "Gaps", "Overlaps", "Transitions", "Unresolved"])
+        objects=["All", "Gaps", "Overlaps", "Transitions"])
     diagnostic_result_sort = param.Selector(
         default="Severity",
         objects=["Severity", "Verification state", "Discovery order",
@@ -3950,7 +3950,11 @@ class SliceSession(param.Parameterized):
             location = selected.uv or selected.uv_start
             if location is not None:
                 lines.append("**Location:** U {:.6g}, V {:.6g}".format(*location))
-            if selected.scope == "point":
+            lines.append("**Supporting evidence:** {} point sample(s), {} boundary piece(s), {} area(s)".format(
+                sum(item.scope == "point" for item in supporting),
+                sum(item.scope == "boundary" for item in supporting),
+                sum(item.scope == "area" for item in supporting)))
+            if all(item.scope == "point" for item in supporting):
                 lines.append("Found at this point; the error boundary has not been resolved.")
             elif kind == "unresolved":
                 lines.append("This area could not be fully checked. Inspect it before treating the slice as clear.")
@@ -3961,9 +3965,10 @@ class SliceSession(param.Parameterized):
                 "tied_surface_ids": surfaces,
             })
             self.diagnostic_selected_evidence_text = json.dumps(
-                _json_safe(asdict(selected)), indent=2)
+                _json_safe({"finding": asdict(selected),
+                            "supporting_evidence": [asdict(item) for item in supporting]}), indent=2)
             points = []
-            for item in records:
+            for item in supporting:
                 points.extend(point for point in
                               (item.uv, item.uv_start, item.uv_end)
                               if point is not None)

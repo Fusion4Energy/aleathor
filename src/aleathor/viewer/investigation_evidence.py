@@ -43,6 +43,7 @@ class InvestigationEvidence:
     surface_id: Optional[int] = None
     record_count: int = 1
     polygon_uv: Tuple[Point, ...] = ()
+    region_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -321,6 +322,8 @@ def native_slice_snapshot(report: Mapping[str, Any], *,
                           ) -> InvestigationSnapshot:
     """Adapt a native slice-error report without interpreting drawing output."""
     evidence = _native_evidence(report, require_coverage=require_coverage)
+    from .investigation_regions import group_native_regions
+    evidence = group_native_regions(report, evidence)
     finished = bool(report.get("finished", False))
     classified = bool(report.get("scope_classified", False))
     unresolved = int(report.get("unresolved_page_count", 0)) > 0
