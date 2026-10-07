@@ -660,7 +660,9 @@ class TestInMemoryExports:
   </surfaces>
   <cells>
     <cell id="7" name="named cell" universe="0" region="-1">
-      <importance particle="neutron" value="0.25" />
+      <parameters>
+        <importance particle="neutron" value="0.25" />
+      </parameters>
     </cell>
   </cells>
 </alea>
@@ -674,6 +676,56 @@ class TestInMemoryExports:
         assert 'name="named cell"' in exported
         assert 'particle="neutron" value="0.25"' in exported
         assert model.get_cell(7).importance["neutron"] == pytest.approx(0.25)
+
+    @pytest.mark.parametrize("route", ["alea", "mcnp", "universe"])
+    def test_native_cell_parameters_survive_conversion(self, route):
+        import xml.etree.ElementTree as ET
+        import aleathor as ath
+
+        content = """<alea version="1" length_units="cm">
+  <surfaces>
+    <surface id="1" type="sphere" coeffs="0 0 0 2" />
+  </surfaces>
+  <cells>
+    <cell id="7" material="0" region="-1">
+      <parameters>
+        <importance particle="neutron" value="0" />
+        <importance particle="photon" value="1" />
+        <volume value="12.5" />
+        <temperature value="600" units="K" />
+        <photon_production mode="threshold" weight_threshold="0.5"
+                           weight_basis="source_relative" />
+        <fission_mode value="capture_without_photons" />
+        <detector_contribution_probability value="1" />
+        <detector_contribution_probability tally="5" value="0.1" />
+        <energy_cutoff particle="electron" value="0.001" units="MeV" />
+        <secondary_collision_state particle="photon" value="collided" />
+        <magnetic_field ref="2" />
+      </parameters>
+    </cell>
+  </cells>
+</alea>"""
+        model = ath.read_alea_string(content)
+        if route == "mcnp":
+            restored = ath.read_mcnp_string(model.to_mcnp_string())
+            # A second export exercises cloning the MCNP metadata sidecar.
+            restored = ath.read_mcnp_string(restored.to_mcnp_string())
+        elif route == "universe":
+            restored = model.extract_universe(0)
+        else:
+            restored = ath.read_alea_string(model.to_alea_string())
+
+        assert restored[7].temperature_K == pytest.approx(600)
+        assert restored[7].importance["neutron"] == 0
+
+        def parameters(xml):
+            root = ET.fromstring(xml)
+            return sorted(
+                (element.tag, sorted(element.attrib.items()))
+                for element in root.findall("./cells/cell/parameters/*")
+                if element.tag != "temperature")
+
+        assert parameters(restored.to_alea_string()) == parameters(model.to_alea_string())
 
     def test_native_alea_metadata_is_editable_through_python(self):
         import aleathor as ath
