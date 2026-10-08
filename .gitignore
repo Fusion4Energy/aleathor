@@ -117,5 +117,11 @@ Thumbs.db
 # Generated example output
 /examples/*.png
 
+# ACE tables are stored compressed and unpacked by the notebooks.
+/examples/data/ace/08O_016
+/examples/data/ace/26Fe056
+/examples/data/ace/74W_184
+/examples/data/ace/92U_235
+/examples/data/ace/92U_238
 
 plans

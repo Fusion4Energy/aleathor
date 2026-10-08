@@ -28,7 +28,14 @@ Example:
     model.export_serpent("geometry.serp")
 """
 
-__version__ = "0.2.0"
+from importlib.metadata import PackageNotFoundError as _PackageNotFoundError
+from importlib.metadata import version as _distribution_version
+
+try:
+    __version__ = _distribution_version("aleathor")
+except _PackageNotFoundError:
+    # A source checkout may be imported before package metadata is generated.
+    __version__ = "unknown"
 
 from .geometry import (
     Region,

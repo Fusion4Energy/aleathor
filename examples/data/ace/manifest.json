@@ -1,0 +1,35 @@
+{
+  "library": "FENDL-3.2c",
+  "tables": [
+    {
+      "zaid": "8016.32c",
+      "file": "08O_016",
+      "bytes": 16409270,
+      "sha256": "b6da92e13b9e9ab7430fe6489858f9974b8d588d921ba50b636e5a990ffd18b0"
+    },
+    {
+      "zaid": "26056.32c",
+      "file": "26Fe056",
+      "bytes": 120524261,
+      "sha256": "c1e9f6d2b412be06f5f71b7ab17657fb922c21c1849f6649ae1decdc07174f95"
+    },
+    {
+      "zaid": "74184.32c",
+      "file": "74W_184",
+      "bytes": 39115859,
+      "sha256": "695f96577fd72f1e64b37d3d2db01bd01706f42958c295461313f019995ffcad"
+    },
+    {
+      "zaid": "92235.32c",
+      "file": "92U_235",
+      "bytes": 56177192,
+      "sha256": "00896bc992e702305e062faae7e6a6846aab1857b1171e1d931ee263f213ab3d"
+    },
+    {
+      "zaid": "92238.32c",
+      "file": "92U_238",
+      "bytes": 90360893,
+      "sha256": "992b2b922559af15ee904e0b49eade41f9e413168bef15635a0919f024f73bc7"
+    }
+  ]
+}

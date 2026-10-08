@@ -1,6 +1,6 @@
 [project]
 name = "aleathor"
-version = "0.2.0"
+version = "0.1.0"
 description = "Python library for debugging Constructive Solid Geometry (CSG) models for MCNP and OpenMC"
 readme = "README.md"
 license = "EUPL-1.2"
@@ -11,6 +11,11 @@ license-files = [
 requires-python = ">=3.12"
 dependencies = [
     "numpy>=1.26.4,<3",
+    "matplotlib>=3.5",
+    "panel>=1.9",
+    "bokeh>=3.4",
+    "jupyter_bokeh>=4.0.4",
+    "ipykernel>=6.0",
 ]
 authors = [
     { name = "Giovanni MARIANO" },
@@ -27,26 +32,16 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/giovanni-mariano/aleathor"
-Repository = "https://github.com/giovanni-mariano/aleathor"
-Issues = "https://github.com/giovanni-mariano/aleathor/issues"
+Homepage = "https://github.com/Fusion4Energy/aleathor"
+Repository = "https://github.com/Fusion4Energy/aleathor"
+Issues = "https://github.com/Fusion4Energy/aleathor/issues"
 
 [project.optional-dependencies]
-plotting = [
-    "matplotlib>=3.5",
-]
-viewer = [
-    "aleathor[plotting]",
-    "panel>=1.9",
-    "bokeh>=3.4",
-    "jupyter_bokeh>=4.0.4",
-]
-notebook = [
-    "aleathor[viewer]",
-    "ipykernel>=6.0",
-]
+# Compatibility aliases: these features are included in every installation.
+plotting = []
+viewer = []
+notebook = []
 test = [
-    "aleathor[viewer]",
     "pytest>=7.0",
     "pytest-cov>=4.0",
 ]
@@ -55,7 +50,7 @@ docs = [
     "mkdocs-material>=9.5",
 ]
 dev = [
-    "aleathor[test,docs,notebook]",
+    "aleathor[test,docs]",
 ]
 
 [build-system]

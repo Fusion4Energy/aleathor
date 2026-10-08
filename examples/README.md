@@ -6,10 +6,10 @@ notebook from either the repository root or the `examples/` directory.
 
 ## Start here
 
-- Learn the basics with **01**, then explore models with **07** (2-D) or **12** (3-D).
-- Find geometry errors with **15** (interactive) or **19** (plots and scripts).
-- Use **08**, **09**, and **13** for advanced ray/ownership analysis, not as substitutes for a full-area slice check.
-- For nuclear data, start with **06**, then **17** for photon sources or **18** for a prescribed flux applied to a geometry material.
+- Learn the basics with **01**, then explore models with **07** (2-D) or **10** (3-D).
+- Find geometry errors with **13** (interactive) or **16** (plots and scripts).
+- Use **08**, **09**, and **11** for advanced ray/ownership analysis, not as substitutes for a full-area slice check.
+- For nuclear data, start with **06**, then **15** for cell material rates, photon sources, and reaction attribution under prescribed neutron fluxes.
 
 `model.plot(..., errors=True)` draws confirmed error boundaries as red dotted
 lines. Both this plot and the viewer's default **Check area** require cell
@@ -49,27 +49,26 @@ when the site's MPI and Slurm PMIx installations are compatible. Use `--eye`,
 
 ## Notebook index
 
-| Notebook | Focus | External data |
+| Notebook | Focus | Data |
 |---|---|---|
 | `01_getting_started.ipynb` | Build, query, plot, and export a model | None |
 | `02_loading_and_querying.ipynb` | Load MCNP, inspect collections, and filter cells | Repository test model |
 | `03_cell_mutation.ipynb` | Live cell/material mutation and a parameter study | None |
 | `04_visualization.ipynb` | Axis-aligned and arbitrary slices, views, and traces | None |
 | `05_advanced.ipynb` | Surfaces, volume estimates, mixtures, configuration, and voids | None |
-| `06_nuclear_data.ipynb` | ACE table selection, capabilities, fission yields, material responses, thermal scattering, and temperature handling | Optional `ALEATHOR_XSDIR`; optional thermal table |
+| `06_nuclear_data.ipynb` | ACE table selection, capabilities, fission yields, material responses, thermal scattering, and temperature handling | Included ACE tables; optional external thermal table |
 | `07_jupyter_viewer.ipynb` | Interactive Panel/Bokeh slice viewer | None |
 | `08_trace_and_trace_many.ipynb` | Hierarchical single and batched ray tracing | None |
 | `09_plot_ray_slice.ipynb` | Ray-traced slices and error overlays | Repository example model |
-| `12_render_3d.ipynb` | 3-D viewer, clipping, material/cell/density filters, buffers, and PNG export | None |
-| `13_coverage_diagnostics.ipynb` | Advanced ownership along sampled rays and domain semantics | Repository example model |
-| `14_filtering.ipynb` | Declarative `CellCollection` filtering | None |
-| `15_jupyter_geometry_diagnostics.ipynb` | Current Geometry check workflow, locations, scope, and evidence | None |
-| `16_lost_particle_analysis.ipynb` | MCNP `outp` parsing and focused lost-particle triage | None |
-| `17_neutron_to_photon_response.ipynb` | Photon response, prescribed neutron fluxes, and source attribution | Optional `ALEATHOR_XSDIR` and `ALEATHOR_RESPONSE_ZAID` |
-| `18_engineering_and_detector_analysis.ipynb` | Cell material responses and local source rates; no detector calculation | Optional `ALEATHOR_XSDIR` and `ALEATHOR_WALL_ZAID` |
-| `19_verified_slice_geometry_errors.ipynb` | One-call error plotting, bounded native scans, and retained evidence | None |
+| `10_render_3d.ipynb` | 3-D viewer, clipping, material/cell/density filters, buffers, and PNG export | None |
+| `11_coverage_diagnostics.ipynb` | Advanced ownership along sampled rays and domain semantics | Repository example model |
+| `12_filtering.ipynb` | Declarative `CellCollection` filtering | None |
+| `13_jupyter_geometry_diagnostics.ipynb` | Current Geometry check workflow, locations, scope, and evidence | None |
+| `14_lost_particle_analysis.ipynb` | MCNP `outp` parsing and focused lost-particle triage | None |
+| `15_material_responses_and_photon_production.ipynb` | Cell material rates, photon-energy windows, three neutron spectra, and reaction attribution; no detector transport | Included ACE tables |
+| `16_verified_slice_geometry_errors.ipynb` | One-call error plotting, bounded native scans, and retained evidence | None |
 
-Numbering gaps are intentional. The two `10_*` notebooks, `CModel_plots`,
+The maintained sequence runs from 01 to 16. `10_2D_plots`, `10_plot`, `CModel_plots`,
 `16_lost_particle_analysis_copy`, `Copy1`, `Untitled`, backups, and Jupyter
 checkpoints are local/developer artifacts, not maintained examples. They are
 not executed by the example checker.
@@ -80,8 +79,9 @@ Use the environment in which aleathor is installed, select its Jupyter kernel,
 and choose **Run All**. Plot and widget results are deliberately not committed;
 this avoids stale binary/widget payloads and makes the code itself reviewable.
 
-Notebooks 06, 17, and 18 skip their ACE-dependent sections when no xsdir is
-configured. To enable them with your own data:
+Notebooks 06 and 15 automatically use the five FENDL-3.2c tables in
+[`data/ace`](data/ace/README.md), unpacking the compressed files on first use.
+To use your own data instead:
 
 ```bash
 export ALEATHOR_XSDIR=/path/to/ace/xsdir
@@ -89,11 +89,14 @@ jupyter lab
 ```
 
 The defaults use `.32c` tables. Set `ALEATHOR_U235_ZAID`,
-`ALEATHOR_U238_ZAID`, and `ALEATHOR_O16_ZAID` for notebook 06;
-`ALEATHOR_RESPONSE_ZAID` (default `26056.32c`) for 17; and
-`ALEATHOR_WALL_ZAID` (default `74184.32c`, a W-184 table) for 18.
-`ALEATHOR_THERMAL_ZAID` enables the optional thermal-table section in 06.
-Notebook 17 explicitly identifies its experimental spectrum-container import.
+`ALEATHOR_U238_ZAID`, and `ALEATHOR_O16_ZAID` for notebook 06.
+Notebook 15 uses `ALEATHOR_WALL_ZAID` (default `74184.32c`, a W-184 table)
+for its cell workflow and `ALEATHOR_RESPONSE_ZAID` (default `26056.32c`)
+for its detailed photon examples.
+`ALEATHOR_THERMAL_ZAID` enables the optional thermal-table section in 06
+when using an external xsdir containing that table. The included subset has
+no thermal tables or additional temperatures. ACE sections skip if data are missing.
+Notebook 15 identifies the experimental spectrum-container import used for attribution.
 
 Maintainers can run the static notebook contract with:
 
@@ -105,14 +108,13 @@ Add `--execute` to run every code cell in a fresh kernel. Pass
 `--kernel <name>` (or set `ALEATHOR_NOTEBOOK_KERNEL`) to select the environment
 explicitly. The checker does not modify the notebooks.
 
-CI runs the maintained notebooks without external nuclear data. To validate
-the data-dependent paths locally, configure the variables above and run:
+CI uses the included ACE data. To run the nuclear notebooks locally with the
+included data or your configured override:
 
 ```bash
 python scripts/check_notebook_examples.py --execute \
     examples/06_nuclear_data.ipynb \
-    examples/17_neutron_to_photon_response.ipynb \
-    examples/18_engineering_and_detector_analysis.ipynb
+    examples/15_material_responses_and_photon_production.ipynb
 ```
 
 A successful run with skipped ACE sections does not validate numerical results

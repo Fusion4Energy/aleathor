@@ -44,11 +44,11 @@ def test_notebook_relative_links_resolve(name):
 
 
 @pytest.mark.parametrize("name", [
-    "17_neutron_to_photon_response.ipynb",
-    "18_engineering_and_detector_analysis.ipynb",
+    "06_nuclear_data.ipynb",
+    "15_material_responses_and_photon_production.ipynb",
 ])
-def test_optional_nuclear_examples_run_without_data(name, monkeypatch):
-    monkeypatch.delenv("ALEATHOR_XSDIR", raising=False)
+def test_optional_nuclear_examples_run_without_data(name, monkeypatch, tmp_path):
+    monkeypatch.setenv("ALEATHOR_XSDIR", str(tmp_path / "missing-xsdir"))
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -58,9 +58,31 @@ def test_optional_nuclear_examples_run_without_data(name, monkeypatch):
     try:
         for index, _, source in checker.code_cells(ROOT / "examples" / name):
             exec(compile(source, f"{name}:cell{index}", "exec"), namespace)
-        assert namespace["enabled"] is False
+        assert namespace["xsdir"] is None
+        if name.startswith("15_"):
+            assert namespace["enabled"] is False
+            assert namespace["photon_enabled"] is False
+        else:
+            assert namespace["nuclides"] == {}
     finally:
         plt.close("all")
+
+
+@pytest.mark.parametrize("name", [
+    "06_nuclear_data.ipynb",
+    "15_material_responses_and_photon_production.ipynb",
+])
+@pytest.mark.parametrize("working_directory", [ROOT, ROOT / "examples"])
+def test_nuclear_notebooks_find_included_data(name, working_directory, monkeypatch):
+    monkeypatch.delenv("ALEATHOR_XSDIR", raising=False)
+    monkeypatch.chdir(working_directory)
+    _, _, setup = next(checker.code_cells(ROOT / "examples" / name))
+    namespace = {"__name__": "__main__"}
+    exec(compile(setup, f"{name}:setup", "exec"), namespace)
+    assert namespace["xsdir_path"] == ROOT / "examples" / "data" / "ace" / "xsdir"
+    assert namespace["xsdir"].count == 5
+    for zaid in ["8016.32c", "26056.32c", "74184.32c", "92235.32c", "92238.32c"]:
+        assert namespace["xsdir"].find(zaid) is not None
 
 
 def test_3d_viewer_notebook_filters_and_png_export(monkeypatch):
@@ -70,7 +92,7 @@ def test_3d_viewer_notebook_filters_and_png_export(monkeypatch):
     import numpy as np
 
     monkeypatch.setattr(plt, "show", lambda: None)
-    name = "12_render_3d.ipynb"
+    name = "10_render_3d.ipynb"
     namespace = {"__name__": "__main__"}
     try:
         for index, _, source in checker.code_cells(ROOT / "examples" / name):

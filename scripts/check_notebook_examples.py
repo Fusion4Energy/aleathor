@@ -26,14 +26,13 @@ MAINTAINED_NOTEBOOKS = (
     "07_jupyter_viewer.ipynb",
     "08_trace_and_trace_many.ipynb",
     "09_plot_ray_slice.ipynb",
-    "12_render_3d.ipynb",
-    "13_coverage_diagnostics.ipynb",
-    "14_filtering.ipynb",
-    "15_jupyter_geometry_diagnostics.ipynb",
-    "16_lost_particle_analysis.ipynb",
-    "17_neutron_to_photon_response.ipynb",
-    "18_engineering_and_detector_analysis.ipynb",
-    "19_verified_slice_geometry_errors.ipynb",
+    "10_render_3d.ipynb",
+    "11_coverage_diagnostics.ipynb",
+    "12_filtering.ipynb",
+    "13_jupyter_geometry_diagnostics.ipynb",
+    "14_lost_particle_analysis.ipynb",
+    "15_material_responses_and_photon_production.ipynb",
+    "16_verified_slice_geometry_errors.ipynb",
 )
 
 
