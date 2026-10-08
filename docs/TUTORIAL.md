@@ -578,7 +578,6 @@ ath.disable_logging()
 
 - Read [Concepts](CONCEPTS.md) for surfaces, sense, regions, cells, and universes.
 - Read [API Reference](API.md) for the complete public API.
-- Read [Current Status](STATUS.md) for alpha-stage caveats.
 
 For runnable, end-to-end examples, see `examples/` in the repository:
 

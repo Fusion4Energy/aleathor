@@ -172,16 +172,7 @@ model.cell_path_at(x, y, z)
 model.trace(...)
 model.plot(...)
 model.save("out.inp")
-model.save("out.alea.xml")
 ```
-
-Native ALEA XML stores cell settings inside a `<parameters>` container, with
-named elements such as `<temperature value="600" units="K" />` and
-`<importance particle="neutron" value="1" />`. Earlier ALEA XML files with
-direct `<importance>` children, generic `<parameter name="...">` entries, or a
-cell `temperature` attribute must be migrated to this format. See the
-[native format specification](csrc/libalea/docs/ALEA_XML_FORMAT.md) for the
-supported settings and MCNP mappings.
 
 Cells and materials are live views into the model. Mutating them updates the
 backend model immediately:
@@ -207,7 +198,6 @@ Local documentation files:
 - [Concepts](docs/CONCEPTS.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [API Reference](docs/API.md)
-- [Current Status](docs/STATUS.md)
 
 
 ## Install from source (for developers)
