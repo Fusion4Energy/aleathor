@@ -26,14 +26,14 @@ def test_maintained_notebook_contract(name):
     path = ROOT / "examples" / name
     assert path.is_file(), f"Missing maintained notebook: {name}"
     assert checker.static_errors(path) == []
-    readme = (ROOT / "examples/README.md").read_text()
+    readme = (ROOT / "examples/README.md").read_text(encoding="utf-8")
     assert f"`{name}`" in readme
 
 
 @pytest.mark.parametrize("name", checker.MAINTAINED_NOTEBOOKS)
 def test_notebook_relative_links_resolve(name):
     path = ROOT / "examples" / name
-    notebook = json.loads(path.read_text())
+    notebook = json.loads(path.read_text(encoding="utf-8"))
     for cell in notebook["cells"]:
         if cell["cell_type"] != "markdown":
             continue
