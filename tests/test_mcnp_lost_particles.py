@@ -33,7 +33,7 @@ def _event_log_tail(*, history: int, surface: int,
 
 def _newcel_block(*, number: int, history: int, cell: int, surface: int,
                   point=(0.0, 0.0, 0.0), direction=(1.0, 0.0, 0.0),
-                  last_event_distance=5.33130e-05, candidates=()) -> str:
+                  last_event_distance=2.50000e-05, candidates=()) -> str:
     return """1   lost particle no. {number:3d}     no cell found in subroutine newcel     history no. {history}
 
  the neutron  currently being tracked has reached surface {surface:9d}  ; there
@@ -43,7 +43,7 @@ def _newcel_block(*, number: int, history: int, cell: int, surface: int,
 
  x,y,z coordinates:          {x:.5E}    {y:.5E}   {z:.5E}
  u,v,w direction cosines:    {u:.5E}   {v:.5E}   {w:.5E}
- energy = 1.40000E+01    weight = 1.00000E+00    time = 4.23568E+01
+ energy = 1.40000E+01    weight = 1.00000E+00    time = 1.25000E+01
  the distance to surface {surface:9d} from the last event is {last_event_distance:.5E}
  the distance to collision from the last event is 1.00000E+36
  the number of neutron  collisions so far in this history is 0
@@ -67,16 +67,16 @@ def test_read_mcnp_lost_particles_streams_complete_and_incomplete_blocks(tmp_pat
     outp.write_text(
         "MCNP output comments mentioning lost particles must be ignored\n" +
         _event_log_tail(
-            history=801990, surface=140476,
-            world_point=(-209.2, 742.4, -319.9),
-            world_direction=(-0.8471, -0.2643, -0.4611),
-            local_point=(769.2, 57.32, -319.9),
-            local_direction=(0.04133, -0.8864, -0.4611)) +
-        _newcel_block(number=1, history=801990, cell=139259, surface=140476,
-                      point=(769.201, 57.3249, -319.938),
-                      direction=(0.0413341, -0.886371, -0.461127),
-                      candidates=(140583, 140584, 140585)) +
-        "1   lost particle no.   2     no cell found in subroutine newcel     history no. 802000\n",
+            history=123456, surface=200001,
+            world_point=(-4.125, 8.25, -1.5),
+            world_direction=(-0.6, 0.0, -0.8),
+            local_point=(12.35, -2.346, 3.457),
+            local_direction=(0.6, 0.8, 0.0)) +
+        _newcel_block(number=1, history=123456, cell=100001, surface=200001,
+                      point=(12.3456, -2.34567, 3.45678),
+                      direction=(0.6, 0.8, 0.0),
+                      candidates=(100002, 100003, 100004)) +
+        "1   lost particle no.   2     no cell found in subroutine newcel     history no. 123466\n",
         encoding="utf-8")
 
     report = ath.read_mcnp_lost_particles(outp)
@@ -85,18 +85,18 @@ def test_read_mcnp_lost_particles_streams_complete_and_incomplete_blocks(tmp_pat
     assert report["record_count"] == 1
     assert report["skipped_record_count"] == 1
     record = report["records"][0]
-    assert record["history_number"] == 801990
-    assert record["current_cell_id"] == 139259
-    assert record["surface_id"] == 140476
-    assert record["point"] == (769.201, 57.3249, -319.938)
-    assert record["direction"] == (0.0413341, -0.886371, -0.461127)
-    assert record["last_event_surface_distance"] == 5.33130e-05
-    assert record["mcnp_candidate_surface_id"] == 140476
-    assert record["mcnp_candidate_source_cell_id"] == 139259
-    assert record["mcnp_candidate_cell_ids"] == [140583, 140584, 140585]
-    assert record["event_log"]["surface_id"] == 140476
-    assert record["event_log"]["world_point"] == (-209.2, 742.4, -319.9)
-    assert record["event_log"]["local_point"] == (769.2, 57.32, -319.9)
+    assert record["history_number"] == 123456
+    assert record["current_cell_id"] == 100001
+    assert record["surface_id"] == 200001
+    assert record["point"] == (12.3456, -2.34567, 3.45678)
+    assert record["direction"] == (0.6, 0.8, 0.0)
+    assert record["last_event_surface_distance"] == 2.50000e-05
+    assert record["mcnp_candidate_surface_id"] == 200001
+    assert record["mcnp_candidate_source_cell_id"] == 100001
+    assert record["mcnp_candidate_cell_ids"] == [100002, 100003, 100004]
+    assert record["event_log"]["surface_id"] == 200001
+    assert record["event_log"]["world_point"] == (-4.125, 8.25, -1.5)
+    assert record["event_log"]["local_point"] == (12.35, -2.346, 3.457)
     assert "subroutine" not in record
     assert "particle_type" not in record
     assert "energy" not in record
@@ -142,15 +142,15 @@ def test_read_mcnp_lost_particles_does_not_overwrite_summary_vectors(tmp_path):
 
 
 def test_lost_particle_analysis_reuses_local_transition_diagnostic(
-        elite_like_nonadjacent_model, tmp_path):
+        synthetic_nonadjacent_model, tmp_path):
     outp = tmp_path / "outp"
     outp.write_text(
-        _newcel_block(number=1, history=801990, cell=139259, surface=140476,
-                      candidates=(140583, 999999)) +
-        _newcel_block(number=1, history=801991, cell=139259, surface=140476),
+        _newcel_block(number=1, history=123456, cell=100001, surface=200001,
+                      candidates=(100002, 999999)) +
+        _newcel_block(number=1, history=123457, cell=100001, surface=200001),
         encoding="utf-8")
 
-    report = elite_like_nonadjacent_model.analysis.analyze_mcnp_lost_particles(outp)
+    report = synthetic_nonadjacent_model.analysis.analyze_mcnp_lost_particles(outp)
 
     assert report["schema"] == ath.MCNP_LOST_PARTICLE_ANALYSIS_SCHEMA
     assert report["summary"]["record_count"] == 2
@@ -167,10 +167,10 @@ def test_lost_particle_analysis_reuses_local_transition_diagnostic(
     assert len(report["groups"]) == 1
     group = report["groups"][0]
     assert group["record_count"] == 2
-    assert group["universe_id"] == 167
-    assert group["current_cell_id"] == 139259
-    assert group["surface_id"] == 140476
-    assert group["after_cell_id"] == 140583
+    assert group["universe_id"] == 10
+    assert group["current_cell_id"] == 100001
+    assert group["surface_id"] == 200001
+    assert group["after_cell_id"] == 100002
     assert group["diagnosis_kind"] == "confirmed_geometry_error"
     assert group["diagnosis_subtype"] == "non_adjacent_transition"
     assert group["geometry_error"] is True
@@ -188,7 +188,7 @@ def test_lost_particle_analysis_reuses_local_transition_diagnostic(
         "probe_distance": 1e-6,
         "max_probe_distance": 8e-6,
         "bounded_by_previous_event": False,
-        "previous_event_distance_upper_bound": 5.3313e-5,
+        "previous_event_distance_upper_bound": 2.5e-5,
     }
     assert record["transition"]["evidence_level"] == "adjacency_plus_coverage"
     assert record["diagnosis"] == {
@@ -198,47 +198,47 @@ def test_lost_particle_analysis_reuses_local_transition_diagnostic(
     }
     assert record["candidate_comparison"] == {
         "relationship": "mcnp_candidates_only",
-        "mcnp_cell_ids": [140583, 999999],
+        "mcnp_cell_ids": [100002, 999999],
         "model_exact_surface_cell_ids": [],
         "shared_cell_ids": [],
-        "mcnp_only_cell_ids": [140583, 999999],
+        "mcnp_only_cell_ids": [100002, 999999],
         "model_only_cell_ids": [],
     }
     assert record["surface_context"] == {
-        "surface_id": 140476,
-        "active_universe_id": 167,
+        "surface_id": 200001,
+        "active_universe_id": 10,
         "same_universe_references": [{
-            "cell_id": 139259, "universe_id": 167, "sense": -1,
+            "cell_id": 100001, "universe_id": 10, "sense": -1,
         }],
         "other_universe_references": [],
     }
 
 
 def test_lost_particle_analysis_does_not_use_travel_distance_as_probe(
-        elite_like_nonadjacent_model, tmp_path):
+        synthetic_nonadjacent_model, tmp_path):
     outp = tmp_path / "outp"
     outp.write_text(_newcel_block(
-        number=1, history=801990, cell=139259, surface=140476,
-        last_event_distance=0.478657), encoding="utf-8")
+        number=1, history=123456, cell=100001, surface=200001,
+        last_event_distance=0.125), encoding="utf-8")
 
-    record = elite_like_nonadjacent_model.analysis \
+    record = synthetic_nonadjacent_model.analysis \
         .analyze_mcnp_lost_particles(outp)["records"][0]
 
     assert record["transition_probe"]["probe_distance"] == 1e-6
     assert record["transition_probe"]["max_probe_distance"] == 8e-6
     assert record["transition_probe"]["previous_event_distance_upper_bound"] \
-        == 0.478657
+        == 0.125
     assert record["transition"]["kind"] == "non_adjacent_transition"
 
 
 def test_lost_particle_analysis_bounds_probe_by_nearby_previous_event(
-        elite_like_nonadjacent_model, tmp_path):
+        synthetic_nonadjacent_model, tmp_path):
     outp = tmp_path / "outp"
     outp.write_text(_newcel_block(
-        number=1, history=801990, cell=139259, surface=140476,
+        number=1, history=123456, cell=100001, surface=200001,
         last_event_distance=4e-7), encoding="utf-8")
 
-    record = elite_like_nonadjacent_model.analysis \
+    record = synthetic_nonadjacent_model.analysis \
         .analyze_mcnp_lost_particles(outp)["records"][0]
 
     assert record["transition_probe"]["probe_distance"] == 5e-8

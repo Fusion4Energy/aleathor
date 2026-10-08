@@ -68,10 +68,10 @@ when the site's MPI and Slurm PMIx installations are compatible. Use `--eye`,
 | `15_material_responses_and_photon_production.ipynb` | Cell material rates, photon-energy windows, three neutron spectra, and reaction attribution; no detector transport | Included ACE tables |
 | `16_verified_slice_geometry_errors.ipynb` | One-call error plotting, bounded native scans, and retained evidence | None |
 
-The maintained sequence runs from 01 to 16. `10_2D_plots`, `10_plot`, `CModel_plots`,
-`16_lost_particle_analysis_copy`, `Copy1`, `Untitled`, backups, and Jupyter
-checkpoints are local/developer artifacts, not maintained examples. They are
-not executed by the example checker.
+The maintained sequence runs from 01 to 16. Private developer notebooks and
+scripts stay in the ignored `.local-only/` directory. Copies, untitled notebooks,
+backups, and Jupyter checkpoints are not maintained examples and are not
+executed by the example checker.
 
 ## Running the examples
 

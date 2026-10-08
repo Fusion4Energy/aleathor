@@ -2,17 +2,17 @@
 #
 # SPDX-License-Identifier: EUPL-1.2
 
-"""Fast end-to-end regression for the E-Lite lost-particle failure mode."""
+"""End-to-end regression for a synthetic non-adjacent transition."""
 
 import pytest
 
 
 BOUNDS = (-2.0, 2.0, -1.0, 1.0)
 TARGET = {
-    "universe_id": 167,
-    "current_cell_id": 139259,
-    "primary_surface_id": 140476,
-    "after_cell_id": 140583,
+    "universe_id": 10,
+    "current_cell_id": 100001,
+    "primary_surface_id": 200001,
+    "after_cell_id": 100002,
 }
 
 
@@ -20,24 +20,24 @@ def _is_target(finding):
     return all(finding.get(name) == value for name, value in TARGET.items())
 
 
-def test_elite_like_defect_survives_hierarchy_screen_and_paginated_verification(
-        elite_like_nonadjacent_model):
-    model = elite_like_nonadjacent_model
+def test_nonadjacent_transition_survives_hierarchy_screen_and_paginated_verification(
+        synthetic_nonadjacent_model):
+    model = synthetic_nonadjacent_model
 
-    local = model.get_universe(167).coverage_at(0.001, 0.0, 0.0)
+    local = model.get_universe(10).coverage_at(0.001, 0.0, 0.0)
     assert local["kind"] == "unique"
-    assert [owner["cell_id"] for owner in local["owners"]] == [140583]
+    assert [owner["cell_id"] for owner in local["owners"]] == [100002]
 
     global_coverage = model.analysis.coverage_at(0.001, 0.0, 0.0)
     assert global_coverage["kind"] == "unique"
-    assert [owner["cell_id"] for owner in global_coverage["owners"]] == [140583]
+    assert [owner["cell_id"] for owner in global_coverage["owners"]] == [100002]
     assert global_coverage["owners"][0]["depth"] == 1
 
     focused = model.analysis.check_transition(
-        universe=167, current_cell=139259, surface=140476,
+        universe=10, current_cell=100001, surface=200001,
         point=(0.0, 0.0, 0.0), direction=(1.0, 0.0, 0.0))
     assert focused["kind"] == "non_adjacent_transition"
-    assert focused["after_cell_id"] == 140583
+    assert focused["after_cell_id"] == 100002
     assert focused["evidence_level"] == "adjacency_plus_coverage"
     assert focused["stable"] is True
     assert focused["complete"] is True
@@ -66,14 +66,14 @@ def test_elite_like_defect_survives_hierarchy_screen_and_paginated_verification(
                for finding in verified["critical_findings"])
     # The exact selected card must survive canonical primitive deduplication.
     assert {finding["source_surface_id"]
-            for finding in verified["critical_findings"]} == {140476}
+            for finding in verified["critical_findings"]} == {200001}
     assert verified["critical_boundary_evidence_count"] == len(
         verified["critical_findings"])
     assert verified["omitted_critical_boundary_evidence_count"] == 0
     for finding in verified["critical_findings"]:
         source = next(piece for piece in finding["boundary_pieces"]
                       if "source" in piece["roles"])
-        assert source["surface_id"] == 140476
+        assert source["surface_id"] == 200001
         assert "primary" in source["roles"]
         assert len(source["uv_points"]) == 17
         assert max(abs(point[0]) for point in source["uv_points"]) < 1e-10
@@ -82,8 +82,8 @@ def test_elite_like_defect_survives_hierarchy_screen_and_paginated_verification(
                 point[1] for point in source["uv_points"])
 
 
-def test_elite_like_defect_reaches_opinionated_viewer_and_receipt(
-        elite_like_nonadjacent_model):
+def test_nonadjacent_transition_reaches_opinionated_viewer_and_receipt(
+        synthetic_nonadjacent_model):
     from aleathor.viewer import SliceViewer
     from aleathor.viewer.panel.presentation import (
         critical_finding_data, diagnostic_result_catalog,
@@ -91,7 +91,7 @@ def test_elite_like_defect_reaches_opinionated_viewer_and_receipt(
     from aleathor.viewer.panel.session import SliceSession
 
     session = SliceSession(SliceViewer(
-        elite_like_nonadjacent_model, bounds=BOUNDS, pixel_size=(32, 16)))
+        synthetic_nonadjacent_model, bounds=BOUNDS, pixel_size=(32, 16)))
     session.apply(record_history=False)
     session.diagnostic_quality = "Balanced"
 
@@ -102,12 +102,12 @@ def test_elite_like_defect_reaches_opinionated_viewer_and_receipt(
     assert transitions["critical_findings"]
     assert all(_is_target(finding)
                for finding in transitions["critical_findings"])
-    assert "Geometry errors found · 1 confirmed evidence group" in \
-        session.diagnostic_summary_text
-    assert "full 2D arrangement is not yet verified" in \
-        session.diagnostic_summary_text
-    assert "NULL transitions: **1**" in session.diagnostic_summary_text
-    assert "clean verdict is unavailable" in session.diagnostic_summary_text
+    assert session.diagnostic_summary_text == "Transitions: **1**"
+    # The compact summary shows findings; the snapshot retains scope limits.
+    verdict = session.investigation_snapshot.verdict
+    assert verdict.state == "problems_found"
+    assert verdict.confirmed_categories == ("transition",)
+    assert verdict.fully_checked is False
 
     markers = critical_finding_data(transitions)
     assert markers["finding_index"] == [0]
@@ -126,20 +126,20 @@ def test_elite_like_defect_reaches_opinionated_viewer_and_receipt(
     assert session.diagnostic_selected_critical_index == 0
     assert session.diagnostic_focus_bounds is not None
     assert session.committed_config.bounds == original_bounds
-    assert "Universe:** U167" in session.diagnostic_detail_text
-    assert "C139259 → C140583" in session.diagnostic_detail_text
+    assert "Universe:** U10" in session.diagnostic_detail_text
+    assert "C100001 → C100002" in session.diagnostic_detail_text
     assert "source blue · retained after-side owners red" in \
         session.diagnostic_detail_text
     assert "A = before · ★ = boundary · B = after" in \
         session.diagnostic_detail_text
     assert "retained sample(s)" in session.diagnostic_detail_text
-    assert "universe=167" in session.diagnostic_selected_evidence_text
-    assert "transition_cell=139259 -> 140583" in \
+    assert "universe=10" in session.diagnostic_selected_evidence_text
+    assert "transition_cell=100001 -> 100002" in \
         session.diagnostic_selected_evidence_text
-    assert "# C139259 (current)" in session.diagnostic_selected_cards_text
-    assert "# C140583 (after, after owner)" in \
+    assert "# C100001 (current)" in session.diagnostic_selected_cards_text
+    assert "# C100002 (after, after owner)" in \
         session.diagnostic_selected_cards_text
-    assert "# S140476 (source, primary)" in \
+    assert "# S200001 (source, primary)" in \
         session.diagnostic_selected_cards_text
 
     selected = selected_critical_evidence_data(
@@ -156,13 +156,17 @@ def test_elite_like_defect_reaches_opinionated_viewer_and_receipt(
     receipt = session.diagnostic_receipt()
     assert receipt["schema"] == "aleathor.slice-diagnostic-receipt.v2"
     assert receipt["certification"]["state"] == "errors_found"
+    assert receipt["certification"]["confirmed_error_group_count"] == 1
+    assert receipt["certification"]["counts"]["transition"] == 1
+    assert receipt["certification"]["arrangement_complete"] is False
+    assert receipt["certification"]["analysis_complete"] is False
     assert receipt["view"]["bounds"] == pytest.approx(BOUNDS)
     assert receipt["transition_receipt"]["verification_complete"] is True
     assert len(receipt["critical_finding_groups"]) == 1
     retained = receipt["critical_finding_groups"][0]
     assert _is_target(retained)
     assert retained["witness_count"] == len(transitions["critical_findings"])
-    assert retained["boundary_pieces"][0]["surface_id"] == 140476
+    assert retained["boundary_pieces"][0]["surface_id"] == 200001
     assert len(retained["boundary_pieces"][0]["uv_points"]) == 17
     assert receipt["transition_receipt"][
         "critical_boundary_evidence_count"] == len(

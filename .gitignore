@@ -110,6 +110,7 @@ cython_debug/
 Thumbs.db
 
 # Project specific
+/.local-only/
 *.inp
 !/examples/*.inp
 !/tests/data/*.inp

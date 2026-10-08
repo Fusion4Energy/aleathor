@@ -2331,7 +2331,7 @@ def _selection_swatch(color_mapper, category: str, identifier: int) -> str:
 
 def _lattice_text(lattice) -> str:
     # The currently exposed volume-path element coordinates are not reliable
-    # for every imported lattice (notably repeated E-lite placements). Keep
+    # for every imported lattice with repeated placements. Keep
     # the verified container/fill relationship visible without implying that
     # the selected placement has been identified.
     return "C{} · {} · U{}".format(

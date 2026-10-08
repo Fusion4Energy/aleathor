@@ -1345,13 +1345,13 @@ def test_panel_critical_findings_are_boundary_markers_with_exact_details():
     finding = {
         "category": "transition", "subtype": "non_adjacent_transition",
         "evidence_level": "adjacency_plus_coverage", "complete": True,
-        "universe_id": 167, "current_cell_id": 139259,
-        "after_cell_id": 140583, "source_surface_id": 140476,
-        "primary_surface_id": 140476, "connecting_surface_id": -1,
+        "universe_id": 10, "current_cell_id": 100001,
+        "after_cell_id": 100002, "source_surface_id": 200001,
+        "primary_surface_id": 200001, "connecting_surface_id": -1,
         "uv": (-209.215343151, 742.422296618),
         "world_point": (-209.215343151, 742.422296618, -319.937974152),
         "source_occurrence_key": 0x123, "source_universe_occurrence_key": 0x45,
-        "owner_cell_ids": [140583], "candidate_cell_ids": [139259, 140583],
+        "owner_cell_ids": [100002], "candidate_cell_ids": [100001, 100002],
     }
     repeated = dict(finding, uv=(-209.216, 742.423), point_index=2)
     data = critical_finding_data({"critical_findings": [finding, repeated]})
@@ -1362,14 +1362,14 @@ def test_panel_critical_findings_are_boundary_markers_with_exact_details():
     assert data["color"] == ["#fb8c00"]
     assert data["marker"] == ["x"]
     assert data["support_count"] == [2]
-    assert "U167 · C139259 → C140583 · S140476" in data["label"][0]
+    assert "U10 · C100001 → C100002 · S200001" in data["label"][0]
     assert "2 exact witnesses" in data["label"][0]
 
     text = critical_finding_text(finding)
     assert "NULL" in text
-    assert "Universe:** U167" in text
-    assert "Transition:** C139259 → C140583" in text
-    assert "S140476 / S140476" in text
+    assert "Universe:** U10" in text
+    assert "Transition:** C100001 → C100002" in text
+    assert "S200001 / S200001" in text
     assert "adjacency_plus_coverage" in text
     assert "Occurrence:** O123 / UO45" in text
 
@@ -1508,9 +1508,9 @@ def test_diagnostic_result_catalog_groups_sorts_filters_and_caps():
     }]}
     transition = {
         "category": "transition", "subtype": "non_adjacent_transition",
-        "complete": True, "universe_id": 167, "current_cell_id": 139259,
-        "after_cell_id": 140583, "primary_surface_id": 140476,
-        "source_surface_id": 140476, "uv": (0.0, 0.0),
+        "complete": True, "universe_id": 10, "current_cell_id": 100001,
+        "after_cell_id": 100002, "primary_surface_id": 200001,
+        "source_surface_id": 200001, "uv": (0.0, 0.0),
     }
     transitions = {"critical_findings": [
         transition, dict(transition, uv=(0.1, 0.1))]}
@@ -1521,7 +1521,7 @@ def test_diagnostic_result_catalog_groups_sorts_filters_and_caps():
     assert catalog["omitted"] == 0
     assert [row["kind"] for row in catalog["rows"]] == ["overlap", "transition"]
     assert catalog["rows"][1]["witness_count"] == 2
-    assert "C139259 → C140583 at S140476" in catalog["rows"][1]["label"]
+    assert "C100001 → C100002 at S200001" in catalog["rows"][1]["label"]
     assert catalog["rows"][1]["indices"] == (0, 1)
     assert catalog["rows"][1]["evidence_group_count"] == 1
 
@@ -1811,11 +1811,11 @@ def test_diagnostic_model_identity_uses_native_counts_without_python_views():
     from aleathor.viewer.panel.session import _diagnostic_model_identity
 
     class Native:
-        cell_count = 450648
-        surface_count = 633916
+        cell_count = 500000
+        surface_count = 750000
 
     class LargeModel:
-        title = "E-lite"
+        title = "Synthetic model"
         _sys = Native()
 
         @property
@@ -1827,8 +1827,8 @@ def test_diagnostic_model_identity_uses_native_counts_without_python_views():
             raise AssertionError("surface wrappers must not be materialized")
 
     assert _diagnostic_model_identity(LargeModel()) == {
-        "kind": "runtime_counts", "title": "E-lite",
-        "cell_count": 450648, "surface_count": 633916,
+        "kind": "runtime_counts", "title": "Synthetic model",
+        "cell_count": 500000, "surface_count": 750000,
         "geometry_revision": 0}
 
 

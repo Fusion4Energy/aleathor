@@ -69,33 +69,33 @@ def multi_cell_model():
 
 
 @pytest.fixture
-def elite_like_nonadjacent_model():
-    """Tiny hierarchical reproduction of the E-Lite selected-card defect.
+def synthetic_nonadjacent_model():
+    """Synthetic nested half-spaces separated by distinct coincident plane cards.
 
     The two local planes are geometrically identical but retain distinct MCNP
-    surface-card IDs. Cell 139259 leaves through card 140476, while the unique
-    after-side owner 140583 references only card 140591. The child geometry is
-    placed in universe 167 behind a root fill so the complete slice path also
+    surface-card IDs. Cell 100001 leaves through card 200001, while the unique
+    after-side owner 100002 references only card 200002. The child geometry is
+    placed in universe 10 behind a root fill so the complete slice path also
     exercises occurrence-aware local-universe traversal.
     """
     import aleathor as ath
 
-    model = ath.Model("E-Lite non-adjacent transition regression")
+    model = ath.Model("Synthetic non-adjacent transition regression")
     selected = ath.Plane(
-        1.0, 0.0, 0.0, 0.0, surface_id=140476)
+        1.0, 0.0, 0.0, 0.0, surface_id=200001)
     tied = ath.Plane(
-        1.0, 0.0, 0.0, 0.0, surface_id=140591)
+        1.0, 0.0, 0.0, 0.0, surface_id=200002)
     model.add_cell(
-        region=-selected, cell_id=139259, universe=167,
-        name="E-Lite current cell")
+        region=-selected, cell_id=100001, universe=10,
+        name="Synthetic current cell")
     model.add_cell(
-        region=+tied, cell_id=140583, universe=167,
-        name="E-Lite unique non-adjacent owner")
+        region=+tied, cell_id=100002, universe=10,
+        name="Synthetic unique non-adjacent owner")
 
     container = ath.RPP(-5.0, 5.0, -5.0, 5.0, -5.0, 5.0)
     model.add_cell(
-        region=-container, cell_id=1, fill=167,
-        name="identity placement of universe 167")
+        region=-container, cell_id=1, fill=10,
+        name="identity placement of universe 10")
     return model
 
 
