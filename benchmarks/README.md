@@ -1,7 +1,7 @@
 # Performance benchmarks
 
-`benchmark_photon_source.py` compares the original sampled neutron-to-photon
-response, hybrid deterministic response, bounded source accumulation, and a
+`benchmark_photon_source.py` measures the macroscopic photon-production
+matrix, bounded source accumulation, and a
 joint isotope/reaction/neutron-interval query using a caller-supplied ACE
 `xsdir` and ZAID. For example:
 

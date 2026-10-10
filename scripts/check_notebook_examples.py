@@ -76,7 +76,7 @@ def execute(path: Path, timeout: float, kernel: str) -> list[str]:
 
     errors = []
     manager = KernelManager(kernel_name=kernel)
-    manager.start_kernel(cwd=str(ROOT), env={**os.environ, "MPLBACKEND": "Agg"})
+    manager.start_kernel(cwd=str(path.parent), env={**os.environ, "MPLBACKEND": "Agg"})
     client = manager.client()
     client.start_channels()
     try:

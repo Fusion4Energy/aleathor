@@ -1868,7 +1868,7 @@ region.get_surfaces()        # Set of all referenced surfaces
 
 ---
 
-## Nuclear photon-production responses
+## Macroscopic photon-production cross sections and sources
 
 The optional nuclear-data workflow uses continuous-energy neutron ACE tables
 with decoded photon-production data:
@@ -1882,7 +1882,7 @@ iron = Nuclide(xsdir, "26056.32c")
 steel = NucMaterial().add(iron, number_density=0.08)
 
 neutron_energies = np.geomspace(1e-3, 20.0, 200)  # MeV
-curve = steel.photon_window_response(
+curve = steel.macroscopic_photon_production_xs(
     neutron_energies,
     photon_window=(0.9, 1.1),
     samples_per_channel=4096,
@@ -1906,7 +1906,7 @@ nuclear_steel = steel.nuclear(
     default_library=".32c",
     kT=5.17e-8,  # MeV (about 600 K)
 )
-curve = nuclear_steel.photon_window_response(
+curve = nuclear_steel.macroscopic_photon_production_xs(
     neutron_energies,
     photon_window=(0.9, 1.1),
 )
@@ -1973,23 +1973,45 @@ tables. An explicit `cell.nuclear(..., kT=...)` overrides it. If no cell
 temperature is set, the library tables named by the material are used without
 temperature interpolation. `cell.temperature_K = None` clears the value.
 
-`curve.values` is the macroscopic production response in cm⁻¹: expected
+`macroscopic_photon_production_xs()` calculates a cross section for the selected
+photon window versus incident neutron energy, without applying neutron flux.
+
+`curve.values` is the macroscopic photon-production cross section in cm⁻¹: expected
 photons in the selected window per centimetre of neutron path. The
 `curve.yield_per_collision` property divides by the material's total
 macroscopic cross section. It is an expected photon count and may exceed one;
 it is not the probability that at least one matching photon is emitted.
 
-Use multiple photon bins to construct a response matrix and fold it with a
-local differential neutron flux:
+`macroscopic_photon_production_xs()` returns a
+`MacroscopicPhotonProductionCurve`. Use multiple photon bins to construct a
+`MacroscopicPhotonProductionMatrix` and fold it with a local differential
+neutron flux. Matrix entries have units cm⁻¹, already integrated over their
+photon bins; they are not differential cross sections in cm⁻¹/MeV:
 
 ```python
-response = steel.photon_response(
+response = steel.macroscopic_photon_production_matrix(
     neutron_energies,
     photon_edges=np.linspace(0.0, 20.0, 201),
 )
 source = response.fold(local_flux)  # local_flux: n/cm²/s/MeV
 source.rates                       # photons/cm³/s in each photon bin
 ```
+
+`response.plot()` overlays discrete single-line channels at their physical
+photon energies with a fixed thickness, including where they overlap a
+continuum. The heatmap colours represent production per photon bin; overlay
+colours represent production integrated over each line, using the same scale.
+Coincident lines are summed. Thickness is a display choice, not energy
+broadening. Use `response.plot(line_width=2)` to change it, or
+`response.plot(discrete_lines=False)` to show only the heatmap.
+
+Line metadata is retained by default for ACE laws 2 and 3 in
+`response.discrete_line_energies` (MeV) and `response.discrete_line_values`
+(cm⁻¹). Both have shape `(production channels, neutron energies)`; zero
+production marks inactive, out-of-range, or other channels. Pass
+`include_lines=False` to `macroscopic_photon_production_matrix()` to omit these arrays. The
+`photon_source()` workflow omits them automatically, since folding does not
+need plot metadata. Tabular spectra remain represented by the heatmap.
 
 `response.production_total` contains the aggregate response published in the
 ACE table when available; for components without one, it falls back to the
@@ -2006,16 +2028,13 @@ Unverified responses remain available by default but do not claim complete
 channel coverage. Their requested-grid relative difference is `NaN` because
 there is no independent aggregate reference.
 
-The estimator samples outgoing photon distributions separately for each active
-channel and weights them by their exact production response. Its
-`standard_error` reports sampling error only; it does not represent uncertainty
-in the evaluated nuclear data. The same seed produces deterministic results.
-
-For repeated response calculations, pass `method="hybrid"` to integrate
-supported discrete and tabular photon spectra directly and sample remaining
-laws. `method="deterministic"` requires every active law to be integrable and
-raises if one is unsupported. The default `photon_response()` method remains
-`"monte_carlo"` for compatibility.
+All photon-production calculations integrate supported discrete and tabular
+spectra directly and sample remaining distributions. There is no `method`
+selector. `samples_per_channel` and `seed` control only the sampling fallback;
+they do not affect directly integrated channels. Contributions are weighted
+by their exact production cross sections. `standard_error` reports sampling
+error only, not uncertainty in the evaluated nuclear data. The same seed
+reproduces the sampled results.
 
 When the main result is a source under one pointwise neutron spectrum, use the
 direct source calculation. It processes bounded neutron-energy blocks rather
@@ -2025,7 +2044,7 @@ than retaining the full response matrix:
 from aleathor.experimental.spectra import NeutronSpectrum
 
 spectrum = NeutronSpectrum.pointwise(neutron_energies, local_flux)
-source = steel.photon_source(spectrum, photon_edges, method="hybrid")
+source = steel.photon_source(spectrum, photon_edges)
 source.rates  # photons/cm³/s per gamma bin
 source.total_rate_density                    # only inside photon_edges
 source.decoded_production_rate_density       # all decoded gamma energies

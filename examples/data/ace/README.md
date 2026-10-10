@@ -2,14 +2,16 @@
 
 This directory contains gzip-compressed copies of the five FENDL-3.2c neutron
 ACE tables used by notebooks 06 and 15. Both notebooks unpack and verify the
-tables automatically on first use, then reuse the local files. They work from
-the repository root or `examples/`. Set `ALEATHOR_XSDIR` to use another library.
+tables automatically on first use, then reuse the local files. Run notebook 15
+from `examples/`; notebook 06 also works from the repository root.
+To use another library, edit `xsdir_path`
+in notebook 15 or set `ALEATHOR_XSDIR` for notebook 06.
 
 | File | Table | Used by |
 | --- | --- | --- |
 | `08O_016.gz` | `8016.32c` | 06: UO2 material |
-| `26Fe056.gz` | `26056.32c` | 15: photon production and attribution |
-| `74W_184.gz` | `74184.32c` | 15: geometry-cell material responses |
+| `26Fe056.gz` | `26056.32c` | Available for alternative model materials |
+| `74W_184.gz` | `74184.32c` | 15: tungsten wall cross sections, photon production, and attribution |
 | `92U_235.gz` | `92235.32c` | 06: cross sections and fission yields |
 | `92U_238.gz` | `92238.32c` | 06: UO2 material and temperature selection |
 

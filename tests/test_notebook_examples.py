@@ -45,7 +45,6 @@ def test_notebook_relative_links_resolve(name):
 
 @pytest.mark.parametrize("name", [
     "06_nuclear_data.ipynb",
-    "15_material_responses_and_photon_production.ipynb",
 ])
 def test_optional_nuclear_examples_run_without_data(name, monkeypatch, tmp_path):
     monkeypatch.setenv("ALEATHOR_XSDIR", str(tmp_path / "missing-xsdir"))
@@ -59,27 +58,23 @@ def test_optional_nuclear_examples_run_without_data(name, monkeypatch, tmp_path)
         for index, _, source in checker.code_cells(ROOT / "examples" / name):
             exec(compile(source, f"{name}:cell{index}", "exec"), namespace)
         assert namespace["xsdir"] is None
-        if name.startswith("15_"):
-            assert namespace["enabled"] is False
-            assert namespace["photon_enabled"] is False
-        else:
-            assert namespace["nuclides"] == {}
+        assert namespace["nuclides"] == {}
     finally:
         plt.close("all")
 
 
-@pytest.mark.parametrize("name", [
-    "06_nuclear_data.ipynb",
-    "15_material_responses_and_photon_production.ipynb",
+@pytest.mark.parametrize("name, working_directory", [
+    ("06_nuclear_data.ipynb", ROOT),
+    ("06_nuclear_data.ipynb", ROOT / "examples"),
+    ("15_material_responses_and_photon_production.ipynb", ROOT / "examples"),
 ])
-@pytest.mark.parametrize("working_directory", [ROOT, ROOT / "examples"])
 def test_nuclear_notebooks_find_included_data(name, working_directory, monkeypatch):
     monkeypatch.delenv("ALEATHOR_XSDIR", raising=False)
     monkeypatch.chdir(working_directory)
     _, _, setup = next(checker.code_cells(ROOT / "examples" / name))
     namespace = {"__name__": "__main__"}
     exec(compile(setup, f"{name}:setup", "exec"), namespace)
-    assert namespace["xsdir_path"] == ROOT / "examples" / "data" / "ace" / "xsdir"
+    assert namespace["xsdir_path"].resolve() == ROOT / "examples" / "data" / "ace" / "xsdir"
     assert namespace["xsdir"].count == 5
     for zaid in ["8016.32c", "26056.32c", "74184.32c", "92235.32c", "92238.32c"]:
         assert namespace["xsdir"].find(zaid) is not None

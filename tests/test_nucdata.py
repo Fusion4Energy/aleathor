@@ -10,7 +10,8 @@ import pytest
 import aleathor as ath
 from aleathor.nucdata import (
     XsDir, Nuclide, ThermalScattering, NucMaterial, Multigroup,
-    PhotonResponse, PhotonResponseCurve, PhotonSourceSpectrum,
+    MacroscopicPhotonProductionMatrix, MacroscopicPhotonProductionCurve,
+    PhotonSourceSpectrum,
     parse_zaid, reaction_classify,
 )
 
@@ -24,23 +25,23 @@ def test_hybrid_photon_source_on_pinned_njoy07_fixture():
     energies = np.array([1.0, 2.0, 3.0])
     edges = np.array([0.0, 0.771, 1.0, 3.0, 12.0])
     flux = np.array([1.0, 2.0, 1.0])
-    response = material.photon_response(
-        energies, edges, method="hybrid", samples_per_channel=128,
+    response = material.macroscopic_photon_production_matrix(
+        energies, edges, samples_per_channel=128,
         include_channels=True)
     line = next(i for i, channel in enumerate(response.channels)
                 if channel["mt"] == 4001)
     assert response.channel_values[line, 0, 0] == 0.0
     assert response.channel_values[line, 0, 1] > 0.0
     assert response.channel_standard_error[line, 0].sum() == 0.0
-    exact = material.photon_response(
-        energies, edges, method="deterministic", samples_per_channel=1)
+    exact = material.macroscopic_photon_production_matrix(
+        energies, edges, samples_per_channel=1)
     np.testing.assert_allclose(exact.values, response.values, rtol=0, atol=1e-14)
     assert np.all(exact.standard_error == 0.0)
 
     from aleathor.experimental.spectra import NeutronSpectrum
     source = material.photon_source(
         NeutronSpectrum.pointwise(energies, flux), edges,
-        method="hybrid", samples_per_channel=128, chunk_size=1)
+        samples_per_channel=128, chunk_size=1)
     np.testing.assert_allclose(source.rates, response.fold(flux).rates,
                                rtol=0, atol=1e-14)
     assert source.coverage_status == "verified"
@@ -364,7 +365,7 @@ class TestPhotonResponse:
     def test_window_curve_and_flux_folding(self):
         import numpy as np
 
-        response = PhotonResponse(
+        response = MacroscopicPhotonProductionMatrix(
             neutron_energies=np.array([1.0, 2.0, 3.0]),
             photon_edges=np.array([0.0, 1.0, 2.0]),
             values=np.array([[1.0, 2.0], [2.0, 4.0], [3.0, 6.0]]),
@@ -389,7 +390,7 @@ class TestPhotonResponse:
     def test_native_audit_controls_completeness_on_off_grid_values(self):
         import numpy as np
 
-        response = PhotonResponse(
+        response = MacroscopicPhotonProductionMatrix(
             neutron_energies=np.array([1.5]),
             photon_edges=np.array([0.0, 1.0]),
             values=np.array([[0.994]]),
@@ -408,7 +409,7 @@ class TestPhotonResponse:
             == pytest.approx(0.006)
 
     def test_source_separates_unverified_channels_and_out_of_range_photons(self):
-        response = PhotonResponse(
+        response = MacroscopicPhotonProductionMatrix(
             neutron_energies=np.array([1.0, 2.0, 3.0]),
             photon_edges=np.array([0.0, 1.0, 2.0]),
             values=np.array([[1.0, 2.0], [2.0, 4.0], [3.0, 6.0]]),
@@ -429,7 +430,7 @@ class TestPhotonResponse:
         assert source.aggregate_production_rate_density is None
         assert source.aggregate_gap_rate_density is None
 
-        inconsistent = PhotonResponse(
+        inconsistent = MacroscopicPhotonProductionMatrix(
             neutron_energies=response.neutron_energies,
             photon_edges=response.photon_edges,
             values=response.values, standard_error=response.standard_error,
@@ -453,7 +454,7 @@ class TestPhotonResponse:
             aggregate_available = False
             consistent = True
 
-            def photon_response(self, energies, edges, **_kwargs):
+            def macroscopic_photon_production_matrix(self, energies, edges, **_kwargs):
                 return {
                     "values": np.ones((len(energies), len(edges) - 1)),
                     "standard_error": np.zeros((len(energies), len(edges) - 1)),
@@ -468,20 +469,20 @@ class TestPhotonResponse:
         material = object.__new__(NucMaterial)
         material._mat = native
         material._components = [(FakeNuclide(), 1.0)]
-        response = material.photon_response([1.0, 2.0], [0.0, 1.0])
+        response = material.macroscopic_photon_production_matrix([1.0, 2.0], [0.0, 1.0])
         assert response.coverage_status == "unverified"
         native.aggregate_available = True
         native.consistent = False
         with pytest.raises(RuntimeError, match="native ACE energy grid"):
-            material.photon_response([1.0, 2.0], [0.0, 1.0])
-        partial = material.photon_response(
+            material.macroscopic_photon_production_matrix([1.0, 2.0], [0.0, 1.0])
+        partial = material.macroscopic_photon_production_matrix(
             [1.0, 2.0], [0.0, 1.0], allow_partial=True)
         assert partial.coverage_status == "inconsistent"
 
     def test_single_window_collision_yield_masks_zero_total(self):
         import numpy as np
 
-        curve = PhotonResponseCurve(
+        curve = MacroscopicPhotonProductionCurve(
             neutron_energies=np.array([1.0, 2.0]),
             photon_window=(0.9, 1.1),
             values=np.array([0.2, 0.0]),
@@ -499,7 +500,7 @@ class TestPhotonResponse:
     def test_fold_rejects_non_differential_or_unsorted_input(self):
         import numpy as np
 
-        response = PhotonResponse(
+        response = MacroscopicPhotonProductionMatrix(
             neutron_energies=np.array([2.0, 1.0]),
             photon_edges=np.array([0.0, 1.0]),
             values=np.ones((2, 1)), standard_error=np.zeros((2, 1)),
@@ -519,7 +520,7 @@ class TestPhotonResponse:
             def __init__(self):
                 self.calls = []
 
-            def photon_response(self, energies, edges, **kwargs):
+            def macroscopic_photon_production_matrix(self, energies, edges, **kwargs):
                 edges = np.asarray(edges, dtype=float)
                 self.calls.append(edges.copy())
                 shape = (len(energies), len(edges) - 1)

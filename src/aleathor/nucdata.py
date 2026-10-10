@@ -680,7 +680,7 @@ class NucMaterial:
             self._components.append((upper, fraction * density))
         return self
 
-    def photon_response(
+    def macroscopic_photon_production_matrix(
         self,
         neutron_energies,
         photon_edges,
@@ -689,39 +689,41 @@ class NucMaterial:
         seed: int = 1,
         allow_partial: bool = False,
         include_channels: bool = False,
-        method: str = "monte_carlo",
+        include_lines: bool = True,
         _energy_offset: int = 0,
         _component_filter: int = -1,
         _parent_mt_filter: int = -1,
-    ) -> 'PhotonResponse':
-        """Estimate a neutron-to-photon production response matrix.
+    ) -> 'MacroscopicPhotonProductionMatrix':
+        """Calculate a matrix of macroscopic photon-production cross sections.
 
         Rows correspond to pointwise incident neutron energies and columns to
         photon bins. Values are expected photons in each bin per centimetre of
-        neutron path through this material (cm⁻¹). Sampling is stratified by
-        photon-production channel and weighted with its exact production
-        response.
+        neutron path through this material (cm⁻¹), already integrated over
+        each photon bin. No neutron flux is applied. Supported distributions
+        are integrated directly; remaining distributions are sampled per
+        channel and weighted with their exact production cross sections.
 
         Args:
             neutron_energies: One-dimensional incident-energy points (MeV).
             photon_edges: Strictly increasing photon-bin edges (MeV). Bins are
                 left-closed/right-open, except that the last includes its upper edge.
-            samples_per_channel: Photon samples per active channel and neutron
-                energy. More samples reduce the reported Monte Carlo error.
+            samples_per_channel: Photon samples per channel and neutron energy
+                when direct integration is unavailable. More samples reduce
+                the reported Monte Carlo error for those channels only.
             seed: Seed for deterministic event-addressed sampling.
             allow_partial: Return a result when decoded channels fail the
                 native-grid audit against the published aggregate response.
             include_channels: Preserve individual production-channel responses.
                 This is normally only needed internally for
                 :meth:`PhotonSourceSpectrum.contributors`.
-            method: ``"monte_carlo"`` preserves the original sampler;
-                ``"hybrid"`` integrates supported lines and tabular spectra;
-                ``"deterministic"`` requires every active channel to be
-                integrable and raises for an unsupported distribution.
+            include_lines: Retain energies and macroscopic production cross
+                sections for single-line channels (ACE laws 2 and 3), so plots
+                can show lines even within a continuum. Storage scales with
+                channel count times neutron-energy count, not photon-bin count.
 
         Returns:
-            :class:`PhotonResponse` with response values, sampling errors, and
-            channel-coverage information.
+            :class:`MacroscopicPhotonProductionMatrix` with bin-integrated
+            cross sections, sampling errors, and channel-coverage information.
         """
         energies = np.ascontiguousarray(neutron_energies, dtype=float)
         edges = np.ascontiguousarray(photon_edges, dtype=float)
@@ -733,22 +735,19 @@ class NucMaterial:
                 not isinstance(samples_per_channel, (int, np.integer)) or
                 samples_per_channel <= 0):
             raise ValueError("samples_per_channel must be a positive integer")
-        if method not in {"monte_carlo", "hybrid", "deterministic"}:
-            raise ValueError("method must be 'monte_carlo', 'hybrid', or 'deterministic'")
         if not any(nuclide.photon_productions() for nuclide, _ in self._components):
             raise ValueError("material has no decoded neutron-induced photon-production channels")
 
-        native = self._mat.photon_response(
+        native = self._mat.macroscopic_photon_production_matrix(
             energies, edges,
             samples_per_channel=int(samples_per_channel), seed=int(seed),
             by_channel=bool(include_channels),
-            deterministic_lines=method != "monte_carlo",
             energy_offset=int(_energy_offset),
             component_filter=int(_component_filter),
             parent_mt_filter=int(_parent_mt_filter),
-            deterministic_only=method == "deterministic",
+            include_lines=bool(include_lines),
         )
-        result = PhotonResponse(
+        result = MacroscopicPhotonProductionMatrix(
             neutron_energies=energies.copy(),
             photon_edges=edges.copy(),
             values=native["values"],
@@ -763,6 +762,8 @@ class NucMaterial:
             channel_standard_error=native.get("channel_standard_error"),
             aggregate_available=native.get("aggregate_available"),
             native_grid_consistent=native.get("native_grid_consistent"),
+            discrete_line_energies=native.get("discrete_line_energies"),
+            discrete_line_values=native.get("discrete_line_values"),
         )
         if not allow_partial and result.coverage_status == "inconsistent":
             raise RuntimeError(
@@ -775,7 +776,7 @@ class NucMaterial:
     def photon_source(
         self, spectrum, photon_edges, *, samples_per_channel: int = 2048,
         seed: int = 1, allow_partial: bool = False,
-        method: str = "hybrid", chunk_size: int = 32,
+        chunk_size: int = 32,
         memory_budget_bytes: int = 64 << 20,
     ) -> 'PhotonSourceSpectrum':
         """Fold a pointwise neutron spectrum without storing a full response.
@@ -783,6 +784,8 @@ class NucMaterial:
         The returned source can answer isotope, reaction, and incident-energy
         attribution queries by evaluating bounded channel blocks on demand.
         ``memory_budget_bytes`` bounds the response arrays for one block.
+        Supported photon distributions are integrated directly; others use
+        ``samples_per_channel`` samples per channel and neutron energy.
         """
         if getattr(spectrum, "representation", None) != "pointwise":
             raise ValueError("photon_source requires a pointwise neutron spectrum")
@@ -806,8 +809,6 @@ class NucMaterial:
                 int(memory_budget_bytes) != memory_budget_bytes or
                 memory_budget_bytes < 1024):
             raise ValueError("memory_budget_bytes must be an integer of at least 1024")
-        if method not in {"monte_carlo", "hybrid", "deterministic"}:
-            raise ValueError("method must be 'monte_carlo', 'hybrid', or 'deterministic'")
         if (isinstance(samples_per_channel, bool) or
                 not isinstance(samples_per_channel, (int, np.integer)) or
                 samples_per_channel <= 0):
@@ -819,7 +820,7 @@ class NucMaterial:
             material.add(nuclide, density)
         evaluator = _PhotonSourceEvaluator(
             material, energy, flux, edges, int(samples_per_channel),
-            int(seed), bool(allow_partial), method, int(chunk_size),
+            int(seed), bool(allow_partial), int(chunk_size),
             int(memory_budget_bytes))
         rates, errors, status, decoded_rate, aggregate_rate = evaluator.total()
         return PhotonSourceSpectrum(
@@ -830,24 +831,30 @@ class NucMaterial:
             aggregate_production_rate_density=aggregate_rate,
             _evaluator=evaluator)
 
-    def photon_window_response(
+    def macroscopic_photon_production_xs(
         self,
         neutron_energies,
         photon_window,
         **kwargs,
-    ) -> 'PhotonResponseCurve':
-        """Photon production in one energy window versus neutron energy.
+    ) -> 'MacroscopicPhotonProductionCurve':
+        """Macroscopic photon-production cross section in one photon window.
 
-        This is the direct answer to "how strongly can each incident neutron
-        energy generate photons in this energy interval?". The returned
-        macroscopic response is in cm⁻¹ and can be folded with a local
-        differential neutron flux.
+        At each incident neutron energy, ``values`` gives the expected number
+        of photons in ``photon_window`` per centimetre of neutron path (cm⁻¹).
+        This includes material number densities and photon multiplicities;
+        it is not an emission probability. No neutron flux is applied.
+
+        ``photon_window`` is a (low, high) pair in MeV. Calculation options
+        are forwarded to :meth:`macroscopic_photon_production_matrix`, including
+        ``samples_per_channel`` and ``allow_partial``. The returned
+        :class:`MacroscopicPhotonProductionCurve` also
+        exposes ``yield_per_collision``, an expected photon count per collision.
         """
         try:
             low, high = photon_window
         except (TypeError, ValueError) as exc:
             raise ValueError("photon_window must be a (low, high) pair in MeV") from exc
-        response = self.photon_response(
+        response = self.macroscopic_photon_production_matrix(
             neutron_energies, [low, high], **kwargs)
         return response.window_curve()
 
@@ -856,10 +863,10 @@ class NucMaterial:
         neutron_energies,
         photon_windows,
         **kwargs,
-    ) -> Tuple['PhotonResponseCurve', ...]:
-        """Evaluate several photon windows with shared Monte Carlo runs.
+    ) -> Tuple['MacroscopicPhotonProductionCurve', ...]:
+        """Evaluate several photon windows with shared channel evaluations.
 
-        Non-overlapping windows are sampled together as bins of one response
+        Non-overlapping windows are evaluated together as bins of one response
         calculation. Overlapping windows are split into the minimum practical
         number of non-overlapping batches, preserving input order in the
         returned tuple.
@@ -893,7 +900,7 @@ class NucMaterial:
         for batch in batches:
             edges = sorted({edge for _, low, high in batch
                             for edge in (low, high)})
-            response = self.photon_response(
+            response = self.macroscopic_photon_production_matrix(
                 neutron_energies, edges, **kwargs)
             for original_index, low, high in batch:
                 bin_index = int(np.searchsorted(response.photon_edges, low))
@@ -1110,8 +1117,12 @@ def _trapezoid_weights(x: np.ndarray) -> np.ndarray:
 
 
 @dataclass(frozen=True)
-class PhotonResponseCurve:
-    """Macroscopic production response for one photon-energy window."""
+class MacroscopicPhotonProductionCurve:
+    """Macroscopic photon-production cross section for one photon window.
+
+    ``values`` is in cm⁻¹: expected photons in the window per centimetre of
+    neutron path, evaluated at each incident neutron energy.
+    """
 
     neutron_energies: np.ndarray
     photon_window: Tuple[float, float]
@@ -1163,7 +1174,9 @@ class PhotonResponseCurve:
         ax.set_yscale("log")
         ax.set_xlabel("Incident neutron energy (MeV)")
         low, high = self.photon_window
-        ax.set_ylabel(f"Photon production in [{low:g}, {high:g}] MeV (cm⁻¹)")
+        ax.set_ylabel(
+            f"Macroscopic photon-production cross section (cm⁻¹)\n"
+            f"Photon energy: [{low:g}, {high:g}] MeV")
         ax.grid(True, which="both", alpha=0.25)
         return ax.figure
 
@@ -1372,7 +1385,7 @@ class _PhotonSourceEvaluator:
     """Bounded, deterministic-order reduction of native response blocks."""
 
     def __init__(self, material, energies, flux, edges, samples, seed,
-                 allow_partial, method, chunk_size, memory_budget_bytes=64 << 20):
+                 allow_partial, chunk_size, memory_budget_bytes=64 << 20):
         self.material = material
         self.energies = np.array(energies, dtype=float, copy=True)
         self.flux = np.array(flux, dtype=float, copy=True)
@@ -1382,7 +1395,6 @@ class _PhotonSourceEvaluator:
         self.samples = samples
         self.seed = seed
         self.allow_partial = allow_partial
-        self.method = method
         self.chunk_size = chunk_size
         self.memory_budget_bytes = memory_budget_bytes
         self._cache_key = None
@@ -1407,11 +1419,11 @@ class _PhotonSourceEvaluator:
         block_size = min(self.chunk_size, available // bytes_per_node)
         for start in range(0, len(self.energies), block_size):
             end = min(start + block_size, len(self.energies))
-            response = self.material.photon_response(
+            response = self.material.macroscopic_photon_production_matrix(
                 self.energies[start:end], edges,
                 samples_per_channel=self.samples, seed=self.seed,
                 allow_partial=self.allow_partial,
-                include_channels=channels, method=self.method,
+                include_channels=channels, include_lines=False,
                 _energy_offset=start,
                 _component_filter=component_filter,
                 _parent_mt_filter=parent_mt_filter)
@@ -1591,8 +1603,13 @@ class _PhotonSourceEvaluator:
 
 
 @dataclass(frozen=True)
-class PhotonResponse:
-    """Pointwise neutron-to-photon macroscopic production response."""
+class MacroscopicPhotonProductionMatrix:
+    """Macroscopic photon-production cross sections in cm⁻¹.
+
+    Rows are incident neutron-energy points; columns are emitted photon-energy
+    bins. Each value is integrated over its photon bin. Folding with a local
+    differential neutron flux gives photon source rate densities.
+    """
 
     neutron_energies: np.ndarray
     photon_edges: np.ndarray
@@ -1608,6 +1625,10 @@ class PhotonResponse:
     channel_standard_error: Optional[np.ndarray] = None
     aggregate_available: Optional[bool] = None
     native_grid_consistent: Optional[bool] = None
+    # Shape (production channels, neutron energies). Values are line-integrated
+    # cm^-1; zero denotes an inactive, out-of-range, or non-single-line channel.
+    discrete_line_energies: Optional[np.ndarray] = None
+    discrete_line_values: Optional[np.ndarray] = None
 
     @property
     def coverage_status(self) -> str:
@@ -1665,14 +1686,14 @@ class PhotonResponse:
             where=self.collision_total[:, None] > 0.0,
         )
 
-    def bin_curve(self, index: int) -> PhotonResponseCurve:
+    def bin_curve(self, index: int) -> MacroscopicPhotonProductionCurve:
         """Return the response curve for one existing photon bin."""
         if isinstance(index, bool) or not isinstance(index, (int, np.integer)):
             raise TypeError("bin index must be an integer")
         index = int(index)
         if index < 0 or index >= self.values.shape[1]:
             raise IndexError("photon bin index out of range")
-        return PhotonResponseCurve(
+        return MacroscopicPhotonProductionCurve(
             neutron_energies=self.neutron_energies,
             photon_window=(float(self.photon_edges[index]),
                            float(self.photon_edges[index + 1])),
@@ -1685,7 +1706,7 @@ class PhotonResponse:
             seed=self.seed,
         )
 
-    def window_curve(self) -> PhotonResponseCurve:
+    def window_curve(self) -> MacroscopicPhotonProductionCurve:
         """Return a curve when this response contains exactly one photon bin."""
         if self.values.shape[1] != 1:
             raise ValueError("window_curve requires exactly one photon bin")
@@ -1736,26 +1757,72 @@ class PhotonResponse:
                 else float(weights @ self.production_total)),
         )
 
-    def plot(self, *, ax=None, log_norm: bool = True, **kwargs):
-        """Plot neutron energy versus emitted photon energy."""
+    def plot(self, *, ax=None, log_norm: bool = True,
+             discrete_lines: bool = True, line_width: float = 1.5, **kwargs):
+        """Plot neutron energy versus emitted photon energy.
+
+        Retained single-line channels are overlaid at their actual photon
+        energies with fixed width in points, even within a continuum. Their
+        colours show line-integrated production; the heatmap shows production
+        per photon bin, using the same colour scale. Coincident line energies
+        are summed. Overlay thickness is visual, not a physical energy width.
+        Set ``discrete_lines=False`` for the heatmap alone. Without retained
+        line data (``include_lines=False``), only the heatmap is drawn.
+        """
         import matplotlib.pyplot as plt
+        from matplotlib.collections import LineCollection
         from matplotlib.colors import LogNorm
         if ax is None:
             _, ax = plt.subplots()
         centers = 0.5 * (self.photon_edges[:-1] + self.photon_edges[1:])
+        rows = np.empty(0, dtype=int)
+        line_energies = line_values = np.empty(0)
+        if (discrete_lines and self.discrete_line_energies is not None
+                and self.discrete_line_values is not None):
+            channels, rows = np.nonzero(self.discrete_line_values > 0.0)
+            if rows.size:
+                # Sum contributions at identical physical photon energies,
+                # without merging distinct transitions in the same photon bin.
+                coordinates = np.column_stack((
+                    rows, self.discrete_line_energies[channels, rows]))
+                coordinates, inverse = np.unique(
+                    coordinates, axis=0, return_inverse=True)
+                line_values = np.bincount(
+                    inverse, weights=self.discrete_line_values[channels, rows])
+                rows = coordinates[:, 0].astype(int)
+                line_energies = coordinates[:, 1]
         positive = self.values[self.values > 0.0]
+        if line_values.size:
+            positive = np.concatenate((positive, line_values))
         norm = LogNorm(vmin=positive.min(), vmax=positive.max()) \
             if log_norm and positive.size else None
         mesh = ax.pcolormesh(
             self.neutron_energies, centers, self.values.T,
             shading="nearest", norm=norm, **kwargs,
         )
+        if rows.size:
+            # Match the heatmap's neutron cells, without bridging inactive rows.
+            boundaries = mesh.get_coordinates()[0, :, 0]
+            segments = np.empty((rows.size, 2, 2))
+            segments[:, 0, 0] = boundaries[rows]
+            segments[:, 1, 0] = boundaries[rows + 1]
+            segments[:, :, 1] = line_energies[:, None]
+            lines = LineCollection(
+                segments, cmap=mesh.cmap, norm=mesh.norm,
+                linewidths=line_width, capstyle="butt",
+                zorder=mesh.get_zorder() + 1,
+            )
+            lines.set_array(line_values)
+            ax.add_collection(lines, autolim=False)
         ax.set_xscale("log")
         if np.all(centers > 0.0):
             ax.set_yscale("log")
         ax.set_xlabel("Incident neutron energy (MeV)")
         ax.set_ylabel("Emitted photon energy (MeV)")
-        ax.figure.colorbar(mesh, ax=ax, label="Production response (cm⁻¹/bin)")
+        label = ("Macroscopic photon-production cross section\n"
+                 + ("(cm⁻¹ per bin or discrete line)" if rows.size
+                    else "(cm⁻¹ per bin)"))
+        ax.figure.colorbar(mesh, ax=ax, label=label)
         return ax.figure
 
 

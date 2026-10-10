@@ -5,7 +5,7 @@
 import numpy as np
 import pytest
 
-from aleathor.nucdata import (NucMaterial, PhotonResponse,
+from aleathor.nucdata import (NucMaterial, MacroscopicPhotonProductionMatrix,
                              PhotonSourceSpectrum, _PhotonSourceEvaluator)
 from aleathor.experimental.responses import Reaction, NuclearAnalysis, compare_materials
 from aleathor.experimental.spectra import NeutronSpectrum, Spectrum
@@ -72,7 +72,7 @@ def test_photon_source_attribution_reconciles_joint_components_and_intervals():
                 (SourceNuclide("28058.80c", 28, 58), 1.0),
             ]
 
-        def photon_response(self, energies, edges, **kwargs):
+        def macroscopic_photon_production_matrix(self, energies, edges, **kwargs):
             self.calls += 1
             energies = np.asarray(energies)
             edges = np.asarray(edges)
@@ -89,7 +89,7 @@ def test_photon_source_attribution_reconciles_joint_components_and_intervals():
             values = channel_values.sum(axis=0)
             errors = np.sqrt((channel_error ** 2).sum(axis=0))
             production = values.sum(axis=1)
-            return PhotonResponse(
+            return MacroscopicPhotonProductionMatrix(
                 neutron_energies=energies, photon_edges=edges,
                 values=values, standard_error=errors,
                 production_total=production,
@@ -109,7 +109,7 @@ def test_photon_source_attribution_reconciles_joint_components_and_intervals():
 
     evaluator = _PhotonSourceEvaluator(
         SourceMaterial(), np.array([1., 2., 3.]), np.array([1., 2., 1.]),
-        np.array([0., 1., 2.]), 100, 7, False, "hybrid", 1)
+        np.array([0., 1., 2.]), 100, 7, False, 1)
     rates, errors, status, decoded, aggregate = evaluator.total()
     source = PhotonSourceSpectrum(
         photon_edges=evaluator.edges, rates=rates,
@@ -168,7 +168,7 @@ def test_photon_source_attribution_reconciles_joint_components_and_intervals():
     assert ni.records[0]["reaction"] == 16
     constrained = _PhotonSourceEvaluator(
         evaluator.material, evaluator.energies, evaluator.flux,
-        evaluator.edges, 100, 7, False, "hybrid", 3,
+        evaluator.edges, 100, 7, False, 3,
         memory_budget_bytes=64)
     with pytest.raises(MemoryError, match="memory_budget_bytes"):
         constrained.contributors(photon_window=(1., 2.),

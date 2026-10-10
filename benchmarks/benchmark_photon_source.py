@@ -50,13 +50,9 @@ def main():
     edges = np.linspace(0.0, 5.0, args.bins + 1)
     spectrum = NeutronSpectrum.pointwise(energies, np.ones(args.points))
 
-    legacy = measure("response Monte Carlo", lambda: material.photon_response(
-        energies, edges, samples_per_channel=args.samples,
-        method="monte_carlo"), args.repeats)
-    hybrid = measure("response hybrid", lambda: material.photon_response(
-        energies, edges, samples_per_channel=args.samples,
-        method="hybrid"), args.repeats)
-    source = measure("chunked source hybrid", lambda: material.photon_source(
+    matrix = measure("production matrix", lambda: material.macroscopic_photon_production_matrix(
+        energies, edges, samples_per_channel=args.samples), args.repeats)
+    source = measure("chunked source", lambda: material.photon_source(
         spectrum, edges, samples_per_channel=args.samples), args.repeats)
     def cold_attribution():
         source.clear_attribution_cache()
@@ -67,7 +63,7 @@ def main():
     measure("joint attribution warm", lambda: source.contributors(
         group_by=("isotope", "reaction", "neutron_interval")), args.repeats)
 
-    folded = hybrid.fold(spectrum.values)
+    folded = matrix.fold(spectrum.values)
     print(f"source={source.total_rate_density:.12g} "
           f"folded={folded.total_rate_density:.12g} "
           f"attributed={report.total:.12g}")
@@ -75,8 +71,6 @@ def main():
     print(f"coverage={source.coverage_status} "
           f"outside_range={source.outside_range_rate_density:.12g} "
           f"aggregate_gap={source.aggregate_gap_rate_density}")
-    print(f"legacy/hybrid response sum={legacy.values.sum():.12g}/"
-          f"{hybrid.values.sum():.12g}")
     print(f"peak process RSS={resource.getrusage(resource.RUSAGE_SELF).ru_maxrss} KiB")
 
 
