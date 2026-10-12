@@ -86,7 +86,12 @@ class XsDir:
     def __init__(self, path, *, directory: bool = False):
         if _alea is None:
             raise RuntimeError("Native extension not available")
-        self._xsdir = _alea.XsDir(os.fspath(path), directory=directory)
+        path = os.fspath(path)
+        # The native xsdir reader uses '/' to locate the directory of relative
+        # ACE filenames. Windows accepts '/' for both local and UNC paths.
+        if os.name == "nt":
+            path = path.replace("\\", "/")
+        self._xsdir = _alea.XsDir(path, directory=directory)
 
     @property
     def count(self) -> int:

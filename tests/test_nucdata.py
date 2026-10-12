@@ -100,6 +100,45 @@ class TestReactionClassify:
         assert reaction_classify(51) == "scatter"
 
 
+@pytest.mark.parametrize("directory", [False, True])
+@pytest.mark.parametrize("path, expected", [
+    (r"C:\data\ace\xsdir", "C:/data/ace/xsdir"),
+    (r"\\server\data\xsdir", "//server/data/xsdir"),
+    (r"data\ace\xsdir", "data/ace/xsdir"),
+])
+def test_xsdir_normalizes_windows_paths_for_relative_ace_files(
+        monkeypatch, directory, path, expected):
+    from pathlib import PureWindowsPath
+    from types import SimpleNamespace
+    from aleathor import nucdata
+
+    calls = []
+    native = object()
+
+    def load(path, *, directory):
+        calls.append((path, directory))
+        return native
+
+    # Emulate Windows only in this module, without changing the host platform.
+    monkeypatch.setattr(nucdata, "os", SimpleNamespace(name="nt", fspath=os.fspath))
+    monkeypatch.setattr(nucdata, "_alea", SimpleNamespace(XsDir=load))
+    for value in (path, PureWindowsPath(path)):
+        assert nucdata.XsDir(value, directory=directory)._xsdir is native
+    assert calls == [(expected, directory)] * 2
+
+
+def test_xsdir_preserves_posix_backslashes_in_filenames(monkeypatch):
+    from types import SimpleNamespace
+    from aleathor import nucdata
+
+    calls = []
+    monkeypatch.setattr(nucdata, "os", SimpleNamespace(name="posix", fspath=os.fspath))
+    monkeypatch.setattr(nucdata, "_alea", SimpleNamespace(
+        XsDir=lambda path, **kwargs: calls.append(path)))
+    nucdata.XsDir(r"/data/ace\tables/xsdir")
+    assert calls == [r"/data/ace\tables/xsdir"]
+
+
 class TestXsDir:
     """Tests for XsDir (require nuclear data files, skip if unavailable)."""
 
