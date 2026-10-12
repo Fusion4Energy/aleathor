@@ -29,8 +29,8 @@ operation but does not resize the persistent native team.
 
 ## Examples
 
-Start with **01** for the basics. For geometry errors, use **13** for the
-interactive viewer or **16** for plots and scripted checks.
+Start with **01** for the basics. For geometry errors, use **12** for the
+interactive viewer or **14** for plots and scripted checks.
 
 | Notebook | Focus |
 | --- | --- |
@@ -39,19 +39,19 @@ interactive viewer or **16** for plots and scripted checks.
 | [03 · Cell mutation](examples/03_cell_mutation.ipynb) | Edit cells, materials, and universe fills |
 | [04 · Visualization](examples/04_visualization.ipynb) | Slice plots, arbitrary planes, and ray paths |
 | [05 · Advanced features](examples/05_advanced.ipynb) | Volumes, mixtures, void generation, and simplification |
-| [06 · Nuclear data](examples/06_nuclear_data.ipynb) | Inspect ACE tables and material response curves |
-| [07 · Jupyter viewer](examples/07_jupyter_viewer.ipynb) | Explore geometry in the interactive 2-D viewer |
-| [08 · Ray tracing](examples/08_trace_and_trace_many.ipynb) | Single and batched rays through nested geometry |
-| [09 · Ray-slice plots](examples/09_plot_ray_slice.ipynb) | Ray-based rendering and sampled diagnostics |
-| [10 · 3-D viewer and rendering](examples/10_render_3d.ipynb) | Camera controls, clipping, visibility filters, and PNG export |
-| [11 · Advanced ray coverage](examples/11_coverage_diagnostics.ipynb) | Ownership along sampled rays and required-domain policies |
-| [12 · Filtering](examples/12_filtering.ipynb) | Select cells by properties and predicates |
-| [13 · Interactive geometry checks](examples/13_jupyter_geometry_diagnostics.ipynb) | Check an area, navigate error locations, and inspect evidence |
-| [14 · Lost-particle analysis](examples/14_lost_particle_analysis.ipynb) | Parse and investigate MCNP lost-particle reports |
-| [15 · Material responses and photon production](examples/15_material_responses_and_photon_production.ipynb) | Cell material rates, photon-energy windows, neutron spectra, and reaction attribution |
-| [16 · Verified slice errors](examples/16_verified_slice_geometry_errors.ipynb) | `model.plot(errors=True)`, bounded scans, and classification evidence |
+| [06 · Jupyter viewer](examples/06_jupyter_viewer.ipynb) | Explore geometry in the interactive 2-D viewer |
+| [07 · Ray tracing](examples/07_trace_and_trace_many.ipynb) | Single and batched rays through nested geometry |
+| [08 · Ray-slice plots](examples/08_plot_ray_slice.ipynb) | Ray-based rendering and sampled diagnostics |
+| [09 · 3-D viewer and rendering](examples/09_render_3d.ipynb) | Camera controls, clipping, visibility filters, and PNG export |
+| [10 · Advanced ray coverage](examples/10_coverage_diagnostics.ipynb) | Ownership along sampled rays and required-domain policies |
+| [11 · Filtering](examples/11_filtering.ipynb) | Select cells by properties and predicates |
+| [12 · Interactive geometry checks](examples/12_jupyter_geometry_diagnostics.ipynb) | Check an area, navigate error locations, and inspect evidence |
+| [13 · Lost-particle analysis](examples/13_lost_particle_analysis.ipynb) | Parse and investigate MCNP lost-particle reports |
+| [14 · Verified slice errors](examples/14_verified_slice_geometry_errors.ipynb) | `model.plot(errors=True)`, bounded scans, and classification evidence |
+| [15 · Nuclear data](examples/15_nuclear_data.ipynb) | Inspect ACE tables and material response curves |
+| [16 · Material responses and photon production](examples/16_material_responses_and_photon_production.ipynb) | Cell material rates, photon-energy windows, neutron spectra, and reaction attribution |
 
-Notebooks **06** and **15** use the included [ACE data](examples/data/ace/README.md).
+Notebooks **15** and **16** use the included [ACE data](examples/data/ace/README.md).
 See the [examples guide](examples/README.md) for data
 settings, execution instructions, and distributed examples, or the
 [cheatsheet](examples/cheatsheet.py) for a compact API reference.
@@ -101,7 +101,7 @@ view.show()
 ```
 
 Pan and zoom to frame the slice; use **Geometry issues** to check gaps and
-overlaps. See the [2D viewer notebook](examples/07_jupyter_viewer.ipynb) and
+overlaps. See the [2D viewer notebook](examples/06_jupyter_viewer.ipynb) and
 [geometry investigation guide](docs/GEOMETRY_INVESTIGATION.md) for details.
 
 Open the interactive 3D viewer:
@@ -112,7 +112,7 @@ view.show()
 ```
 
 Set `width` and `height` to control render resolution. See the
-[3D viewer notebook](examples/10_render_3d.ipynb) for camera controls,
+[3D viewer notebook](examples/09_render_3d.ipynb) for camera controls,
 clipping, visibility filters, and PNG export.
 
 The 3D viewer can retain a world-space half-space with a clipping plane:

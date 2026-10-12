@@ -586,16 +586,16 @@ For runnable, end-to-end examples, see `examples/` in the repository:
 - `examples/03_cell_mutation.ipynb` — mutation, FILLs, and a density parameter study via ray tracing.
 - `examples/04_visualization.ipynb` — slices, multi-view, arbitrary planes, and ray-path bar charts (`trace.plot()`).
 - `examples/05_advanced.ipynb` — surfaces, enclosed volume estimation, mixtures, void generation, proof-assisted simplification, and backend configuration.
-- `examples/06_nuclear_data.ipynb` — pointwise and macroscopic cross sections using the included ACE data.
-- `examples/07_jupyter_viewer.ipynb` — self-contained interactive Panel/Bokeh slice viewer.
-- `examples/08_trace_and_trace_many.ipynb` — hierarchical single and batched ray tracing.
-- `examples/09_plot_ray_slice.ipynb` — ray-traced slices and diagnostic overlays.
-- `examples/10_render_3d.ipynb` — 3-D viewer controls, clipping, material/cell/density filters, auxiliary buffers, and PNG export.
-- `examples/11_coverage_diagnostics.ipynb` — advanced ownership along sampled rays and required-domain semantics; not exhaustive slice/model verification.
-- `examples/12_filtering.ipynb` — declarative cell filtering and collection helpers.
-- `examples/13_jupyter_geometry_diagnostics.ipynb` — interactive Geometry check, required-area policy, location navigation, and evidence export.
-- `examples/14_lost_particle_analysis.ipynb` — parse MCNP `outp` lost-particle records and diagnose them against a model.
-- `examples/15_material_responses_and_photon_production.ipynb` — cell material rates, photon-energy windows, prescribed neutron spectra, and source attribution; no detector transport.
-- `examples/16_verified_slice_geometry_errors.ipynb` — `model.plot(errors=True)`, native slice scans, and classification receipts.
+- `examples/06_jupyter_viewer.ipynb` — self-contained interactive Panel/Bokeh slice viewer.
+- `examples/07_trace_and_trace_many.ipynb` — hierarchical single and batched ray tracing.
+- `examples/08_plot_ray_slice.ipynb` — ray-traced slices and diagnostic overlays.
+- `examples/09_render_3d.ipynb` — 3-D viewer controls, clipping, material/cell/density filters, auxiliary buffers, and PNG export.
+- `examples/10_coverage_diagnostics.ipynb` — advanced ownership along sampled rays and required-domain semantics; not exhaustive slice/model verification.
+- `examples/11_filtering.ipynb` — declarative cell filtering and collection helpers.
+- `examples/12_jupyter_geometry_diagnostics.ipynb` — interactive Geometry check, required-area policy, location navigation, and evidence export.
+- `examples/13_lost_particle_analysis.ipynb` — parse MCNP `outp` lost-particle records and diagnose them against a model.
+- `examples/14_verified_slice_geometry_errors.ipynb` — `model.plot(errors=True)`, native slice scans, and classification receipts.
+- `examples/15_nuclear_data.ipynb` — pointwise and macroscopic cross sections using the included ACE data.
+- `examples/16_material_responses_and_photon_production.ipynb` — cell material rates, photon-energy windows, prescribed neutron spectra, and source attribution; no detector transport.
 - `examples/cheatsheet.py` — selected public API workflows as a copy-paste reference.
 - `examples/README.md` — maintained-example index, learning paths, and execution instructions.

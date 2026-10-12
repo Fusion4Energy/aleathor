@@ -455,7 +455,7 @@ def plot_ray_path(trace,
             t_exit = t_max
             clipped_by_tmax = True
         if t_exit > 1e30:
-            continue  # Skip infinite void at end (no t_max provided)
+            continue  # Skip infinite undefined segment at end (no t_max provided)
         if t_max is not None and t_enter >= t_max:
             continue  # Segment starts past the requested window
 
@@ -464,8 +464,8 @@ def plot_ray_path(trace,
         if cell_id < 0:
             color = tuple(channel / 255.0
                           for channel in mapper.color_for('cell', -1))
-            legend_label = 'void'
-            legend_key = 'void'
+            legend_label = 'undefined'
+            legend_key = 'undefined'
         else:
             color = color_for_value[color_value]
             legend_label = _trace_color_label(color_by, color_value)

@@ -2,14 +2,14 @@
 
 The maintained notebooks below are ordered by workflow, not by API module.
 Their geometry examples are self-contained or use repository data. Run
-notebooks from the `examples/` directory; notebook 15 uses paths relative to it.
+notebooks from the `examples/` directory; notebooks 15 and 16 use paths relative to it.
 
 ## Start here
 
-- Learn the basics with **01**, then explore models with **07** (2-D) or **10** (3-D).
-- Find geometry errors with **13** (interactive) or **16** (plots and scripts).
-- Use **08**, **09**, and **11** for advanced ray/ownership analysis, not as substitutes for a full-area slice check.
-- For nuclear data, start with **06**, then **15** for macroscopic cross sections, photon sources, and reaction attribution under a prescribed neutron flux.
+- Learn the basics with **01**, then explore models with **06** (2-D) or **09** (3-D).
+- Find geometry errors with **12** (interactive) or **14** (plots and scripts).
+- Use **07**, **08**, and **10** for advanced ray/ownership analysis, not as substitutes for a full-area slice check.
+- For nuclear data, start with **15**, then **16** for macroscopic cross sections, photon sources, and reaction attribution under a prescribed neutron flux.
 
 `model.plot(..., errors=True)` draws confirmed error boundaries as red dotted
 lines. Both this plot and the viewer's default **Check area** require cell
@@ -56,17 +56,17 @@ when the site's MPI and Slurm PMIx installations are compatible. Use `--eye`,
 | `03_cell_mutation.ipynb` | Live cell/material mutation and a parameter study | None |
 | `04_visualization.ipynb` | Axis-aligned and arbitrary slices, views, and traces | None |
 | `05_advanced.ipynb` | Surfaces, volume estimates, mixtures, configuration, and voids | None |
-| `06_nuclear_data.ipynb` | ACE table selection, capabilities, fission yields, material responses, thermal scattering, and temperature handling | Included ACE tables; optional external thermal table |
-| `07_jupyter_viewer.ipynb` | Interactive Panel/Bokeh slice viewer | None |
-| `08_trace_and_trace_many.ipynb` | Hierarchical single and batched ray tracing | None |
-| `09_plot_ray_slice.ipynb` | Ray-traced slices and error overlays | Repository example model |
-| `10_render_3d.ipynb` | 3-D viewer, clipping, material/cell/density filters, buffers, and PNG export | None |
-| `11_coverage_diagnostics.ipynb` | Advanced ownership along sampled rays and domain semantics | Repository example model |
-| `12_filtering.ipynb` | Declarative `CellCollection` filtering | None |
-| `13_jupyter_geometry_diagnostics.ipynb` | Current Geometry check workflow, locations, scope, and evidence | None |
-| `14_lost_particle_analysis.ipynb` | MCNP `outp` parsing and focused lost-particle triage | None |
-| `15_material_responses_and_photon_production.ipynb` | Tungsten model cell's macroscopic cross sections, photon matrix, mixed neutron flux, and reaction attribution | Included ACE tables |
-| `16_verified_slice_geometry_errors.ipynb` | One-call error plotting, bounded native scans, and retained evidence | None |
+| `06_jupyter_viewer.ipynb` | Interactive Panel/Bokeh slice viewer | None |
+| `07_trace_and_trace_many.ipynb` | Hierarchical single and batched ray tracing | None |
+| `08_plot_ray_slice.ipynb` | Ray-traced slices and error overlays | Repository example model |
+| `09_render_3d.ipynb` | 3-D viewer, clipping, material/cell/density filters, buffers, and PNG export | None |
+| `10_coverage_diagnostics.ipynb` | Advanced ownership along sampled rays and domain semantics | Repository example model |
+| `11_filtering.ipynb` | Declarative `CellCollection` filtering | None |
+| `12_jupyter_geometry_diagnostics.ipynb` | Current Geometry check workflow, locations, scope, and evidence | None |
+| `13_lost_particle_analysis.ipynb` | MCNP `outp` parsing and focused lost-particle triage | None |
+| `14_verified_slice_geometry_errors.ipynb` | One-call error plotting, bounded native scans, and retained evidence | None |
+| `15_nuclear_data.ipynb` | ACE table selection, capabilities, fission yields, material responses, thermal scattering, and temperature handling | Included neutron and thermal ACE tables |
+| `16_material_responses_and_photon_production.ipynb` | Tungsten model cell's macroscopic cross sections, photon matrix, mixed neutron flux, and reaction attribution | Included ACE tables |
 
 The maintained sequence runs from 01 to 16. Private developer notebooks and
 scripts stay in the ignored `.local-only/` directory. Copies, untitled notebooks,
@@ -79,29 +79,21 @@ Use the environment in which aleathor is installed, select its Jupyter kernel,
 and choose **Run All**. Plot and widget results are deliberately not committed;
 this avoids stale binary/widget payloads and makes the code itself reviewable.
 
-Notebooks 06 and 15 automatically use the five FENDL-3.2c tables in
+Notebooks 15 and 16 use the bundled neutron and thermal-scattering tables in
 [`data/ace`](data/ace/README.md), unpacking the compressed files on first use.
-Notebook 15 keeps its settings directly in the first code cell: edit `xsdir_path`
+Notebook 16 keeps its settings directly in the first code cell: edit `xsdir_path`
 to use another library, and `library` to select its table suffix. The example starts
 with a tungsten spherical-shell model at 19.25 g/cm³ and resolves its material
 with `wall_cell.nuclear()`. It uses that material, one neutron grid, photon grid,
 selected photon window, and mixed neutron flux throughout. Flux fractions and
 matrix colour limits are also set in that cell.
 
-For notebook 06, use environment variables to select your own data instead:
+Notebook 15 also uses direct settings: edit `xsdir_path` and the table names in
+its loading cells to select another library. Its light-water and graphite
+thermal-scattering examples use bundled ENDF/B-VII.1 data. The neutron tables
+have one temperature per isotope, so the U-238 request at 600 K has no bracket.
 
-```bash
-export ALEATHOR_XSDIR=/path/to/ace/xsdir
-jupyter lab
-```
-
-The defaults use `.32c` tables. Set `ALEATHOR_U235_ZAID`,
-`ALEATHOR_U238_ZAID`, and `ALEATHOR_O16_ZAID` for notebook 06.
-`ALEATHOR_THERMAL_ZAID` enables the optional thermal-table section in 06
-when using an external xsdir containing that table. The included subset has
-no thermal tables or additional temperatures. Notebook 06 skips ACE sections
-if data are missing; notebook 15 requires its selected data.
-Notebook 15 identifies the experimental spectrum-container import used for attribution.
+Notebook 16 identifies the experimental spectrum-container import used for attribution.
 
 Maintainers can run the static notebook contract with:
 
@@ -118,8 +110,8 @@ included data or your configured override:
 
 ```bash
 python scripts/check_notebook_examples.py --execute \
-    examples/06_nuclear_data.ipynb \
-    examples/15_material_responses_and_photon_production.ipynb
+    examples/15_nuclear_data.ipynb \
+    examples/16_material_responses_and_photon_production.ipynb
 ```
 
 A successful run with skipped ACE sections does not validate numerical results
