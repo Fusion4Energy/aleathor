@@ -110,7 +110,8 @@ def test_photon_source_attribution_reconciles_joint_components_and_intervals():
     evaluator = _PhotonSourceEvaluator(
         SourceMaterial(), np.array([1., 2., 3.]), np.array([1., 2., 1.]),
         np.array([0., 1., 2.]), 100, 7, False, 1)
-    rates, errors, status, decoded, aggregate = evaluator.total()
+    rates, errors, status, decoded, aggregate, lines = evaluator.total()
+    assert lines is None
     source = PhotonSourceSpectrum(
         photon_edges=evaluator.edges, rates=rates,
         standard_error=errors, channels_complete=status == "verified",

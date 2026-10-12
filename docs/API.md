@@ -2010,8 +2010,48 @@ Line metadata is retained by default for ACE laws 2 and 3 in
 (cm⁻¹). Both have shape `(production channels, neutron energies)`; zero
 production marks inactive, out-of-range, or other channels. Pass
 `include_lines=False` to `macroscopic_photon_production_matrix()` to omit these arrays. The
-`photon_source()` workflow omits them automatically, since folding does not
-need plot metadata. Tabular spectra remain represented by the heatmap.
+`photon_source()` workflow omits them by default. Tabular spectra remain
+represented by the heatmap. `response.discrete_line_fixed` is a boolean array
+of shape `(production channels,)`, classifying fixed-energy lines from their
+emission laws.
+
+To preserve fixed-energy lines through the neutron-spectrum fold, opt in:
+
+```python
+source = response.fold(local_flux, include_lines=True)
+source.plot(discrete_lines=True)
+# The streaming calculation supports the same option:
+# source = steel.photon_source(spectrum, photon_edges, include_lines=True)
+```
+
+`source.rates` always contains the complete bin-integrated spectrum.
+With `include_lines=True`, `source.discrete_line_energies` contains exact
+fixed-line energies in MeV and `source.discrete_line_rates` contains integrated
+rates in photons/cm³/s per line. Coincident energies are combined; distinct
+lines in the same bin remain separate. `source.remaining_rates` contains the
+remaining contribution in each photon bin. Depositing the retained lines into
+the original bins and adding `remaining_rates` reproduces `rates`, within
+floating-point precision. These arrays are read-only. Line rates use the same
+flux-weighted trapezoidal neutron integration as the binned response.
+
+`source.plot()` displays the full binned spectrum using its actual bin edges.
+`source.plot(discrete_lines=True)` displays the remaining bins and stems at
+fixed-line energies, counting each contribution once. Stem heights are
+integrated line rates, not differential densities or detector peak heights;
+their visual thickness does not represent physical broadening. The remaining
+bins include continuum, energy-dependent lines, and other distributions.
+The first version retains fixed single-line ACE law 2 channels; primary
+photons whose energy depends on neutron energy, law 3 channels, and discrete
+components of tabular distributions remain binned. Only lines inside
+`photon_edges` are retained, with the same bin-boundary rules as the matrix.
+
+Requesting line preservation from a matrix built with `include_lines=False`,
+or requesting a discrete-line plot from a source folded without line retention,
+raises `ValueError`. A retained empty line array means no fixed lines contribute
+to the supplied spectrum and range. `standard_error` remains the sampling
+error for each complete bin; retained fixed-line channels are integrated
+directly and add no sampling variance. Evaluated nuclear-data uncertainties
+are not included.
 
 `response.production_total` contains the aggregate response published in the
 ACE table when available; for components without one, it falls back to the

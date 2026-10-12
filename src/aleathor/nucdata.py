@@ -718,7 +718,8 @@ class NucMaterial:
                 :meth:`PhotonSourceSpectrum.contributors`.
             include_lines: Retain energies and macroscopic production cross
                 sections for single-line channels (ACE laws 2 and 3), so plots
-                can show lines even within a continuum. Storage scales with
+                can show lines even within a continuum and folds can preserve
+                fixed-energy lines. Storage scales with
                 channel count times neutron-energy count, not photon-bin count.
 
         Returns:
@@ -764,6 +765,7 @@ class NucMaterial:
             native_grid_consistent=native.get("native_grid_consistent"),
             discrete_line_energies=native.get("discrete_line_energies"),
             discrete_line_values=native.get("discrete_line_values"),
+            discrete_line_fixed=native.get("discrete_line_fixed"),
         )
         if not allow_partial and result.coverage_status == "inconsistent":
             raise RuntimeError(
@@ -778,6 +780,7 @@ class NucMaterial:
         seed: int = 1, allow_partial: bool = False,
         chunk_size: int = 32,
         memory_budget_bytes: int = 64 << 20,
+        include_lines: bool = False,
     ) -> 'PhotonSourceSpectrum':
         """Fold a pointwise neutron spectrum without storing a full response.
 
@@ -786,6 +789,8 @@ class NucMaterial:
         ``memory_budget_bytes`` bounds the response arrays for one block.
         Supported photon distributions are integrated directly; others use
         ``samples_per_channel`` samples per channel and neutron energy.
+        With ``include_lines=True``, retain folded fixed-energy lines and the
+        remaining binned contribution for an optional discrete-line view.
         """
         if getattr(spectrum, "representation", None) != "pointwise":
             raise ValueError("photon_source requires a pointwise neutron spectrum")
@@ -821,15 +826,17 @@ class NucMaterial:
         evaluator = _PhotonSourceEvaluator(
             material, energy, flux, edges, int(samples_per_channel),
             int(seed), bool(allow_partial), int(chunk_size),
-            int(memory_budget_bytes))
-        rates, errors, status, decoded_rate, aggregate_rate = evaluator.total()
+            int(memory_budget_bytes), bool(include_lines))
+        rates, errors, status, decoded_rate, aggregate_rate, lines = evaluator.total()
         return PhotonSourceSpectrum(
             photon_edges=edges, rates=rates, standard_error=errors,
             channels_complete=status in {"verified", "requested_grid_consistent"},
             coverage_status=status,
             decoded_production_rate_density=decoded_rate,
             aggregate_production_rate_density=aggregate_rate,
-            _evaluator=evaluator)
+            _evaluator=evaluator,
+            discrete_line_energies=None if lines is None else lines[0],
+            discrete_line_rates=None if lines is None else lines[1])
 
     def macroscopic_photon_production_xs(
         self,
@@ -1183,7 +1190,14 @@ class MacroscopicPhotonProductionCurve:
 
 @dataclass(frozen=True)
 class PhotonSourceSpectrum:
-    """Prompt source inside the supplied gamma bins, integrated over neutron energy."""
+    """Prompt source inside supplied gamma bins, integrated over neutron energy.
+
+    ``rates`` includes all contributions in photons/cm³/s per bin. Optional
+    ``discrete_line_energies`` (MeV) and ``discrete_line_rates`` (photons/cm³/s
+    per line) resolve fixed-energy lines already included in those bins.
+    ``remaining_rates`` subtracts these lines from the complete bin rates;
+    it includes continuum and energy-dependent or unresolved lines.
+    """
 
     photon_edges: np.ndarray
     rates: np.ndarray
@@ -1194,12 +1208,27 @@ class PhotonSourceSpectrum:
     decoded_production_rate_density: Optional[float] = None
     aggregate_production_rate_density: Optional[float] = None
     _evaluator: Any = field(default=None, repr=False, compare=False)
+    discrete_line_energies: Optional[np.ndarray] = None
+    discrete_line_rates: Optional[np.ndarray] = None
+    remaining_rates: Optional[np.ndarray] = field(default=None, init=False)
 
     def __post_init__(self):
         for name in ("photon_edges", "rates", "standard_error"):
             array = np.array(getattr(self, name), dtype=float, copy=True)
             array.setflags(write=False)
             object.__setattr__(self, name, array)
+        if (self.discrete_line_energies is None) != (self.discrete_line_rates is None):
+            raise ValueError("line energies and rates must be supplied together")
+        if self.discrete_line_energies is not None:
+            for name in ("discrete_line_energies", "discrete_line_rates"):
+                array = np.array(getattr(self, name), dtype=float, copy=True)
+                array.setflags(write=False)
+                object.__setattr__(self, name, array)
+            remaining = _remaining_photon_rates(
+                self.rates, self.photon_edges,
+                self.discrete_line_energies, self.discrete_line_rates)
+            remaining.setflags(write=False)
+            object.__setattr__(self, "remaining_rates", remaining)
 
     def contributors(self, *, photon_window=None, group_by=("isotope", "reaction"),
                      isotope=None, reaction_mt=None,
@@ -1249,15 +1278,29 @@ class PhotonSourceSpectrum:
             raise ValueError("volume_cm3 must be finite and non-negative")
         return self.rates * volume_cm3
 
-    def plot(self, *, ax=None, **kwargs):
-        """Plot the group-integrated photon source spectrum."""
+    def plot(self, *, ax=None, discrete_lines: bool = False, **kwargs):
+        """Plot bin-integrated rates, optionally resolving fixed-energy lines.
+
+        In the discrete view, stems show integrated photons/cm³/s per line;
+        the stairs show photons/cm³/s per remaining bin. Stem width is visual.
+        Energy-dependent lines remain in the binned contribution.
+        """
         import matplotlib.pyplot as plt
+        if discrete_lines and self.discrete_line_rates is None:
+            raise ValueError("discrete-line plotting requires include_lines=True when folding")
         if ax is None:
             _, ax = plt.subplots()
-        centers = 0.5 * (self.photon_edges[:-1] + self.photon_edges[1:])
-        ax.step(centers, self.rates, where="mid", **kwargs)
+        values = self.remaining_rates if discrete_lines else self.rates
+        if discrete_lines:
+            kwargs.setdefault("label", "Remaining bins")
+        stairs = ax.stairs(values, self.photon_edges, baseline=None, **kwargs)
+        if discrete_lines and len(self.discrete_line_rates):
+            ax.vlines(self.discrete_line_energies, 0.0, self.discrete_line_rates,
+                      colors=stairs.get_edgecolor(),
+                      linewidths=stairs.get_linewidth(), label="Fixed-energy lines")
         ax.set_xlabel("Photon energy (MeV)")
-        ax.set_ylabel("Prompt photon source (photons/cm³/s per bin)")
+        ax.set_ylabel("Prompt photon source (photons/cm³/s "
+                      + ("per remaining bin or line)" if discrete_lines else "per bin)"))
         ax.grid(True, alpha=0.25)
         return ax.figure
 
@@ -1385,7 +1428,8 @@ class _PhotonSourceEvaluator:
     """Bounded, deterministic-order reduction of native response blocks."""
 
     def __init__(self, material, energies, flux, edges, samples, seed,
-                 allow_partial, chunk_size, memory_budget_bytes=64 << 20):
+                 allow_partial, chunk_size, memory_budget_bytes=64 << 20,
+                 include_lines=False):
         self.material = material
         self.energies = np.array(energies, dtype=float, copy=True)
         self.flux = np.array(flux, dtype=float, copy=True)
@@ -1397,6 +1441,7 @@ class _PhotonSourceEvaluator:
         self.allow_partial = allow_partial
         self.chunk_size = chunk_size
         self.memory_budget_bytes = memory_budget_bytes
+        self.include_lines = include_lines
         self._cache_key = None
         self._cache_blocks = None
 
@@ -1405,13 +1450,15 @@ class _PhotonSourceEvaluator:
         self._cache_blocks = None
 
     def _blocks(self, edges, *, channels=False, component_filter=-1,
-                parent_mt_filter=-1, working_budget=None):
-        n_channels = (sum(len(nuclide.photon_productions())
-                          for nuclide, _ in self.material._components)
-                      if channels else 1)
+                parent_mt_filter=-1, working_budget=None, lines=False):
+        production_channels = sum(len(nuclide.photon_productions())
+                                  for nuclide, _ in self.material._components)
+        n_channels = production_channels if channels else 1
         n_bins = len(edges) - 1
         bytes_per_node = 16 * n_bins * (1 + n_channels if channels else 1) + 24
-        scratch_bytes = 8 * n_bins
+        if lines:
+            bytes_per_node += 16 * production_channels
+        scratch_bytes = 8 * n_bins + (production_channels if lines else 0)
         budget = self.memory_budget_bytes if working_budget is None else working_budget
         available = budget - scratch_bytes
         if bytes_per_node > available:
@@ -1423,7 +1470,7 @@ class _PhotonSourceEvaluator:
                 self.energies[start:end], edges,
                 samples_per_channel=self.samples, seed=self.seed,
                 allow_partial=self.allow_partial,
-                include_channels=channels, include_lines=False,
+                include_channels=channels, include_lines=lines,
                 _energy_offset=start,
                 _component_filter=component_filter,
                 _parent_mt_filter=parent_mt_filter)
@@ -1437,10 +1484,15 @@ class _PhotonSourceEvaluator:
         aggregate_available = True
         decoded_rate = 0.0
         aggregate_rate = 0.0
-        for start, response in self._blocks(self.edges):
+        line_totals = {} if self.include_lines else None
+        for start, response in self._blocks(self.edges, lines=self.include_lines):
             end = start + len(response.neutron_energies)
             w = weights[start:end]
             rates += w @ response.values
+            if self.include_lines:
+                line_energies, line_rates = _fold_fixed_photon_lines(response, w)
+                for energy, rate in zip(line_energies, line_rates):
+                    line_totals[energy] = line_totals.get(energy, 0.0) + rate
             variance += np.sum((w[:, None] * response.standard_error) ** 2,
                                axis=0)
             if response.coverage_status == "inconsistent":
@@ -1454,7 +1506,11 @@ class _PhotonSourceEvaluator:
             aggregate_rate += float(w @ response.production_total)
         if not aggregate_available:
             aggregate_rate = None
-        return rates, np.sqrt(variance), status, decoded_rate, aggregate_rate
+        lines = None
+        if self.include_lines:
+            energies = np.array(sorted(line_totals), dtype=float)
+            lines = (energies, np.array([line_totals[e] for e in energies]))
+        return rates, np.sqrt(variance), status, decoded_rate, aggregate_rate, lines
 
     def _query_blocks(self, edges, component_filter, parent_mt_filter):
         key = (tuple(edges), component_filter, parent_mt_filter)
@@ -1602,6 +1658,45 @@ class _PhotonSourceEvaluator:
             coverage_status=status)
 
 
+def _fold_fixed_photon_lines(response, weights):
+    """Reduce exact fixed-energy channel responses using neutron-fold weights."""
+    if (response.discrete_line_fixed is None or
+            response.discrete_line_energies is None or
+            response.discrete_line_values is None):
+        raise ValueError("include_lines=True requires retained line metadata; "
+                         "rebuild the matrix with include_lines=True")
+    fixed = np.asarray(response.discrete_line_fixed, dtype=bool)
+    energies = np.asarray(response.discrete_line_energies)
+    values = np.asarray(response.discrete_line_values)
+    if (fixed.ndim != 1 or energies.shape != values.shape or values.ndim != 2 or
+            values.shape != (len(fixed), len(weights))):
+        raise ValueError("invalid discrete-line metadata shapes")
+    channels, rows = np.nonzero(fixed[:, None] & (values > 0.0))
+    energies, inverse = np.unique(energies[channels, rows], return_inverse=True)
+    rates = np.bincount(inverse, weights=values[channels, rows] * weights[rows],
+                        minlength=len(energies))
+    active = rates > 0.0
+    return energies[active], rates[active]
+
+
+def _remaining_photon_rates(rates, edges, energies, line_rates):
+    """Subtract fixed lines from their original bins, checking conservation."""
+    if (energies.ndim != 1 or line_rates.shape != energies.shape or
+            not np.all(np.isfinite(energies)) or
+            not np.all(np.isfinite(line_rates)) or np.any(line_rates < 0.0)):
+        raise ValueError("line energies and rates must be finite 1-D arrays with non-negative rates")
+    if np.any(energies < edges[0]) or np.any(energies > edges[-1]):
+        raise ValueError("discrete lines must lie inside photon_edges")
+    bins = np.minimum(np.searchsorted(edges, energies, side="right") - 1,
+                      len(rates) - 1)
+    deposited = np.bincount(bins, weights=line_rates, minlength=len(rates))
+    remaining = rates - deposited
+    tolerance = 1e-12 * np.maximum(np.abs(rates), deposited)
+    if np.any(remaining < -tolerance):
+        raise ValueError("fixed-line rates exceed the total rates in their photon bins")
+    return np.maximum(remaining, 0.0)
+
+
 @dataclass(frozen=True)
 class MacroscopicPhotonProductionMatrix:
     """Macroscopic photon-production cross sections in cm⁻¹.
@@ -1629,6 +1724,8 @@ class MacroscopicPhotonProductionMatrix:
     # cm^-1; zero denotes an inactive, out-of-range, or non-single-line channel.
     discrete_line_energies: Optional[np.ndarray] = None
     discrete_line_values: Optional[np.ndarray] = None
+    # One boolean per production channel, classified from its emission law.
+    discrete_line_fixed: Optional[np.ndarray] = None
 
     @property
     def coverage_status(self) -> str:
@@ -1712,12 +1809,15 @@ class MacroscopicPhotonProductionMatrix:
             raise ValueError("window_curve requires exactly one photon bin")
         return self.bin_curve(0)
 
-    def fold(self, differential_flux, *, flux_unit: str = "n/cm2/s/MeV") -> PhotonSourceSpectrum:
+    def fold(self, differential_flux, *, flux_unit: str = "n/cm2/s/MeV",
+             include_lines: bool = False) -> PhotonSourceSpectrum:
         """Fold the pointwise response with a local differential neutron flux.
 
         The flux must be evaluated at ``neutron_energies`` and use
         neutrons/cm²/s/MeV. Trapezoidal integration returns photons/cm³/s in
-        each photon-energy bin.
+        each photon-energy bin. ``include_lines=True`` also retains fixed-energy
+        line rates and the remaining binned contribution, without double counting.
+        Requires line metadata retained when constructing the matrix.
         """
         flux = np.asarray(differential_flux, dtype=float)
         if flux.shape != self.neutron_energies.shape:
@@ -1746,15 +1846,19 @@ class MacroscopicPhotonProductionMatrix:
             (self.standard_error * (weights * flux)[:, None]) ** 2,
             axis=0,
         ))
+        folded_weights = weights * flux
+        lines = _fold_fixed_photon_lines(self, folded_weights) if include_lines else None
         return PhotonSourceSpectrum(
             photon_edges=self.photon_edges.copy(), rates=rates,
             standard_error=error, flux_unit=flux_unit,
             channels_complete=self.channels_complete,
             coverage_status=self.coverage_status,
-            decoded_production_rate_density=float(weights @ self.accounted_total),
+            decoded_production_rate_density=float(folded_weights @ self.accounted_total),
             aggregate_production_rate_density=(
                 None if self.aggregate_available is not True
-                else float(weights @ self.production_total)),
+                else float(folded_weights @ self.production_total)),
+            discrete_line_energies=None if lines is None else lines[0],
+            discrete_line_rates=None if lines is None else lines[1],
         )
 
     def plot(self, *, ax=None, log_norm: bool = True,
