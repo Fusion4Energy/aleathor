@@ -39,6 +39,12 @@ MAINTAINED_NOTEBOOKS = (
     "18_advanced_nuclear_data.ipynb",
     "19_advanced_photon_attribution.ipynb",
 )
+NUCLEAR_NOTEBOOKS = {
+    "15_nuclear_data.ipynb",
+    "16_material_responses_and_photon_production.ipynb",
+    "18_advanced_nuclear_data.ipynb",
+    "19_advanced_photon_attribution.ipynb",
+}
 
 
 def notebooks() -> list[Path]:
@@ -143,6 +149,8 @@ def main() -> int:
     parser.add_argument("--clean", action="store_true",
                         help="remove saved outputs and empty code cells before checking")
     parser.add_argument("--execute", action="store_true", help="run cells in fresh kernels")
+    parser.add_argument("--skip-nuclear-execution", action="store_true",
+                        help="check nuclear notebooks statically without executing them")
     parser.add_argument("--timeout", type=float, default=120.0, help="per-cell timeout")
     parser.add_argument(
         "--kernel", default=os.environ.get("ALEATHOR_NOTEBOOK_KERNEL", "python3"),
@@ -157,7 +165,10 @@ def main() -> int:
         if args.clean and clean_notebook(path):
             print(f"CLEAN {path.relative_to(ROOT)}", flush=True)
         current = static_errors(path)
-        if args.execute and not current:
+        skip_execution = args.skip_nuclear_execution and path.name in NUCLEAR_NOTEBOOKS
+        if args.execute and not current and skip_execution:
+            print(f"SKIP execution {path.relative_to(ROOT)}: nuclear data unavailable", flush=True)
+        if args.execute and not current and not skip_execution:
             current.extend(execute(path, args.timeout, args.kernel))
         status = "PASS" if not current else "FAIL"
         print(f"{status} {path.relative_to(ROOT)}", flush=True)

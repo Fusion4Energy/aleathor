@@ -121,12 +121,45 @@ jobs:
       - name: Install notebook dependencies
         run: pip install -e ".[test,notebook]"
       - name: Download example nuclear data
-        run: python examples/data/ace/prepare.py
+        id: nuclear-data
+        shell: python
+        run: |
+          import os
+          from pathlib import Path
+          from runpy import run_path
+          from urllib.error import HTTPError
+
+          available = True
+          try:
+              run_path("examples/data/ace/prepare.py")["prepare_data"]()
+          except RuntimeError as error:
+              cause = error.__cause__
+              if not isinstance(cause, HTTPError) or cause.code != 403:
+                  raise
+              available = False
+              message = (
+                  "The nuclear-data provider returned HTTP 403. Skipping nuclear "
+                  "notebook execution and the real-data photon test; static checks "
+                  "and all other tests still run."
+              )
+              print(f"::warning::{message}")
+              with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as summary:
+                  summary.write(f"### Nuclear-data checks skipped\n\n{message}\n")
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+              output.write(f"available={str(available).lower()}\n")
       - name: Check photon lines with downloaded oxygen data
+        if: steps.nuclear-data.outputs.available == 'true'
         run: python -m pytest tests/test_photon_response_plot.py -q
       - name: Validate and execute maintained examples
         # Nuclear notebooks download missing ACE data from the upstream providers.
-        run: python scripts/check_notebook_examples.py --execute --timeout 180
+        env:
+          NUCLEAR_DATA_AVAILABLE: ${{ steps.nuclear-data.outputs.available }}
+        run: |
+          if [ "$NUCLEAR_DATA_AVAILABLE" = "true" ]; then
+            python scripts/check_notebook_examples.py --execute --timeout 180
+          else
+            python scripts/check_notebook_examples.py --execute --skip-nuclear-execution --timeout 180
+          fi
 
   test-macos:
     runs-on: macos-latest

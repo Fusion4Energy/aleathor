@@ -111,3 +111,8 @@ This preserves nonempty code and explanatory text. Pass notebook paths to clean
 only those files.
 
 Keep committed code cells free of execution outputs and empty cells. Tests and assertions about internal behavior belong in the test suite.
+
+If the nuclear-data provider returns HTTP 403 in CI, the notebook job reports
+a warning and skips execution of notebooks 15, 16, 18, and 19 and the real-data
+photon check. Static checks still cover every notebook, and geometry notebooks
+still execute. Other download errors and checksum failures fail the job.

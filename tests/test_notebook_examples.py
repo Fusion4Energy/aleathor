@@ -21,6 +21,27 @@ checker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(checker)
 
 
+@pytest.mark.parametrize("invalid_source", [False, True])
+def test_skip_nuclear_execution_keeps_static_checks(monkeypatch, capsys, invalid_source):
+    import sys
+
+    paths = [ROOT / "examples" / name for name in (
+        "01_getting_started.ipynb", *sorted(checker.NUCLEAR_NOTEBOOKS))]
+    checked = []
+    executed = []
+    def static_errors(path):
+        checked.append(path)
+        return ["invalid notebook source"] if invalid_source and path == paths[-1] else []
+    monkeypatch.setattr(checker, "notebooks", lambda: paths)
+    monkeypatch.setattr(checker, "static_errors", static_errors)
+    monkeypatch.setattr(checker, "execute", lambda path, *_: executed.append(path) or [])
+    monkeypatch.setattr(sys, "argv", ["checker", "--execute", "--skip-nuclear-execution"])
+    assert checker.main() == invalid_source
+    assert checked == paths
+    assert executed == paths[:1]
+    assert "SKIP execution" in capsys.readouterr().out
+
+
 def test_clean_notebook_preserves_lesson_and_is_idempotent(tmp_path):
     path = tmp_path / "example.ipynb"
     lesson = {"cell_type": "markdown", "source": ["# Keep this lesson"],
