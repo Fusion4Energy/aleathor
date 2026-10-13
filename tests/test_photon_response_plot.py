@@ -204,13 +204,12 @@ class PhotonResponsePlotTests(unittest.TestCase):
 
     def test_oxygen_line_survives_continuum_and_is_independent_of_binning(self):
         from pathlib import Path
-        from runpy import run_path
         from aleathor.nucdata import NucMaterial, Nuclide, XsDir
 
-        prepare = Path(__file__).resolve().parents[1] / "examples/data/ace/prepare.py"
-        if not prepare.is_file():
-            self.skipTest("bundled oxygen ACE data unavailable")
-        xsdir = run_path(str(prepare))["prepare_data"]()
+        data = Path(__file__).resolve().parents[1] / "examples/data/ace"
+        xsdir = data / "xsdir"
+        if not xsdir.is_file() or not (data / "08O_016").is_file():
+            self.skipTest("run examples/data/ace/prepare.py to download oxygen ACE data")
         oxygen = Nuclide(XsDir(str(xsdir)), "8016.32c")
         channel = next(c["index"] for c in oxygen.photon_productions()
                        if c["mt"] == 4001)

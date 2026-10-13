@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 F4E
+# SPDX-License-Identifier: EUPL-1.2
+
 """Validate, and optionally execute, the maintained example notebooks."""
 
 from __future__ import annotations
@@ -40,6 +43,28 @@ MAINTAINED_NOTEBOOKS = (
 
 def notebooks() -> list[Path]:
     return [EXAMPLES / name for name in MAINTAINED_NOTEBOOKS]
+
+
+def clean_notebook(path: Path) -> bool:
+    """Remove execution artifacts and empty code cells, preserving sources."""
+    notebook = json.loads(path.read_text(encoding="utf-8"))
+    before = json.dumps(notebook)
+    cells = []
+    for cell in notebook.get("cells", []):
+        if cell.get("cell_type") == "code":
+            if not "".join(cell.get("source", [])).strip():
+                continue
+            cell["execution_count"] = None
+            cell["outputs"] = []
+            cell.get("metadata", {}).pop("execution", None)
+        cells.append(cell)
+    notebook["cells"] = cells
+    notebook.get("metadata", {}).pop("widgets", None)
+    if json.dumps(notebook) == before:
+        return False
+    path.write_text(json.dumps(notebook, indent=1, ensure_ascii=False) + "\n",
+                    encoding="utf-8")
+    return True
 
 
 def code_cells(path: Path):
@@ -115,6 +140,8 @@ def execute(path: Path, timeout: float, kernel: str) -> list[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--clean", action="store_true",
+                        help="remove saved outputs and empty code cells before checking")
     parser.add_argument("--execute", action="store_true", help="run cells in fresh kernels")
     parser.add_argument("--timeout", type=float, default=120.0, help="per-cell timeout")
     parser.add_argument(
@@ -127,6 +154,8 @@ def main() -> int:
     paths = [path.resolve() for path in args.paths] if args.paths else notebooks()
     errors = []
     for path in paths:
+        if args.clean and clean_notebook(path):
+            print(f"CLEAN {path.relative_to(ROOT)}", flush=True)
         current = static_errors(path)
         if args.execute and not current:
             current.extend(execute(path, args.timeout, args.kernel))

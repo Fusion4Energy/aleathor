@@ -21,6 +21,35 @@ checker = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(checker)
 
 
+def test_clean_notebook_preserves_lesson_and_is_idempotent(tmp_path):
+    path = tmp_path / "example.ipynb"
+    lesson = {"cell_type": "markdown", "source": ["# Keep this lesson"],
+              "metadata": {"tags": ["intro"]}}
+    source = ["print('example')\n"]
+    notebook = {
+        "nbformat": 4, "nbformat_minor": 5,
+        "metadata": {"kernelspec": {"name": "python3"}, "widgets": {"state": {}}},
+        "cells": [lesson, {
+            "cell_type": "code", "source": source, "execution_count": 3,
+            "outputs": [{"output_type": "stream", "text": "example"}],
+            "metadata": {"tags": ["example"], "execution": {"started": "yesterday"}},
+        }, {"cell_type": "code", "source": [" \n"], "metadata": {},
+            "execution_count": None, "outputs": []}],
+    }
+    path.write_text(json.dumps(notebook), encoding="utf-8")
+    assert checker.clean_notebook(path)
+    result = json.loads(path.read_text(encoding="utf-8"))
+    assert result["cells"][0] == lesson
+    assert len(result["cells"]) == 2
+    assert result["cells"][1]["source"] == source
+    assert result["cells"][1]["metadata"] == {"tags": ["example"]}
+    assert result["metadata"] == {"kernelspec": {"name": "python3"}}
+    assert checker.static_errors(path) == []
+    cleaned = path.read_bytes()
+    assert not checker.clean_notebook(path)
+    assert path.read_bytes() == cleaned
+
+
 @pytest.mark.parametrize("name", checker.MAINTAINED_NOTEBOOKS)
 def test_maintained_notebook_contract(name):
     path = ROOT / "examples" / name
@@ -43,21 +72,36 @@ def test_notebook_relative_links_resolve(name):
             assert (path.parent / target.split("#", 1)[0]).exists(), target
 
 
-@pytest.mark.parametrize("name, working_directory", [
-    ("15_nuclear_data.ipynb", ROOT / "examples"),
-    ("16_material_responses_and_photon_production.ipynb", ROOT / "examples"),
-    ("18_advanced_nuclear_data.ipynb", ROOT / "examples"),
-    ("19_advanced_photon_attribution.ipynb", ROOT / "examples"),
+@pytest.mark.parametrize("name", [
+    "15_nuclear_data.ipynb", "16_material_responses_and_photon_production.ipynb",
+    "18_advanced_nuclear_data.ipynb", "19_advanced_photon_attribution.ipynb",
 ])
-def test_nuclear_notebooks_find_included_data(name, working_directory, monkeypatch):
-    monkeypatch.chdir(working_directory)
+def test_nuclear_notebooks_prepare_data(name, tmp_path, monkeypatch):
+    import runpy
+
+    monkeypatch.chdir(tmp_path)
+    directory = tmp_path / "data" / "ace"
+    directory.mkdir(parents=True)
+    zaids = ["8016.32c", "26056.32c", "74184.32c", "92235.32c", "92238.32c",
+             "HH2O.71t", "Graph.71t"]
+    calls = []
+    def prepare():
+        calls.append(True)
+        path = directory / "xsdir"
+        path.write_text("directory\n" + "".join(
+            f"{zaid} 1.0 table 0 1 1 4 0 0 2.53E-08\n" for zaid in zaids))
+        return path
+    def load_helper(path):
+        assert Path(path) == Path("data/ace/prepare.py")
+        return {"prepare_data": prepare}
+    monkeypatch.setattr(runpy, "run_path", load_helper)
     _, _, setup = next(checker.code_cells(ROOT / "examples" / name))
     namespace = {"__name__": "__main__"}
     exec(compile(setup, f"{name}:setup", "exec"), namespace)
-    assert namespace["xsdir_path"].resolve() == ROOT / "examples" / "data" / "ace" / "xsdir"
+    assert calls == [True]
+    assert namespace["xsdir_path"].resolve() == directory / "xsdir"
     assert namespace["xsdir"].count == 7
-    for zaid in ["8016.32c", "26056.32c", "74184.32c", "92235.32c", "92238.32c",
-                 "HH2O.71t", "Graph.71t"]:
+    for zaid in zaids:
         assert namespace["xsdir"].find(zaid) is not None
 
 

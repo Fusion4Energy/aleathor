@@ -14,6 +14,18 @@ env:
   MPLBACKEND: Agg
 
 jobs:
+  reuse:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Check license metadata
+        run: |
+          python -m pip install 'reuse==6.2.0'
+          reuse lint
+
   native-binding-ownership:
     runs-on: ubuntu-latest
     steps:
@@ -108,8 +120,12 @@ jobs:
           python-version: "3.13"
       - name: Install notebook dependencies
         run: pip install -e ".[test,notebook]"
+      - name: Download example nuclear data
+        run: python examples/data/ace/prepare.py
+      - name: Check photon lines with downloaded oxygen data
+        run: python -m pytest tests/test_photon_response_plot.py -q
       - name: Validate and execute maintained examples
-        # Nuclear notebooks use the included examples/data/ace/xsdir by default.
+        # Nuclear notebooks download missing ACE data from the upstream providers.
         run: python scripts/check_notebook_examples.py --execute --timeout 180
 
   test-macos:

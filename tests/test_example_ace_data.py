@@ -2,13 +2,14 @@
 #
 # SPDX-License-Identifier: EUPL-1.2
 
-"""Check lossless ACE extraction and recovery without loading large tables."""
+"""Exercise downloads and recovery without network access or large tables."""
 
-import gzip
 import hashlib
+import importlib.util
+import io
 import json
 from pathlib import Path
-from runpy import run_path
+import tarfile
 
 import pytest
 
@@ -16,45 +17,99 @@ import pytest
 PREPARE = Path(__file__).resolve().parents[1] / "examples/data/ace/prepare.py"
 if not PREPARE.is_file():
     pytest.skip("ACE example checks require the repository checkout", allow_module_level=True)
-prepare_data = run_path(str(PREPARE))["prepare_data"]
+spec = importlib.util.spec_from_file_location("ace_prepare", PREPARE)
+helper = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(helper)
 
 
 @pytest.fixture
-def ace_directory(tmp_path):
-    payload = b"Example ACE table\n"
-    (tmp_path / "table.gz").write_bytes(gzip.compress(payload))
-    (tmp_path / "xsdir").write_text("directory\n")
-    (tmp_path / "manifest.json").write_text(json.dumps({
-        "tables": [{
-            "file": "table", "bytes": len(payload),
-            "sha256": hashlib.sha256(payload).hexdigest(),
-        }],
-    }))
-    return tmp_path, payload
+def ace_directory(tmp_path, monkeypatch):
+    payload = ("1001.32c 1.0 2.53E-08 01/01/26\nExample table\n" + "0 0\n" * 4
+               + "4 0 0 0 0 0 0 0\n" + "0 0 0 0 0 0 0 0\n" * 5).encode()
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps({"tables": [{
+        "zaid": "1001.32c", "file": "table", "bytes": len(payload),
+        "sha256": hashlib.sha256(payload).hexdigest(), "source": "https://example.org/table",
+    }]}))
+    monkeypatch.setattr(helper, "MANIFEST", manifest)
+    requests = []
+    def download(url, timeout):
+        requests.append(url)
+        return io.BytesIO(payload)
+    monkeypatch.setattr(helper, "urlopen", download)
+    return tmp_path, payload, requests
 
 
-def test_extract_reuse_and_repair(ace_directory):
-    directory, payload = ace_directory
-    assert prepare_data(directory) == directory / "xsdir"
+def test_download_reuse_repair_and_rebuild_index(ace_directory):
+    directory, payload, requests = ace_directory
+    assert helper.prepare_data(directory) == directory / "xsdir"
     target = directory / "table"
     assert target.read_bytes() == payload
+    assert (directory / "xsdir").read_text() == 'directory\n1001.32c 1.0 table 0 1 1 4 0 0 2.53E-08\n'
     timestamp = target.stat().st_mtime_ns
-    prepare_data(directory)
+    (directory / "xsdir").unlink()
+    helper.prepare_data(directory)
     assert target.stat().st_mtime_ns == timestamp
-
-    # A same-size corruption must also be detected and repaired.
+    assert len(requests) == 1
     target.write_bytes(b"x" * len(payload))
-    prepare_data(directory)
+    helper.prepare_data(directory)
     assert target.read_bytes() == payload
+    assert len(requests) == 2
 
 
-def test_invalid_archive_preserves_existing_file(ace_directory):
-    directory, payload = ace_directory
+def test_invalid_download_preserves_existing_file(ace_directory, monkeypatch):
+    directory, payload, _ = ace_directory
     target = directory / "table"
     target.write_bytes(b"previous data")
-    (directory / "table.gz").write_bytes(gzip.compress(b"x" * len(payload)))
+    (directory / "xsdir").write_text("previous index")
+    monkeypatch.setattr(helper, "urlopen", lambda *a, **k: io.BytesIO(b"x" * len(payload)))
     before = set(directory.iterdir())
     with pytest.raises(ValueError, match="checksum mismatch"):
-        prepare_data(directory)
+        helper.prepare_data(directory)
     assert target.read_bytes() == b"previous data"
+    assert (directory / "xsdir").read_text() == "previous index"
     assert set(directory.iterdir()) == before
+
+
+def test_network_failure_cleans_partial_download(ace_directory, monkeypatch):
+    directory, _, _ = ace_directory
+    def fail(*args, **kwargs):
+        raise OSError("offline")
+    monkeypatch.setattr(helper, "urlopen", fail)
+    before = set(directory.iterdir())
+    with pytest.raises(RuntimeError, match="Check your connection"):
+        helper.prepare_data(directory)
+    assert set(directory.iterdir()) == before
+
+
+@pytest.mark.parametrize("bad_checksum", [False, True])
+def test_thermal_archive_is_verified_and_downloaded_once(ace_directory, monkeypatch, bad_checksum):
+    directory, payload, _ = ace_directory
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w:gz") as archive:
+        for name in ['library/table', 'library/second', '../unwanted']:
+            member = tarfile.TarInfo(name)
+            member.size = len(payload)
+            archive.addfile(member, io.BytesIO(payload))
+    archive_data = stream.getvalue()
+    manifest = json.loads(helper.MANIFEST.read_text())
+    entry = manifest['tables'][0]
+    entry['archive_sha256'] = '0' * 64 if bad_checksum else hashlib.sha256(archive_data).hexdigest()
+    manifest['tables'].append({**entry, 'file': 'second'})
+    helper.MANIFEST.write_text(json.dumps(manifest))
+    requests = []
+    def download(*args, **kwargs):
+        requests.append(args[0])
+        return io.BytesIO(archive_data)
+    monkeypatch.setattr(helper, 'urlopen', download)
+    if bad_checksum:
+        with pytest.raises(ValueError, match="archive checksum mismatch"):
+            helper.prepare_data(directory)
+        assert not (directory / 'table').exists()
+    else:
+        helper.prepare_data(directory)
+        assert (directory / 'table').read_bytes() == payload
+        assert (directory / 'second').read_bytes() == payload
+    assert len(requests) == 1
+    assert not (directory / 'unwanted').exists()
+    assert not (directory.parent / 'unwanted').exists()

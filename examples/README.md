@@ -16,13 +16,13 @@ Start with [01 · Getting started](01_getting_started.ipynb), then use [03 · Ed
 
 ## Work with nuclear data
 
-Start with [15 · Material cross sections](15_nuclear_data.ipynb), then [16 · Calculate a photon source](16_material_responses_and_photon_production.ipynb). Both use the bundled [ACE data](data/ace/README.md).
+Start with [15 · Material cross sections](15_nuclear_data.ipynb), then [16 · Calculate a photon source](16_material_responses_and_photon_production.ipynb). Both use the downloaded [ACE data](data/ace/README.md).
 
 ## Run a notebook
 
 Install aleathor, select its Python environment as your Jupyter kernel, and run the cells in order. Notebook and viewer support are included in the standard installation.
 
-Run from `examples/`; the nuclear-data notebooks use paths relative to that directory and unpack the bundled tables on first use. To use another data library, change `xsdir_path` and the table suffixes in the notebook.
+Run from `examples/`; the nuclear-data notebooks use paths relative to that directory and download missing tables on first use. To use another data library, change `xsdir_path` and the table suffixes in the notebook.
 
 The geometry checks assess only the chosen 2D area. Exterior space inside that area counts as a gap, while material-0 cells count as covered. Read the result status: an unresolved or failed check cannot establish that the area is clean.
 
@@ -98,6 +98,16 @@ Run the static notebook checks from the repository root:
 python scripts/check_notebook_examples.py
 ```
 
-Add `--execute` to run code cells in fresh kernels, and `--kernel <name>` to select an environment. Pass notebook paths to check only those files. The checker does not modify notebooks.
+Add `--execute` to run code cells in fresh kernels, and `--kernel <name>` to select an environment. Pass notebook paths to check only those files. By default, the checker does not modify notebooks.
+
+Before committing an edited notebook, remove saved outputs, execution metadata,
+and empty code cells with:
+
+```bash
+python scripts/check_notebook_examples.py --clean
+```
+
+This preserves nonempty code and explanatory text. Pass notebook paths to clean
+only those files.
 
 Keep committed code cells free of execution outputs and empty cells. Tests and assertions about internal behavior belong in the test suite.

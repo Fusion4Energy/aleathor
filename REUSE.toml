@@ -23,6 +23,10 @@ SPDX-License-Identifier = "EUPL-1.2"
 path = [
     "examples/*.py",
     "examples/*.ipynb",
+    "examples/README.md",
+    "examples/mcnp_overlap.mcnp",
+    "examples/data/ace/README.md",
+    "examples/data/ace/manifest.json",
 ]
 SPDX-FileCopyrightText = "2026 F4E"
 SPDX-License-Identifier = "EUPL-1.2"
@@ -30,6 +34,7 @@ SPDX-License-Identifier = "EUPL-1.2"
 [[annotations]]
 path = [
     "tests/data/*",
+    "tests/test_slice_errors.py",
 ]
 SPDX-FileCopyrightText = "2026 F4E"
 SPDX-License-Identifier = "EUPL-1.2"
@@ -37,6 +42,10 @@ SPDX-License-Identifier = "EUPL-1.2"
 [[annotations]]
 path = [
     "docs/assets/*",
+    "docs/GEOMETRY_INVESTIGATION.md",
+    "benchmarks/README.md",
+    "benchmarks/*.py",
+    "src/aleathor/viewer/panel/styles.css",
     "src/aleathor/py.typed",
     "src/aleathor.egg-info/*",
     "src/*.so",
