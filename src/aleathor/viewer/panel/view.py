@@ -254,7 +254,23 @@ requestAnimationFrame(() => requestAnimationFrame(() => {
         self._watch(self.vm, lambda event: setattr(rendering, "label", rendering_label[event.new]), "is_rendering")
         self._watch(self.vm, lambda event: setattr(stop, "disabled", not event.new), "is_rendering")
         stop.on_click(lambda _event: self.vm.cancel_current_action())
-        refresh.on_click(lambda _event: self.vm.refresh())
+        refresh.js_on_click(args={
+            "plot": self.plot.figure,
+            "request": self.plot.refresh_request,
+            "navigation_state": self.plot.navigation_state,
+        }, code="""
+const bounds = [plot.x_range.start, plot.x_range.end,
+                plot.y_range.start, plot.y_range.end]
+if (!bounds.every(Number.isFinite) ||
+    bounds[0] >= bounds[1] || bounds[2] >= bounds[3]) return
+plot.x_range.have_updated_interactively = true
+plot.y_range.have_updated_interactively = true
+plot._aleathor_navigation_revision =
+  (plot._aleathor_navigation_revision ?? 0) + 1
+const token = `${plot.id}:${plot._aleathor_navigation_revision}`
+navigation_state.data = {token: [token]}
+request.data = {bounds: [bounds], token: [token]}
+""")
         reset.on_click(lambda _event: self._reset_view())
         reset.js_on_click(args={
             "figure": self.plot.figure,

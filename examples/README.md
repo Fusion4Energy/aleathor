@@ -1,21 +1,62 @@
-# Notebook examples
+# Examples
 
-The maintained notebooks below are ordered by workflow, not by API module.
-Their geometry examples are self-contained or use repository data. Run
-notebooks from the `examples/` directory; notebooks 15 and 16 use paths relative to it.
+Choose the task you want to try. Each notebook runs independently; you do not need to follow the numbering in order.
 
-## Start here
+## Explore a model
 
-- Learn the basics with **01**, then explore models with **06** (2-D) or **09** (3-D).
-- Find geometry errors with **12** (interactive) or **14** (plots and scripts).
-- Use **07**, **08**, and **10** for advanced ray/ownership analysis, not as substitutes for a full-area slice check.
-- For nuclear data, start with **15**, then **16** for macroscopic cross sections, photon sources, and reaction attribution under a prescribed neutron flux.
+Start with [02 · Load and query](02_loading_and_querying.ipynb). Then choose:
 
-`model.plot(..., errors=True)` draws confirmed error boundaries as red dotted
-lines. Both this plot and the viewer's default **Check area** require cell
-coverage inside the displayed rectangle. Exterior space inside it counts as a
-gap; material-0 cells count as covered. A failed or unresolved check is not a
-clean verdict, and a 2-D result does not certify the entire 3-D model.
+- [06 · Interactive 2D viewer](06_jupyter_viewer.ipynb) to explore slices.
+- [09 · Interactive 3D viewer](09_render_3d.ipynb) to reveal the interior and save an image.
+- [12 · Find geometry errors](12_jupyter_geometry_diagnostics.ipynb) to check an area interactively, or [14 · Plot gaps and overlaps](14_verified_slice_geometry_errors.ipynb) for a static plot.
+
+## Build and edit a model
+
+Start with [01 · Getting started](01_getting_started.ipynb), then use [03 · Edit a cell material](03_cell_mutation.ipynb) and [04 · Plot slices](04_visualization.ipynb). Use [05 · Geometry recipes](05_geometry_recipes.ipynb) for volumes, mixtures, void generation, and simplification.
+
+## Work with nuclear data
+
+Start with [15 · Material cross sections](15_nuclear_data.ipynb), then [16 · Calculate a photon source](16_material_responses_and_photon_production.ipynb). Both use the bundled [ACE data](data/ace/README.md).
+
+## Run a notebook
+
+Install aleathor, select its Python environment as your Jupyter kernel, and run the cells in order. Notebook and viewer support are included in the standard installation.
+
+Run from `examples/`; the nuclear-data notebooks use paths relative to that directory and unpack the bundled tables on first use. To use another data library, change `xsdir_path` and the table suffixes in the notebook.
+
+The geometry checks assess only the chosen 2D area. Exterior space inside that area counts as a gap, while material-0 cells count as covered. Read the result status: an unresolved or failed check cannot establish that the area is clean.
+
+## Notebook index
+
+| Notebook | Task |
+|---|---|
+| `01_getting_started.ipynb` | Build, query, plot, and export a model |
+| `02_loading_and_querying.ipynb` | Load MCNP models and inspect cells and materials |
+| `03_cell_mutation.ipynb` | Replace a shield material and compare areal density |
+| `04_visualization.ipynb` | Plot axis-aligned and arbitrary slices |
+| `05_geometry_recipes.ipynb` | Surface gallery, volumes, mixtures, void generation, and simplification |
+| `06_jupyter_viewer.ipynb` | Explore a model in the 2D viewer |
+| `09_render_3d.ipynb` | Explore, clip, filter, and save a 3D view |
+| `12_jupyter_geometry_diagnostics.ipynb` | Check an area and inspect geometry errors |
+| `13_lost_particle_analysis.ipynb` | Investigate an MCNP lost-particle report |
+| `14_verified_slice_geometry_errors.ipynb` | Plot gaps and overlaps with `errors=True` |
+| `15_nuclear_data.ipynb` | Resolve a material and calculate capture cross sections |
+| `16_material_responses_and_photon_production.ipynb` | Calculate a photon source under a prescribed neutron flux |
+
+## Advanced examples
+
+These are independent recipes and detailed analysis workflows. Sampled ray checks describe their rays; use the area-check examples above to assess a full slice area.
+
+| Notebook | Task |
+|---|---|
+| `07_trace_and_trace_many.ipynb` | Trace single and batched rays through nested geometry |
+| `08_plot_ray_slice.ipynb` | Render slices with rays |
+| `10_coverage_diagnostics.ipynb` | Inspect ownership and coverage along sampled rays |
+| `17_advanced_slice_scans.ipynb` | Run bounded slice scans and inspect retained evidence |
+| `18_advanced_nuclear_data.ipynb` | Inspect ACE tables, capabilities, yields, responses, and thermal scattering |
+| `19_advanced_photon_attribution.ipynb` | Use a mixed flux, compare photon bins, and attribute production to reactions |
+
+Notebook 19 uses an experimental spectrum container for attribution. The core workflow in notebook 16 uses NumPy arrays. Example grids and fluxes are illustrative; check data completeness and convergence for your application.
 
 ## Distributed examples
 
@@ -47,73 +88,16 @@ The same script can run within a Slurm allocation using `srun --mpi=pmix -n 4`
 when the site's MPI and Slurm PMIx installations are compatible. Use `--eye`,
 `--target`, and `--up` to set the camera; only rank zero saves the PNG.
 
-## Notebook index
+## Maintaining the examples
 
-| Notebook | Focus | Data |
-|---|---|---|
-| `01_getting_started.ipynb` | Build, query, plot, and export a model | None |
-| `02_loading_and_querying.ipynb` | Load MCNP, inspect collections, and filter cells | Repository test model |
-| `03_cell_mutation.ipynb` | Live cell/material mutation and a parameter study | None |
-| `04_visualization.ipynb` | Axis-aligned and arbitrary slices, views, and traces | None |
-| `05_advanced.ipynb` | Surfaces, volume estimates, mixtures, configuration, and voids | None |
-| `06_jupyter_viewer.ipynb` | Interactive Panel/Bokeh slice viewer | None |
-| `07_trace_and_trace_many.ipynb` | Hierarchical single and batched ray tracing | None |
-| `08_plot_ray_slice.ipynb` | Ray-traced slices and error overlays | Repository example model |
-| `09_render_3d.ipynb` | 3-D viewer, clipping, material/cell/density filters, buffers, and PNG export | None |
-| `10_coverage_diagnostics.ipynb` | Advanced ownership along sampled rays and domain semantics | Repository example model |
-| `11_filtering.ipynb` | Declarative `CellCollection` filtering | None |
-| `12_jupyter_geometry_diagnostics.ipynb` | Current Geometry check workflow, locations, scope, and evidence | None |
-| `13_lost_particle_analysis.ipynb` | MCNP `outp` parsing and focused lost-particle triage | None |
-| `14_verified_slice_geometry_errors.ipynb` | One-call error plotting, bounded native scans, and retained evidence | None |
-| `15_nuclear_data.ipynb` | ACE table selection, capabilities, fission yields, material responses, thermal scattering, and temperature handling | Included neutron and thermal ACE tables |
-| `16_material_responses_and_photon_production.ipynb` | Tungsten model cell's macroscopic cross sections, photon matrix, mixed neutron flux, and reaction attribution | Included ACE tables |
+The [cheatsheet](cheatsheet.py) is a compact API reference. Private developer notebooks, backups, and checkpoints are not maintained examples.
 
-The maintained sequence runs from 01 to 16. Private developer notebooks and
-scripts stay in the ignored `.local-only/` directory. Copies, untitled notebooks,
-backups, and Jupyter checkpoints are not maintained examples and are not
-executed by the example checker.
-
-## Running the examples
-
-Use the environment in which aleathor is installed, select its Jupyter kernel,
-and choose **Run All**. Plot and widget results are deliberately not committed;
-this avoids stale binary/widget payloads and makes the code itself reviewable.
-
-Notebooks 15 and 16 use the bundled neutron and thermal-scattering tables in
-[`data/ace`](data/ace/README.md), unpacking the compressed files on first use.
-Notebook 16 keeps its settings directly in the first code cell: edit `xsdir_path`
-to use another library, and `library` to select its table suffix. The example starts
-with a tungsten spherical-shell model at 19.25 g/cm³ and resolves its material
-with `wall_cell.nuclear()`. It uses that material, one neutron grid, photon grid,
-selected photon window, and mixed neutron flux throughout. Flux fractions and
-matrix colour limits are also set in that cell.
-
-Notebook 15 also uses direct settings: edit `xsdir_path` and the table names in
-its loading cells to select another library. Its light-water and graphite
-thermal-scattering examples use bundled ENDF/B-VII.1 data. The neutron tables
-have one temperature per isotope, so the U-238 request at 600 K has no bracket.
-
-Notebook 16 identifies the experimental spectrum-container import used for attribution.
-
-Maintainers can run the static notebook contract with:
+Run the static notebook checks from the repository root:
 
 ```bash
 python scripts/check_notebook_examples.py
 ```
 
-Add `--execute` to run every code cell in a fresh kernel. Pass
-`--kernel <name>` (or set `ALEATHOR_NOTEBOOK_KERNEL`) to select the environment
-explicitly. The checker does not modify the notebooks.
+Add `--execute` to run code cells in fresh kernels, and `--kernel <name>` to select an environment. Pass notebook paths to check only those files. The checker does not modify notebooks.
 
-CI uses the included ACE data. To run the nuclear notebooks locally with the
-included data or your configured override:
-
-```bash
-python scripts/check_notebook_examples.py --execute \
-    examples/15_nuclear_data.ipynb \
-    examples/16_material_responses_and_photon_production.ipynb
-```
-
-A successful run with skipped ACE sections does not validate numerical results
-for your data library. Example energy grids, fluxes, and sample counts are
-illustrative; check data completeness and convergence for your application.
+Keep committed code cells free of execution outputs and empty cells. Tests and assertions about internal behavior belong in the test suite.

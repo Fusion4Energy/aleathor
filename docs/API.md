@@ -783,7 +783,7 @@ from aleathor.plotting import (
     plot_slice_filled,     # Grid-based filled plot with contours
     plot_curve,            # Plot a single curve
     plot_ray_path,         # 1D bar chart of ray trace segments
-    plot_ray_slice_segments, # 2D ray slice drawn as segment rectangles
+    plot_ray_slice,         # Rasterized 2D ray slice
     filter_boundary_curves,            # Filter to true cell boundaries
     filter_boundary_curves_arbitrary,  # Same for arbitrary planes
     count_surfaces,        # Count unique surfaces in curves result
@@ -882,56 +882,34 @@ Use `title=None` to suppress the title.
 
 Also available as `trace.plot()`.
 
-### plot_ray_slice_segments
+### plot_ray_slice
 
 ```python
-plot_ray_slice_segments(
+plot_ray_slice(
     model,
-    axis: str = "z",
-    value: float = 0,
-    bounds=(-10, 10, -10, 10),
-    n_rays: int = 200,
-    color_by: str = "cell",
-    show_contours: bool = True,
-    contour_color: str = "black",
-    contour_width: float = 0.2,
-    contour_by: str = "cell",
-    error_mode: str = "none",
-    overlap_color: str = "red",
-    error_contour_style: str = "dashed",
-    universe_depth: int = -1,
-    coverage_domain: tuple | None = None,
-    show_legend: bool = False,
-    ax=None,
+    axis="z", value=0,
+    bounds=(-10, 10, -10, 10), resolution=(200, 200),
+    color_by="cell", show_contours=True,
+    contour_color="black", contour_width=0.5,
+    error_mode="none", overlap_color="red", error_contour_style="dashed",
+    show_undefined_fill=False, undefined_fill_color="magenta",
+    universe_depth=-1, coverage_domain=None, plane=None, ax=None,
 ) -> Axes
 ```
 
-Plot a ray-traced 2D slice without allocating a dense image grid. One ray is
-traced per displayed row, and each finite non-void ray interval is drawn as a
-Matplotlib rectangle. This keeps the ray direction continuous until rendering
-and only requires choosing `n_rays`, instead of `(pixels_along_ray, n_rays)`.
-Contours are drawn as owner-change lines derived from the traced intervals;
-they are not the edges of every rendered segment rectangle. Use
-`contour_by="cell"` for cell boundaries or `contour_by="material"` for
-material boundaries.
+Trace one in-plane ray per image row and rasterize its cell/material intervals.
+`resolution=(n_u, n_v)` controls image columns and traced rows. `plane` accepts
+an arbitrary `SlicePlane` and supersedes `axis` and `value`.
 
-Both ray-slice plotting functions accept `error_mode` values `"bidirectional"`,
-`"coverage"`, and `"both"`. `overlap_color` and `error_contour_style` control
-the diagnostic overlay in every case.
+Use `error_mode="coverage"` to classify gaps and overlaps along sampled rays.
+`coverage_domain=(u_min, u_max)` specifies where ownership is required and
+defaults to the plotted U bounds. Defects between rows can be missed.
+`overlap_color` and `error_contour_style` control diagnostic contours.
 
-`"bidirectional"` compares the native forward and reverse traces and outlines
-intervals whose resolved owners differ. This is a ray-consistency diagnostic,
-not a geometry-error classification: both directions can agree on the same
-incomplete ownership interpretation.
+For tracing diagnostics, `error_mode="bidirectional"` compares forward and
+reverse selected owners; agreement does not establish valid geometry.
+`error_mode="both"` runs that consistency check together with coverage.
 
-`"coverage"` runs the complete-coverage sweep, which is the check that reports
-gaps and overlaps. It needs to know where ownership is required;
-`coverage_domain=(u_min, u_max)` states that, and defaults to the plotted U
-bounds. `"both"` runs the two checks together.
-
-Use `plot_ray_slice()` when you explicitly want an image-like raster array.
-Use `plot_ray_slice_segments()` when memory use matters or when the traced
-intervals are the natural object to inspect.
 
 ---
 
@@ -2130,7 +2108,7 @@ report = source.contributors(
     group_by=("isotope", "reaction"),
 )
 print(report.table())          # ranked isotope + reaction table
-report.plot()                  # leading contributions with sampling errors
+report.plot()                  # percentage shares with scaled sampling errors
 report.to_dicts()              # plain records for pandas or serialization
 ```
 

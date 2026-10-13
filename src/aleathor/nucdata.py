@@ -1409,19 +1409,26 @@ class PhotonSourceAttribution:
             f"{warning_html}")
 
     def plot(self, *, top: int = 10, ax=None, **kwargs):
-        """Plot the leading source contributions."""
+        """Plot contributors as percentages of the complete attribution total.
+
+        Limiting ``top`` does not renormalize the displayed contributors.
+        Error bars scale contribution sampling errors by the same total.
+        """
         if isinstance(top, bool) or top <= 0:
             raise ValueError("top must be a positive integer")
         import matplotlib.pyplot as plt
+        from matplotlib.ticker import PercentFormatter
         selected = self.records[:int(top)][::-1]
+        scale = 100.0 / self.total if self.total > 0.0 else 0.0
         if ax is None:
             _, ax = plt.subplots()
         ax.barh(
             [self._label(record) for record in selected],
-            [record["contribution"] for record in selected],
-            xerr=[record["standard_error"] for record in selected],
+            [100.0 * record["fraction"] for record in selected],
+            xerr=[scale * record["standard_error"] for record in selected],
             **kwargs)
-        ax.set_xlabel(self.unit)
+        ax.xaxis.set_major_formatter(PercentFormatter(xmax=100.0))
+        ax.set_xlabel("Percentage contribution (%)")
         ax.set_title(
             f"Photon contributors, {self.photon_window[0]:g}–"
             f"{self.photon_window[1]:g} MeV")

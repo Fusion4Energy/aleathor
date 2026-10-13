@@ -57,6 +57,7 @@ class BokehSlicePlot:
         self.external_points = None
         self.display_layout = None
         self.navigation_state = None
+        self.refresh_request = None
         self.publication_state = None
         self.browser_timing = None
         self.image_renderer = self.contour_renderer = self.validation_renderer = None
@@ -146,6 +147,8 @@ return Number(offset.toPrecision(12)).toString();
         self.display_request.on_change("data", self._display_size_changed)
         self.navigation_state = ColumnDataSource(data={"token": [""]})
         self.navigation_state.on_change("data", self._navigation_state_changed)
+        self.refresh_request = ColumnDataSource(data={"bounds": [], "token": []})
+        self.refresh_request.on_change("data", self._refresh_requested)
         self.publication_state = ColumnDataSource(data={
             "sequence": [0], "request_id": [0], "image_bytes": [0],
             "navigation_token": [""], "operation": ["initial"]})
@@ -889,6 +892,12 @@ state.frame = requestAnimationFrame(() => {
         if tokens:
             self.session.note_browser_navigation(tokens[0])
 
+    def _refresh_requested(self, _attr, _old, data):
+        if self._closed or not data.get("bounds"):
+            return
+        self.session.navigate(
+            tuple(data["bounds"][0]), browser_token=data["token"][0])
+
     def _browser_timing_changed(self, _attr, _old, data):
         if self._closed or not data.get("request_id"):
             return
@@ -1400,6 +1409,11 @@ state.frame = requestAnimationFrame(() => {
         if self._closed:
             return
         self._closed = True
+        if self.refresh_request is not None:
+            try:
+                self.refresh_request.remove_on_change("data", self._refresh_requested)
+            except ValueError:
+                pass
         if self.display_request is not None:
             try:
                 self.display_request.remove_on_change("data", self._display_size_changed)

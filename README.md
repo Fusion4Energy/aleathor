@@ -29,32 +29,15 @@ operation but does not resize the persistent native team.
 
 ## Examples
 
-Start with **01** for the basics. For geometry errors, use **12** for the
-interactive viewer or **14** for plots and scripted checks.
+Choose a starting point:
 
-| Notebook | Focus |
-| --- | --- |
-| [01 · Getting started](examples/01_getting_started.ipynb) | Build, query, plot, and export a model |
-| [02 · Loading and querying](examples/02_loading_and_querying.ipynb) | Load MCNP models and inspect cells and materials |
-| [03 · Cell mutation](examples/03_cell_mutation.ipynb) | Edit cells, materials, and universe fills |
-| [04 · Visualization](examples/04_visualization.ipynb) | Slice plots, arbitrary planes, and ray paths |
-| [05 · Advanced features](examples/05_advanced.ipynb) | Volumes, mixtures, void generation, and simplification |
-| [06 · Jupyter viewer](examples/06_jupyter_viewer.ipynb) | Explore geometry in the interactive 2-D viewer |
-| [07 · Ray tracing](examples/07_trace_and_trace_many.ipynb) | Single and batched rays through nested geometry |
-| [08 · Ray-slice plots](examples/08_plot_ray_slice.ipynb) | Ray-based rendering and sampled diagnostics |
-| [09 · 3-D viewer and rendering](examples/09_render_3d.ipynb) | Camera controls, clipping, visibility filters, and PNG export |
-| [10 · Advanced ray coverage](examples/10_coverage_diagnostics.ipynb) | Ownership along sampled rays and required-domain policies |
-| [11 · Filtering](examples/11_filtering.ipynb) | Select cells by properties and predicates |
-| [12 · Interactive geometry checks](examples/12_jupyter_geometry_diagnostics.ipynb) | Check an area, navigate error locations, and inspect evidence |
-| [13 · Lost-particle analysis](examples/13_lost_particle_analysis.ipynb) | Parse and investigate MCNP lost-particle reports |
-| [14 · Verified slice errors](examples/14_verified_slice_geometry_errors.ipynb) | `model.plot(errors=True)`, bounded scans, and classification evidence |
-| [15 · Nuclear data](examples/15_nuclear_data.ipynb) | Inspect ACE tables and material response curves |
-| [16 · Material responses and photon production](examples/16_material_responses_and_photon_production.ipynb) | Cell material rates, photon-energy windows, neutron spectra, and reaction attribution |
+- **Explore a model:** [load and query](examples/02_loading_and_querying.ipynb), then open the [2D viewer](examples/06_jupyter_viewer.ipynb) or [3D viewer](examples/09_render_3d.ipynb).
+- **Build and edit a model:** [getting started](examples/01_getting_started.ipynb), then [replace a cell material](examples/03_cell_mutation.ipynb).
+- **Work with nuclear data:** [material cross sections](examples/15_nuclear_data.ipynb), then [calculate a photon source](examples/16_material_responses_and_photon_production.ipynb).
 
-Notebooks **15** and **16** use the included [ACE data](examples/data/ace/README.md).
-See the [examples guide](examples/README.md) for data
-settings, execution instructions, and distributed examples, or the
-[cheatsheet](examples/cheatsheet.py) for a compact API reference.
+For geometry errors, use the [interactive check](examples/12_jupyter_geometry_diagnostics.ipynb) or [plot gaps and overlaps](examples/14_verified_slice_geometry_errors.ipynb).
+
+The [examples guide](examples/README.md) includes running instructions, the full index, and advanced workflows.
 
 ## Quick Start
 
@@ -100,7 +83,7 @@ view = ath.viewer(
 view.show()
 ```
 
-Pan and zoom to frame the slice; use **Geometry issues** to check gaps and
+Pan and zoom to frame the slice; use **Geometry check** to check gaps and
 overlaps. See the [2D viewer notebook](examples/06_jupyter_viewer.ipynb) and
 [geometry investigation guide](docs/GEOMETRY_INVESTIGATION.md) for details.
 
@@ -114,47 +97,6 @@ view.show()
 Set `width` and `height` to control render resolution. See the
 [3D viewer notebook](examples/09_render_3d.ipynb) for camera controls,
 clipping, visibility filters, and PNG export.
-
-The 3D viewer can retain a world-space half-space with a clipping plane:
-
-```python
-clip = ath.ClipPlane(
-    point=(0.0, 0.0, 0.0),
-    normal=(1.0, 0.0, 0.0),
-    keep="positive",
-)
-view = ath.viewer3d(model, clip_planes=(clip,))
-view.show()
-```
-
-Up to 16 clip planes may be supplied. Use `clip_mode="and"` to retain their
-intersection (the default), or `clip_mode="or"` to retain their union. The
-Panel viewer can add, remove and edit all configured planes.
-
-Material and resolved-cell visibility filters are available programmatically
-and in the Panel viewer. For example,
-`material_filter_mode="exclude", material_ids=(2, 7)` hides those materials;
-`cell_filter_mode="include", cell_ids=(10, 20)` shows only those resolved
-cells. Hidden geometry does not cast shadows.
-
-The 3D viewer displays frames from the native exact-CSG ray renderer directly
-in a Panel image pane; it does not use a Bokeh plot or tessellate the geometry.
-Use the camera fields and **Fit model** / **Render** controls to update the
-view. The world-axis marker sits to the right of the scene and follows the
-rendered camera. **Save PNG** places it in a right-side margin, preserving the
-scene pixels. The same facade
-can be used without a UI through `view.render()`.
-
-Get raw slice data:
-
-```python
-grid = model.slice.grid(
-    axis="z",
-    value=0.0,
-    bounds=(-100, 100, -100, 100),
-    resolution=(300, 300),
-)
-```
 
 ## API Shape
 

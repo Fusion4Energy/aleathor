@@ -582,16 +582,15 @@ ath.disable_logging()
 For runnable, end-to-end examples, see `examples/` in the repository:
 
 - `examples/01_getting_started.ipynb` — build a PWR pin cell with materials, plot, and export.
-- `examples/02_loading_and_querying.ipynb` — load an MCNP input and inspect cells.
+- `examples/02_loading_and_querying.ipynb` — load an MCNP input, inspect materials, and filter cell collections.
 - `examples/03_cell_mutation.ipynb` — mutation, FILLs, and a density parameter study via ray tracing.
 - `examples/04_visualization.ipynb` — slices, multi-view, arbitrary planes, and ray-path bar charts (`trace.plot()`).
-- `examples/05_advanced.ipynb` — surfaces, enclosed volume estimation, mixtures, void generation, proof-assisted simplification, and backend configuration.
+- `examples/05_geometry_recipes.ipynb` — geometry recipes for surfaces, enclosed volume estimation, mixtures, void generation, and simplification.
 - `examples/06_jupyter_viewer.ipynb` — self-contained interactive Panel/Bokeh slice viewer.
 - `examples/07_trace_and_trace_many.ipynb` — hierarchical single and batched ray tracing.
 - `examples/08_plot_ray_slice.ipynb` — ray-traced slices and diagnostic overlays.
 - `examples/09_render_3d.ipynb` — 3-D viewer controls, clipping, material/cell/density filters, auxiliary buffers, and PNG export.
 - `examples/10_coverage_diagnostics.ipynb` — advanced ownership along sampled rays and required-domain semantics; not exhaustive slice/model verification.
-- `examples/11_filtering.ipynb` — declarative cell filtering and collection helpers.
 - `examples/12_jupyter_geometry_diagnostics.ipynb` — interactive Geometry check, required-area policy, location navigation, and evidence export.
 - `examples/13_lost_particle_analysis.ipynb` — parse MCNP `outp` lost-particle records and diagnose them against a model.
 - `examples/14_verified_slice_geometry_errors.ipynb` — `model.plot(errors=True)`, native slice scans, and classification receipts.

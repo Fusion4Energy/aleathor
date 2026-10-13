@@ -1075,9 +1075,8 @@ class SliceSession(param.Parameterized):
         self.center_x, self.center_y, self.center_z = viewport.center
         self.extent_u, self.extent_v = viewport.extent
         if self._diagnostic_dispatcher is None:
-            config.apply_to(self.viewer)
             self._apply_synchronously(
-                plane=False, record_history=record_history)
+                plane=False, record_history=record_history, config=config)
             return
         if self.is_rendering or self._render_running:
             self._pending_navigation = (
@@ -1091,7 +1090,8 @@ class SliceSession(param.Parameterized):
             navigation_token=self._browser_navigation_token,
             submitted_at=submitted_at)
 
-    def _apply_synchronously(self, *, plane: bool, record_history: bool) -> None:
+    def _apply_synchronously(self, *, plane: bool, record_history: bool,
+                             config=None) -> None:
         """Retain the direct path for programmatic, non-document sessions."""
         previous_config = self.committed_config
         previous_filter = self._applied_filter
@@ -1100,12 +1100,13 @@ class SliceSession(param.Parameterized):
         self.is_rendering = True
         try:
             render_geometry_revision = self._current_geometry_revision()
-            config = self.draft_config()
-            if not plane:
-                viewport = self.viewport.projected_to(self.viewer.plane)
-                config = replace(
-                    config, plane=self.viewer.plane, viewport=viewport,
-                    bounds=viewport.bounds_for(self.viewer.plane))
+            if config is None:
+                config = self.draft_config()
+                if not plane:
+                    viewport = self.viewport.projected_to(self.viewer.plane)
+                    config = replace(
+                        config, plane=self.viewer.plane, viewport=viewport,
+                        bounds=viewport.bounds_for(self.viewer.plane))
             config.apply_to(self.viewer)
             raw_result = self.viewer.render()
             if render_geometry_revision != self._current_geometry_revision():

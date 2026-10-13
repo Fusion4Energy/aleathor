@@ -21,18 +21,20 @@ MAINTAINED_NOTEBOOKS = (
     "02_loading_and_querying.ipynb",
     "03_cell_mutation.ipynb",
     "04_visualization.ipynb",
-    "05_advanced.ipynb",
+    "05_geometry_recipes.ipynb",
     "06_jupyter_viewer.ipynb",
     "07_trace_and_trace_many.ipynb",
     "08_plot_ray_slice.ipynb",
     "09_render_3d.ipynb",
     "10_coverage_diagnostics.ipynb",
-    "11_filtering.ipynb",
     "12_jupyter_geometry_diagnostics.ipynb",
     "13_lost_particle_analysis.ipynb",
     "14_verified_slice_geometry_errors.ipynb",
     "15_nuclear_data.ipynb",
     "16_material_responses_and_photon_production.ipynb",
+    "17_advanced_slice_scans.ipynb",
+    "18_advanced_nuclear_data.ipynb",
+    "19_advanced_photon_attribution.ipynb",
 )
 
 

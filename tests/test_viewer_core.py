@@ -2841,6 +2841,35 @@ def test_bokeh_plot_first_cell_labels_unhide_initially_empty_renderer(simple_mod
     assert plot.label_renderer.visible is True
 
 
+def test_refresh_uses_browser_bounds_and_preserves_draft_controls(simple_model):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.plot import BokehSlicePlot
+    from aleathor.viewer.panel.session import SliceSession
+
+    session = SliceSession(SliceViewer(simple_model, pixel_size=(8, 8)))
+    session.apply(record_history=False)
+    plot = BokehSlicePlot(session)
+    plot.show()
+    committed_color = session.committed_config.color_by
+    session.color_by = "density"
+    bounds = (-7.0, 13.0, -4.0, 6.0)
+    original = session.render_result
+    plot.refresh_request.data = {"bounds": [bounds], "token": ["refresh:1"]}
+
+    assert session.committed_config.bounds == bounds
+    assert session.render_result is not original
+    assert session.committed_config.color_by == committed_color
+    assert session.color_by == "density"
+    # A second click still renders even when the visible bounds are unchanged.
+    first = session.render_result
+    plot.refresh_request.data = {"bounds": [bounds], "token": ["refresh:2"]}
+    assert session.render_result is not first
+    plot.close()
+    last = session.render_result
+    plot.refresh_request.data = {"bounds": [bounds], "token": ["refresh:3"]}
+    assert session.render_result is last
+
+
 def test_bokeh_plot_range_and_tap_events_call_session_once():
     from types import SimpleNamespace
 

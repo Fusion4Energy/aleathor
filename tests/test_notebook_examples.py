@@ -46,6 +46,8 @@ def test_notebook_relative_links_resolve(name):
 @pytest.mark.parametrize("name, working_directory", [
     ("15_nuclear_data.ipynb", ROOT / "examples"),
     ("16_material_responses_and_photon_production.ipynb", ROOT / "examples"),
+    ("18_advanced_nuclear_data.ipynb", ROOT / "examples"),
+    ("19_advanced_photon_attribution.ipynb", ROOT / "examples"),
 ])
 def test_nuclear_notebooks_find_included_data(name, working_directory, monkeypatch):
     monkeypatch.chdir(working_directory)

@@ -7,11 +7,10 @@
 aleathor cheatsheet — selected public API workflows.
 
 Audience: MCNP/OpenMC users who already know CSG. This file is a
-copy-paste reference, not a tutorial. Each section is independent;
-run a single block to see it work.
+copy-paste reference, not a tutorial. Run the setup in section 1 before
+using the other sections.
 
-The guided learning path is in 01..06_*.ipynb. See README.md for the
-current notebook index and learning paths.
+See README.md for the guided learning paths.
 """
 
 import aleathor as ath
@@ -44,9 +43,9 @@ outer  = ath.ZCylinder(0, 0, radius=0.48)
 box    = ath.RPP(-0.63, 0.63, -0.63, 0.63, -1, 1)
 
 # Cells — CSG operators: -surf (inside), +surf (outside), &, |, ~
-model.add_cell(region=-pellet,         material=fuel,  density=10.97, name="fuel")
-model.add_cell(region=-gap & +pellet,  material=0,     density=0,     name="gap")
-model.add_cell(region=-outer & +gap,   material=clad,  density=6.56,  name="clad")
+model.add_cell(region=-box & -pellet,         material=fuel,  density=10.97, name="fuel")
+model.add_cell(region=-box & -gap & +pellet,  material=0,     density=0,     name="gap")
+model.add_cell(region=-box & -outer & +gap,   material=clad,  density=6.56,  name="clad")
 model.add_cell(region=-box & +outer,   material=water, density=0.997, name="moderator")
 
 # -----------------------------------------------------------------------------
@@ -71,20 +70,18 @@ model.cells.filter(density__between=(5, 15))   # range / __gt / __lt / __in / __
 model.cells.exclude(material=0)                # non-void
 model.cells.where(lambda c: c.is_filled)       # arbitrary predicate
 model.cells.unique_materials()                 # set of distinct material IDs
-model.cells.first(); model.cells.one(); model.cells.count()
+model.cells.first(); model.cells.filter(material=fuel).one(); model.cells.count()
 model.materials                                # list of Material
 model.get_material(1).nuclides
 
 # -----------------------------------------------------------------------------
-# 4. Mutate (cells and materials are live — changes mark the model dirty)
+# 4. Mutate (cells and materials are live — changes update the model)
 # -----------------------------------------------------------------------------
 cell = model[2]
-cell.material = 3
-cell.density = 8.0
-cell.importance = 0.5
-cell.name = "renamed"
-cell.fill_with(7)                      # set FILL universe
-cell.unfill()
+cell.material = water.id
+cell.density = water.density
+cell.importance["neutron"] = 0.5
+cell.name = "water gap"
 
 mat = model.get_material(2)
 mat.density = 6.6
@@ -95,8 +92,7 @@ mat.expand_elements()                  # element → explicit nuclides
 # -----------------------------------------------------------------------------
 trace = model.trace(start=(-1, 0, 0), end=(1, 0, 0))
 for seg in trace:
-    if seg.length < 1e10:
-        print(seg.cell.name if seg.cell else "void", seg.length, "cm")
+    print(seg.cell.name if seg.cell else "undefined", seg.length, "cm")
 trace.path_length(material=1)          # total path in material 1
 
 # -----------------------------------------------------------------------------
