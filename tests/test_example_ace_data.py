@@ -113,3 +113,54 @@ def test_thermal_archive_is_verified_and_downloaded_once(ace_directory, monkeypa
     assert len(requests) == 1
     assert not (directory / 'unwanted').exists()
     assert not (directory.parent / 'unwanted').exists()
+
+
+@pytest.mark.parametrize("local_archive", [False, True])
+@pytest.mark.parametrize("corrupt", [False, True])
+def test_fendl_zip_verifies_tables_and_reuses_archive(ace_directory, monkeypatch, local_archive, corrupt):
+    import zipfile
+
+    directory, payload, _ = ace_directory
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as archive:
+        archive.writestr("neutron/ace/table", b"bad data" if corrupt else payload)
+        archive.writestr("neutron/ace/second", payload)
+        archive.writestr("../unwanted", b"do not extract")
+    archive_data = stream.getvalue()
+    manifest = json.loads(helper.MANIFEST.read_text())
+    entry = manifest["tables"][0]
+    entry.update(source="https://example.org/fendl.zip", archive_format="zip")
+    manifest["tables"].append({**entry, "file": "second"})
+    helper.MANIFEST.write_text(json.dumps(manifest))
+    requests = []
+    def download(*args, **kwargs):
+        requests.append(args[0])
+        return io.BytesIO(archive_data)
+    monkeypatch.setattr(helper, "urlopen", download)
+    if local_archive:
+        (directory / "fendl.zip").write_bytes(archive_data)
+    (directory / "table").write_bytes(b"previous data")
+    if corrupt:
+        with pytest.raises(ValueError, match="data checksum mismatch"):
+            helper.prepare_data(directory)
+        assert (directory / "table").read_bytes() == b"previous data"
+    else:
+        helper.prepare_data(directory)
+        assert (directory / "table").read_bytes() == payload
+        assert (directory / "second").read_bytes() == payload
+        helper.prepare_data(directory)
+    assert len(requests) == (0 if local_archive else 1)
+    assert not (directory / "unwanted").exists()
+    assert not (directory.parent / "unwanted").exists()
+
+
+@pytest.mark.parametrize("status, reason", [(404, "Not Found"), (403, "Forbidden")])
+def test_http_errors_identify_the_upstream_failure(ace_directory, monkeypatch, status, reason):
+    from urllib.error import HTTPError
+
+    directory, _, _ = ace_directory
+    def fail(url, **kwargs):
+        raise HTTPError(url, status, reason, {}, None)
+    monkeypatch.setattr(helper, "urlopen", fail)
+    with pytest.raises(RuntimeError, match=f"HTTP {status}.*upstream server"):
+        helper.prepare_data(directory)

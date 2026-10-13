@@ -12,11 +12,18 @@ python examples/data/ace/prepare.py
 ```
 
 The first run needs internet access and stores about 312 MiB of ACE tables.
+It also needs temporary disk space for the full neutron-library ZIP archive.
 Downloads come directly from the
-[IAEA FENDL-3.2c neutron library](https://www-nds.iaea.org/fendl/data/neutron/index.html)
+[IAEA FENDL-3.2c neutron ACE archive](https://www-nds.iaea.org/fendl/data/neutron/fendl-FENDL-3.2c-neutron-ace.zip)
 and the [NNDC ENDF/B-VII.1 thermal ACE archive](https://www.nndc.bnl.gov/endf-b7.1/aceFiles/ENDF-B-VII.1-tsl.tar.gz).
-The thermal archive is downloaded once per preparation run that needs it.
-Only the two required thermal tables are copied from it.
+Each archive is downloaded once per preparation run that needs it. Only the
+five required neutron tables and two thermal tables are copied from them;
+each table must match the checksum in the manifest before it is installed.
+
+If the server blocks automated downloads, open the archive link in a browser
+and save it in `examples/data/ace/` with its original filename
+(`fendl-FENDL-3.2c-neutron-ace.zip` or `ENDF-B-VII.1-tsl.tar.gz`). Rerun the
+helper; it will use the local archive and perform the same checksum checks.
 
 | File | Table |
 | --- | --- |

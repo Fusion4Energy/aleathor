@@ -120,6 +120,7 @@ Thumbs.db
 
 # Downloaded ACE data and generated index stay local.
 /examples/data/ace/*.gz
+/examples/data/ace/*.zip
 /examples/data/ace/xsdir
 /examples/data/ace/08O_016
 /examples/data/ace/26Fe056
