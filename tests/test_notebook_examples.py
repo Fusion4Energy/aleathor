@@ -42,6 +42,28 @@ def test_skip_nuclear_execution_keeps_static_checks(monkeypatch, capsys, invalid
     assert "SKIP execution" in capsys.readouterr().out
 
 
+def test_static_checks_allow_saved_outputs_and_still_validate_source(tmp_path):
+    path = tmp_path / "executed.ipynb"
+    cell = {
+        "cell_type": "code", "source": ["print('example')\n"],
+        "execution_count": 3,
+        "outputs": [{"output_type": "stream", "name": "stdout", "text": "example\n"}],
+        "metadata": {},
+    }
+    notebook = {"nbformat": 4, "cells": [cell]}
+    path.write_text(json.dumps(notebook), encoding="utf-8")
+    saved = path.read_bytes()
+    assert checker.static_errors(path) == []
+    assert path.read_bytes() == saved
+
+    cell["source"] = ["print(\n"]
+    path.write_text(json.dumps(notebook), encoding="utf-8")
+    errors = checker.static_errors(path)
+    assert len(errors) == 1
+    assert "cell 0" in errors[0]
+    assert "line 1" in errors[0]
+
+
 def test_clean_notebook_preserves_lesson_and_is_idempotent(tmp_path):
     path = tmp_path / "example.ipynb"
     lesson = {"cell_type": "markdown", "source": ["# Keep this lesson"],

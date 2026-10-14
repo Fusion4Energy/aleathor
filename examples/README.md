@@ -98,8 +98,9 @@ python scripts/check_notebook_examples.py
 
 Add `--execute` to run code cells in fresh kernels, and `--kernel <name>` to select an environment. Pass notebook paths to check only those files. By default, the checker does not modify notebooks.
 
-Before committing an edited notebook, remove saved outputs, execution metadata,
-and empty code cells with:
+Saved outputs and execution counts are allowed so plots and results can be
+viewed on GitHub. Interactive viewers still require a live notebook kernel.
+To optionally remove saved outputs, execution metadata, and empty code cells, use:
 
 ```bash
 python scripts/check_notebook_examples.py --clean
@@ -108,7 +109,7 @@ python scripts/check_notebook_examples.py --clean
 This preserves nonempty code and explanatory text. Pass notebook paths to clean
 only those files.
 
-Keep committed code cells free of execution outputs and empty cells. Tests and assertions about internal behavior belong in the test suite.
+Remove empty code cells before committing. Tests and assertions about internal behavior belong in the test suite.
 
 CI prepares nuclear data with `python examples/data/ace/prepare_ci.py`, using
 the checksum-pinned neutron and thermal data bundle committed to this repository.

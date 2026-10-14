@@ -85,8 +85,6 @@ def static_errors(path: Path) -> list[str]:
         label = f"{path.name}: cell {index}"
         if not source.strip():
             errors.append(f"{label}: empty code cell")
-        if cell.get("execution_count") is not None or cell.get("outputs"):
-            errors.append(f"{label}: generated output is committed")
         if LOCAL_PATH.search(source):
             errors.append(f"{label}: contains a machine-specific absolute path")
         if "._sys" in source:
