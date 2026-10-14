@@ -42,12 +42,15 @@ def test_skip_nuclear_execution_keeps_static_checks(monkeypatch, capsys, invalid
     assert "SKIP execution" in capsys.readouterr().out
 
 
-def test_static_checks_allow_saved_outputs_and_still_validate_source(tmp_path):
+@pytest.mark.parametrize("source", [[], [" \n"], ["print('example')\n"]])
+@pytest.mark.parametrize("executed", [False, True])
+def test_static_checks_allow_optional_outputs_and_blank_cells(tmp_path, source, executed):
     path = tmp_path / "executed.ipynb"
     cell = {
-        "cell_type": "code", "source": ["print('example')\n"],
-        "execution_count": 3,
-        "outputs": [{"output_type": "stream", "name": "stdout", "text": "example\n"}],
+        "cell_type": "code", "source": source,
+        "execution_count": 3 if executed else None,
+        "outputs": ([{"output_type": "stream", "name": "stdout", "text": "example\n"}]
+                    if executed else []),
         "metadata": {},
     }
     notebook = {"nbformat": 4, "cells": [cell]}

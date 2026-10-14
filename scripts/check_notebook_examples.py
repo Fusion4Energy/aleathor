@@ -83,8 +83,6 @@ def static_errors(path: Path) -> list[str]:
     errors = []
     for index, cell, source in code_cells(path):
         label = f"{path.name}: cell {index}"
-        if not source.strip():
-            errors.append(f"{label}: empty code cell")
         if LOCAL_PATH.search(source):
             errors.append(f"{label}: contains a machine-specific absolute path")
         if "._sys" in source:

@@ -109,7 +109,8 @@ python scripts/check_notebook_examples.py --clean
 This preserves nonempty code and explanatory text. Pass notebook paths to clean
 only those files.
 
-Remove empty code cells before committing. Tests and assertions about internal behavior belong in the test suite.
+Empty code cells are allowed too; neither outputs nor empty cells are required.
+Tests and assertions about internal behavior belong in the test suite.
 
 CI prepares nuclear data with `python examples/data/ace/prepare_ci.py`, using
 the checksum-pinned neutron and thermal data bundle committed to this repository.
