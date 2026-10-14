@@ -112,7 +112,10 @@ only those files.
 
 Keep committed code cells free of execution outputs and empty cells. Tests and assertions about internal behavior belong in the test suite.
 
-If the nuclear-data provider returns HTTP 403 in CI, the notebook job reports
-a warning and skips execution of notebooks 15, 16, 18, and 19 and the real-data
-photon check. Static checks still cover every notebook, and geometry notebooks
-still execute. Other download errors and checksum failures fail the job.
+CI prepares nuclear data with `python examples/data/ace/prepare_ci.py`, using
+the complete FENDL-3.2c neutron ACE ZIP instead of individual neutron-file URLs.
+Users and notebook setup use `examples/data/ace/prepare.py` to download only
+missing tables. Both scripts verify the same pinned checksums and build the same
+local index. CI runs all nuclear notebooks and the real-data photon check;
+download and verification errors fail the job. See the
+[ACE data instructions](data/ace/README.md) for details.

@@ -55,8 +55,31 @@ def _xsdir_entry(path, table):
     return f"{zaid} {awr} {path.name} 0 1 1 {nxs[0]} 0 0 {temperature}{probability_tables}\n"
 
 
-def prepare_data(directory=None):
-    """Return xsdir, downloading missing/corrupt tables and reusing valid ones."""
+def _download_table(table, candidate, archives, staging):
+    if "archive_sha256" in table:
+        url = table["source"]
+        if url not in archives:
+            archive_path = staging / f"archive-{len(archives)}.tar.gz"
+            _download(url, archive_path)
+            with archive_path.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            if digest != table["archive_sha256"]:
+                raise ValueError("ACE archive checksum mismatch")
+            archives[url] = archive_path
+        with tarfile.open(archives[url], "r:gz") as archive:
+            matches = [member for member in archive.getmembers()
+                       if member.isfile() and Path(member.name).name == table["file"]]
+            if len(matches) != 1:
+                raise ValueError(f"Expected one archive member for {table['file']}")
+            # Copy only the requested member; never extract archive paths.
+            with archive.extractfile(matches[0]) as source, candidate.open("wb") as output:
+                shutil.copyfileobj(source, output)
+    else:
+        _download(table["source"], candidate)
+
+
+def _prepare_data(directory, download_table):
+    """Verify and install tables fetched by a caller-selected downloader."""
     directory = Path(directory) if directory is not None else MANIFEST.parent
     directory.mkdir(parents=True, exist_ok=True)
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
@@ -68,26 +91,7 @@ def prepare_data(directory=None):
             if _valid(target, table):
                 continue
             candidate = staging / table["file"]
-            if "archive_sha256" in table:
-                url = table["source"]
-                if url not in archives:
-                    archive_path = staging / f"archive-{len(archives)}.tar.gz"
-                    _download(url, archive_path)
-                    with archive_path.open("rb") as stream:
-                        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-                    if digest != table["archive_sha256"]:
-                        raise ValueError("ACE archive checksum mismatch")
-                    archives[url] = archive_path
-                with tarfile.open(archives[url], "r:gz") as archive:
-                    matches = [member for member in archive.getmembers()
-                               if member.isfile() and Path(member.name).name == table["file"]]
-                    if len(matches) != 1:
-                        raise ValueError(f"Expected one archive member for {table['file']}")
-                    # Copy only the requested member; never extract archive paths.
-                    with archive.extractfile(matches[0]) as source, candidate.open("wb") as output:
-                        shutil.copyfileobj(source, output)
-            else:
-                _download(table["source"], candidate)
+            download_table(table, candidate, archives, staging)
             if not _valid(candidate, table):
                 raise ValueError(f"ACE data checksum mismatch: {target.name}")
             candidate.replace(target)
@@ -100,6 +104,11 @@ def prepare_data(directory=None):
             candidate.write_text(contents, encoding="ascii")
             candidate.replace(xsdir)
     return xsdir
+
+
+def prepare_data(directory=None):
+    """Return xsdir, downloading missing/corrupt tables and reusing valid ones."""
+    return _prepare_data(directory, _download_table)
 
 
 if __name__ == "__main__":

@@ -10,6 +10,8 @@ import io
 import json
 from pathlib import Path
 import tarfile
+import sys
+import zipfile
 
 import pytest
 
@@ -127,3 +129,120 @@ def test_http_errors_identify_the_upstream_failure(ace_directory, monkeypatch, s
         helper.prepare_data(directory)
 
     assert error.value.args[0].splitlines()[-1] == "https://example.org/table"
+
+
+@pytest.fixture
+def ci_helper(ace_directory, monkeypatch):
+    # The executable CI script imports the adjacent user script to share
+    # verification and index generation. Bind it to our isolated fixture.
+    monkeypatch.setitem(sys.modules, "prepare", helper)
+    spec = importlib.util.spec_from_file_location(
+        "ace_prepare_ci", PREPARE.with_name("prepare_ci.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    directory, _, _ = ace_directory
+    manifest = json.loads(helper.MANIFEST.read_text())
+    manifest["ci_neutron_archive"] = {
+        "source": "https://example.org/fendl32c.zip", "files": ["table", "second"]}
+    helper.MANIFEST.write_text(json.dumps(manifest))
+    return module
+
+
+def _zip_data(members):
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as archive:
+        for name, data in members:
+            archive.writestr(name, data)
+    return stream.getvalue()
+
+
+def test_ci_downloads_one_bulk_zip_and_reuses_verified_tables(
+        ace_directory, ci_helper, monkeypatch):
+    directory, payload, _ = ace_directory
+    manifest = json.loads(helper.MANIFEST.read_text())
+    manifest["tables"].append({**manifest["tables"][0], "file": "second"})
+    helper.MANIFEST.write_text(json.dumps(manifest))
+    archive_data = _zip_data([
+        ("ace/table", payload), ("ace/second", payload), ("../unwanted", b"unused")])
+    requests = []
+
+    def download(url, timeout):
+        requests.append(url)
+        return io.BytesIO(archive_data)
+
+    monkeypatch.setattr(helper, "urlopen", download)
+    index = ci_helper.prepare_data(directory)
+    assert (directory / "table").read_bytes() == payload
+    assert (directory / "second").read_bytes() == payload
+    contents = index.read_text()
+    assert "table 0 1 1 4" in contents
+    assert "second 0 1 1 4" in contents
+    assert not (directory.parent / "unwanted").exists()
+    assert not (directory / "unwanted").exists()
+    assert not any(directory.glob("*.zip"))
+    timestamp = (directory / "table").stat().st_mtime_ns
+    index.unlink()
+    ci_helper.prepare_data(directory)
+    # Notebook/user setup must reuse everything prepared by CI.
+    helper.prepare_data(directory)
+    assert index.read_text() == contents
+    assert (directory / "table").stat().st_mtime_ns == timestamp
+    assert requests == ["https://example.org/fendl32c.zip"]
+
+
+@pytest.mark.parametrize("failure", ["checksum", "missing", "duplicate", "invalid_zip", "offline"])
+def test_ci_download_failure_preserves_existing_data_and_index(
+        ace_directory, ci_helper, monkeypatch, failure):
+    directory, payload, _ = ace_directory
+    (directory / "table").write_bytes(b"previous data")
+    (directory / "xsdir").write_text("previous index")
+    before = set(directory.iterdir())
+    members = [("ace/table", payload)]
+    if failure == "checksum":
+        members = [("ace/table", b"x" * len(payload))]
+    elif failure == "missing":
+        members = [("ace/other", payload)]
+    elif failure == "duplicate":
+        members.append(("other/table", payload))
+    archive_data = b"not a ZIP" if failure == "invalid_zip" else _zip_data(members)
+
+    def download(url, timeout):
+        assert url == "https://example.org/fendl32c.zip"
+        if failure == "offline":
+            raise OSError("offline")
+        return io.BytesIO(archive_data)
+
+    monkeypatch.setattr(helper, "urlopen", download)
+    with pytest.raises((ValueError, zipfile.BadZipFile, RuntimeError)):
+        ci_helper.prepare_data(directory)
+    assert (directory / "table").read_bytes() == b"previous data"
+    assert (directory / "xsdir").read_text() == "previous index"
+    assert set(directory.iterdir()) == before
+
+
+def test_ci_still_uses_verified_thermal_archive(ace_directory, ci_helper, monkeypatch):
+    directory, payload, _ = ace_directory
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w:gz") as archive:
+        member = tarfile.TarInfo("library/thermal")
+        member.size = len(payload)
+        archive.addfile(member, io.BytesIO(payload))
+    thermal = stream.getvalue()
+    manifest = json.loads(helper.MANIFEST.read_text())
+    manifest["tables"].append({
+        **manifest["tables"][0], "file": "thermal",
+        "source": "https://example.org/thermal.tar.gz",
+        "archive_sha256": hashlib.sha256(thermal).hexdigest(),
+    })
+    helper.MANIFEST.write_text(json.dumps(manifest))
+    requests = []
+
+    def download(url, timeout):
+        requests.append(url)
+        data = thermal if url.endswith("tar.gz") else _zip_data([("ace/table", payload)])
+        return io.BytesIO(data)
+
+    monkeypatch.setattr(helper, "urlopen", download)
+    ci_helper.prepare_data(directory)
+    assert (directory / "thermal").read_bytes() == payload
+    assert requests == ["https://example.org/fendl32c.zip", "https://example.org/thermal.tar.gz"]
