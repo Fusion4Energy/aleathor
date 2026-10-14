@@ -24,17 +24,29 @@ CI uses a separate script:
 python examples/data/ace/prepare_ci.py
 ```
 
-It downloads the complete
-[FENDL-3.2c neutron ACE ZIP](https://www-nds.iaea.org/fendl/data/neutron/fendl-FENDL-3.2c-neutron-ace.zip)
-when any required neutron table is missing or corrupt, then copies only the
-five required neutron tables. This avoids the individual neutron-file endpoints
-that returned HTTP 403 on GitHub runners. The ZIP is kept in temporary staging
-and removed after preparation. Each copied table must match the same pinned
-size and SHA-256 checksum used by the user script. Thermal data still come from
-the verified NNDC archive. Both scripts reuse valid local files and generate the
-same `xsdir`; notebook setup therefore needs no further downloads in CI.
-Use `--directory PATH` with the CI script to choose a different destination.
-Download or verification failures fail CI rather than skipping nuclear checks.
+It unpacks [example-ace-v1.zip](example-ace-v1.zip), a 65 MiB bundle committed
+to this repository containing all seven required neutron and thermal tables.
+CI preparation requires no network access and therefore does not depend on the
+upstream download servers. The entire ZIP must match its pinned size and SHA-256
+checksum before extraction; each copied table must also match the original
+per-table pins. Both scripts reuse valid local files and generate the same
+`xsdir`; notebook setup therefore needs no further downloads in CI.
+Use `--directory PATH` to choose a destination, or `--archive PATH` to supply
+another copy of the same pinned bundle. Missing or corrupt data fail CI rather
+than skipping nuclear checks.
+
+To rebuild the bundle after an intentional data update:
+
+```bash
+python examples/data/ace/prepare.py
+python examples/data/ace/bundle.py --update-manifest
+```
+
+The builder verifies every source table, retains its original contents, and
+includes provenance in the ZIP's `manifest.json` and `README.md`. ZIP timestamps
+and permissions are fixed so identical data produce the same bundle. Commit
+the bundle and updated manifest together. Individual extracted tables and the
+generated index remain ignored by Git.
 
 | File | Table |
 | --- | --- |
@@ -47,11 +59,14 @@ Download or verification failures fail CI rather than skipping nuclear checks.
 | `graphite.acer` | `Graph.71t` |
 
 [manifest.json](manifest.json) records the source URLs, original sizes, and
-checksums, plus the CI neutron ZIP URL and required filenames. Both scripts
+checksums, plus the repository bundle's filename, size, and checksum. Both scripts
 derive `xsdir` entries from the verified ACE headers,
 including relative filenames and probability-table flags. The data and index
-are ignored by Git; the repository distributes only the helper and manifest.
-Downloaded data remain subject to their providers' terms.
+are ignored by Git; the repository distributes the compressed example subset.
+F4E's bundle packaging and provenance use `EUPL-1.2`, whose text is included in
+the ZIP. Bundled and downloaded data retain their providers' terms, recorded
+in [the data notice](../../../LICENSES/LicenseRef-Nuclear-Data-Providers.txt),
+and are not relicensed under the AleaTHOR software license.
 
 The neutron subset has one temperature per isotope. To use another library,
 change `xsdir_path` and the table selections in the notebook. Select an external

@@ -113,9 +113,9 @@ only those files.
 Keep committed code cells free of execution outputs and empty cells. Tests and assertions about internal behavior belong in the test suite.
 
 CI prepares nuclear data with `python examples/data/ace/prepare_ci.py`, using
-the complete FENDL-3.2c neutron ACE ZIP instead of individual neutron-file URLs.
+the checksum-pinned neutron and thermal data bundle committed to this repository.
 Users and notebook setup use `examples/data/ace/prepare.py` to download only
 missing tables. Both scripts verify the same pinned checksums and build the same
 local index. CI runs all nuclear notebooks and the real-data photon check;
-download and verification errors fail the job. See the
+data preparation requires no network access, and verification errors fail the job. See the
 [ACE data instructions](data/ace/README.md) for details.

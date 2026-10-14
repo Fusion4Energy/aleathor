@@ -120,7 +120,7 @@ jobs:
           python-version: "3.13"
       - name: Install notebook dependencies
         run: pip install -e ".[test,notebook]"
-      - name: Download example nuclear data from the full FENDL archive
+      - name: Prepare bundled example nuclear data without network access
         run: python examples/data/ace/prepare_ci.py
       - name: Check photon lines with downloaded oxygen data
         run: python -m pytest tests/test_photon_response_plot.py -q

@@ -1,0 +1,20 @@
+Original nuclear-data provider terms
+
+The compressed example ACE bundle contains unmodified scientific data from:
+
+* IAEA Nuclear Data Section: FENDL-3.2c neutron ACE tables.
+  Source: https://www-nds.iaea.org/fendl/
+  Provider terms: https://www.iaea.org/about/terms-of-use
+  Repository terms: https://github.com/IAEA-NDS/FENDL-Processed/blob/main/TERMS_OF_USE.md
+
+* National Nuclear Data Center, Brookhaven National Laboratory:
+  ENDF/B-VII.1 thermal-scattering ACE tables.
+  Source: https://www.nndc.bnl.gov/endf-b7.1/
+  Archive: https://www.nndc.bnl.gov/endf-b7.1/aceFiles/ENDF-B-VII.1-tsl.tar.gz
+
+These data retain their original providers' terms and source attribution.
+This notice does not replace those terms or relicense the scientific data
+under the license applicable to the AleaTHOR software. Original ACE headers
+are preserved, and exact source URLs, sizes, and checksums are recorded in
+examples/data/ace/manifest.json and in the bundle's manifest.json.
+Inclusion of these data does not imply endorsement of AleaTHOR by the providers.

@@ -140,11 +140,12 @@ def ci_helper(ace_directory, monkeypatch):
         "ace_prepare_ci", PREPARE.with_name("prepare_ci.py"))
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    directory, _, _ = ace_directory
-    manifest = json.loads(helper.MANIFEST.read_text())
-    manifest["ci_neutron_archive"] = {
-        "source": "https://example.org/fendl32c.zip", "files": ["table", "second"]}
-    helper.MANIFEST.write_text(json.dumps(manifest))
+    directory, payload, _ = ace_directory
+    _set_bundle(directory, _zip_data([
+        ("ace/table", payload), ("ace/second", payload), ("../unwanted", b"unused")]))
+    def forbid_network(*args, **kwargs):
+        raise AssertionError("CI data preparation must not use the network")
+    monkeypatch.setattr(helper, "urlopen", forbid_network)
     return module
 
 
@@ -156,21 +157,22 @@ def _zip_data(members):
     return stream.getvalue()
 
 
-def test_ci_downloads_one_bulk_zip_and_reuses_verified_tables(
+def _set_bundle(directory, data):
+    path = directory / "bundle.zip"
+    path.write_bytes(data)
+    manifest = json.loads(helper.MANIFEST.read_text())
+    manifest["ci_bundle"] = {
+        "file": path.name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    helper.MANIFEST.write_text(json.dumps(manifest))
+    return path
+
+
+def test_ci_prepares_offline_and_notebooks_reuse_verified_tables(
         ace_directory, ci_helper, monkeypatch):
     directory, payload, _ = ace_directory
     manifest = json.loads(helper.MANIFEST.read_text())
     manifest["tables"].append({**manifest["tables"][0], "file": "second"})
     helper.MANIFEST.write_text(json.dumps(manifest))
-    archive_data = _zip_data([
-        ("ace/table", payload), ("ace/second", payload), ("../unwanted", b"unused")])
-    requests = []
-
-    def download(url, timeout):
-        requests.append(url)
-        return io.BytesIO(archive_data)
-
-    monkeypatch.setattr(helper, "urlopen", download)
     index = ci_helper.prepare_data(directory)
     assert (directory / "table").read_bytes() == payload
     assert (directory / "second").read_bytes() == payload
@@ -179,7 +181,7 @@ def test_ci_downloads_one_bulk_zip_and_reuses_verified_tables(
     assert "second 0 1 1 4" in contents
     assert not (directory.parent / "unwanted").exists()
     assert not (directory / "unwanted").exists()
-    assert not any(directory.glob("*.zip"))
+    assert list(directory.glob("*.zip")) == [directory / "bundle.zip"]
     timestamp = (directory / "table").stat().st_mtime_ns
     index.unlink()
     ci_helper.prepare_data(directory)
@@ -187,16 +189,15 @@ def test_ci_downloads_one_bulk_zip_and_reuses_verified_tables(
     helper.prepare_data(directory)
     assert index.read_text() == contents
     assert (directory / "table").stat().st_mtime_ns == timestamp
-    assert requests == ["https://example.org/fendl32c.zip"]
 
 
-@pytest.mark.parametrize("failure", ["checksum", "missing", "duplicate", "invalid_zip", "offline"])
-def test_ci_download_failure_preserves_existing_data_and_index(
+@pytest.mark.parametrize("failure", [
+    "checksum", "missing", "duplicate", "invalid_zip", "missing_bundle", "bundle_checksum"])
+def test_ci_bundle_failure_preserves_existing_data_and_index(
         ace_directory, ci_helper, monkeypatch, failure):
     directory, payload, _ = ace_directory
     (directory / "table").write_bytes(b"previous data")
     (directory / "xsdir").write_text("previous index")
-    before = set(directory.iterdir())
     members = [("ace/table", payload)]
     if failure == "checksum":
         members = [("ace/table", b"x" * len(payload))]
@@ -206,43 +207,77 @@ def test_ci_download_failure_preserves_existing_data_and_index(
         members.append(("other/table", payload))
     archive_data = b"not a ZIP" if failure == "invalid_zip" else _zip_data(members)
 
-    def download(url, timeout):
-        assert url == "https://example.org/fendl32c.zip"
-        if failure == "offline":
-            raise OSError("offline")
-        return io.BytesIO(archive_data)
-
-    monkeypatch.setattr(helper, "urlopen", download)
-    with pytest.raises((ValueError, zipfile.BadZipFile, RuntimeError)):
+    bundle = _set_bundle(directory, archive_data)
+    if failure == "missing_bundle":
+        bundle.unlink()
+    elif failure == "bundle_checksum":
+        bundle.write_bytes(b"x" * len(archive_data))
+    before = set(directory.iterdir())
+    with pytest.raises((ValueError, zipfile.BadZipFile, FileNotFoundError)):
         ci_helper.prepare_data(directory)
     assert (directory / "table").read_bytes() == b"previous data"
     assert (directory / "xsdir").read_text() == "previous index"
     assert set(directory.iterdir()) == before
 
 
-def test_ci_still_uses_verified_thermal_archive(ace_directory, ci_helper, monkeypatch):
+def test_ci_thermal_tables_also_come_from_repository_bundle(ace_directory, ci_helper):
     directory, payload, _ = ace_directory
-    stream = io.BytesIO()
-    with tarfile.open(fileobj=stream, mode="w:gz") as archive:
-        member = tarfile.TarInfo("library/thermal")
-        member.size = len(payload)
-        archive.addfile(member, io.BytesIO(payload))
-    thermal = stream.getvalue()
     manifest = json.loads(helper.MANIFEST.read_text())
     manifest["tables"].append({
         **manifest["tables"][0], "file": "thermal",
         "source": "https://example.org/thermal.tar.gz",
-        "archive_sha256": hashlib.sha256(thermal).hexdigest(),
+        "archive_sha256": "0" * 64,
     })
     helper.MANIFEST.write_text(json.dumps(manifest))
-    requests = []
-
-    def download(url, timeout):
-        requests.append(url)
-        data = thermal if url.endswith("tar.gz") else _zip_data([("ace/table", payload)])
-        return io.BytesIO(data)
-
-    monkeypatch.setattr(helper, "urlopen", download)
+    _set_bundle(directory, _zip_data([("ace/table", payload), ("ace/thermal", payload)]))
     ci_helper.prepare_data(directory)
     assert (directory / "thermal").read_bytes() == payload
-    assert requests == ["https://example.org/fendl32c.zip", "https://example.org/thermal.tar.gz"]
+    helper.prepare_data(directory)
+
+
+@pytest.fixture
+def bundle_helper(ci_helper):
+    spec = importlib.util.spec_from_file_location("ace_bundle", PREPARE.with_name("bundle.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_bundle_build_is_reproducible_and_preserves_sources(
+        ace_directory, bundle_helper, ci_helper):
+    directory, payload, _ = ace_directory
+    (directory / "table").write_bytes(payload)
+    output = directory / "generated.zip"
+    first = bundle_helper.build_bundle(directory, output)
+    assert first["sha256"] == hashlib.sha256(output.read_bytes()).hexdigest()
+    assert first["bytes"] == output.stat().st_size
+    # Local filesystem timestamps must not change the generated ZIP.
+    import os
+    os.utime(directory / "table", (1, 1))
+    assert bundle_helper.build_bundle(directory, output) == first
+    with zipfile.ZipFile(output) as archive:
+        assert sorted(archive.namelist()) == ["EUPL-1.2.txt", "README.md", "manifest.json", "table"]
+        assert archive.read("table") == payload
+        assert "IAEA" in archive.read("README.md").decode()
+        assert "EUPL-1.2" in archive.read("README.md").decode()
+        assert "EUROPEAN UNION PUBLIC LICENCE" in archive.read("EUPL-1.2.txt").decode()
+        provenance = json.loads(archive.read("manifest.json"))
+        assert provenance["tables"][0]["source"] == "https://example.org/table"
+        assert "ci_bundle" not in provenance
+    manifest = json.loads(helper.MANIFEST.read_text())
+    manifest["ci_bundle"] = first
+    helper.MANIFEST.write_text(json.dumps(manifest))
+    destination = directory / "offline"
+    assert ci_helper.prepare_data(destination) == destination / "xsdir"
+    assert (destination / "table").read_bytes() == payload
+
+
+def test_bundle_build_refuses_corrupt_tables_without_replacing_previous_bundle(
+        ace_directory, bundle_helper):
+    directory, _, _ = ace_directory
+    (directory / "table").write_bytes(b"corrupt data")
+    output = directory / "generated.zip"
+    output.write_bytes(b"previous bundle")
+    with pytest.raises(ValueError, match="Missing or corrupt"):
+        bundle_helper.build_bundle(directory, output)
+    assert output.read_bytes() == b"previous bundle"
