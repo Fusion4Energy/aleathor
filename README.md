@@ -84,7 +84,13 @@ view.show()
 ```
 
 Pan and zoom to frame the slice; use **Geometry check** to check gaps and
-overlaps. See the [2D viewer notebook](examples/06_jupyter_viewer.ipynb) and
+overlaps. **Check area** processes parallel batches, using all available native
+threads by default within the scratch-memory budget. Pause takes effect after
+the current batch; completed pages are retained
+for resume. The worker and memory caps are in **More → Advanced diagnostic safety
+caps**; a worker cap of `0` uses all available threads, and `1` forces serial
+execution. Checking quality does not limit worker count. See the
+[2D viewer notebook](examples/06_jupyter_viewer.ipynb) and
 [geometry investigation guide](docs/GEOMETRY_INVESTIGATION.md) for details.
 
 Open the interactive 3D viewer:

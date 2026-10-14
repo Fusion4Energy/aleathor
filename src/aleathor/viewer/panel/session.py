@@ -148,7 +148,7 @@ class SliceSession(param.Parameterized):
     diagnostic_max_tiles = param.Integer(default=256, bounds=(1, None))
     diagnostic_max_components = param.Integer(default=2048, bounds=(1, None))
     diagnostic_transition_rays = param.Integer(default=512, bounds=(1, None))
-    diagnostic_max_critical_tiles = param.Integer(default=8, bounds=(1, None))
+    diagnostic_max_critical_tiles = param.Integer(default=0, bounds=(0, None))
     diagnostic_verification_batches = param.Integer(default=0, bounds=(0, None))
     diagnostic_critical_tile_span = param.Number(
         default=1.0, bounds=(1e-12, None))
@@ -164,14 +164,14 @@ class SliceSession(param.Parameterized):
         default=256, bounds=(1, None))
     diagnostic_critical_scratch_bytes = param.Integer(
         default=16 * 1024 * 1024, bounds=(1, None))
-    diagnostic_max_workers = param.Integer(default=4, bounds=(1, None))
+    diagnostic_max_workers = param.Integer(default=0, bounds=(0, None))
     diagnostic_parallel_scratch_bytes = param.Integer(
         default=320 * 1024 * 1024, bounds=(1, None))
     diagnostic_max_pixels = param.Integer(default=65_536, bounds=(1, None))
     diagnostic_deep_max_pixels = param.Integer(default=262_144, bounds=(1, None))
     diagnostic_deep_max_scratch_bytes = param.Integer(default=16 * 1024 * 1024,
                                                        bounds=(1, None))
-    diagnostic_deep_max_workers = param.Integer(default=1, bounds=(1, None))
+    diagnostic_deep_max_workers = param.Integer(default=0, bounds=(0, None))
     diagnostic_deep_max_tiles = param.Integer(default=256, bounds=(1, None))
     diagnostic_deep_mode = param.Selector(
         default="Path-conditioned tile refinement",
@@ -295,6 +295,7 @@ class SliceSession(param.Parameterized):
         self._verified_slice_revision = None
         self._verified_slice_generation = 0
         self._verified_slice_attempted = set()
+        self._verified_slice_batch_size = 1
         self._diagnostic_generation = 0
         self._diagnostic_cancel_requested = False
         self._arrangement_run = None
@@ -1700,8 +1701,16 @@ class SliceSession(param.Parameterized):
         self.verified_slice_status = (
             "Verified evidence exported to {}.".format(filename))
 
+    def _diagnostic_worker_limit(self):
+        """Resolve automatic concurrency against the native runtime limit."""
+        from ... import parallel_max_threads
+
+        available = max(1, parallel_max_threads())
+        cap = int(self.diagnostic_max_workers)
+        return min(cap, available) if cap else available
+
     def start_verified_slice_scan(self) -> None:
-        """Open a bounded query and schedule one independently reported page."""
+        """Open a bounded query and schedule small parallel page batches."""
         if (self.diagnostic_running or self._render_running or
                 self.verified_slice_page_running):
             self.verified_slice_status = "Wait for the current geometry operation."
@@ -1726,11 +1735,15 @@ class SliceSession(param.Parameterized):
                   {"origin": plane.origin, "normal": plane.normal,
                    "up": plane.up})
         try:
+            workers = self._diagnostic_worker_limit()
             scan = self.viewer.model.analysis.slice_error_scan(
                 required_bounds=domain, view_bounds=config.bounds,
                 tile_columns=columns, tile_rows=rows,
                 options={"critical_relative_distance_tolerance": float(
                     self.diagnostic_relative_distance_tolerance)},
+                workers=workers,
+                max_parallel_scratch_bytes=int(
+                    self.diagnostic_parallel_scratch_bytes),
                 max_retained_records=20000, filter_boundary_overlaps=True, **kwargs)
         except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
             self.verified_slice_status = "Verified scan unavailable: {}".format(exc)
@@ -1739,6 +1752,12 @@ class SliceSession(param.Parameterized):
         self._clear_diagnostics(forget_active=False)
         check = self._new_diagnostic_check(config)
         self._verified_slice_scan = scan
+        # One wave of work keeps pause latency bounded and avoids queuing
+        # several serial pages behind each worker. Native code also applies
+        # the aggregate scratch cap before starting the batch.
+        batch_cap = int(self.diagnostic_max_critical_tiles)
+        self._verified_slice_batch_size = min(
+            workers, scan.page_count, batch_cap or workers)
         self._verified_slice_check_id = check.check_id
         self._verified_slice_attempted = set()
         self._verified_slice_config = config
@@ -1764,7 +1783,7 @@ class SliceSession(param.Parameterized):
         if self._verified_slice_scan is not None:
             waiting = self.verified_slice_page_running
             self.verified_slice_status = (
-                "Pause requested; the current native page will finish safely."
+                "Pause requested; the current check step will finish safely."
                 if waiting else
                 "Verified scan paused; completed pages retained.")
             check = self._verified_slice_check()
@@ -1775,7 +1794,7 @@ class SliceSession(param.Parameterized):
     def resume_verified_slice_scan(self) -> None:
         if self.verified_slice_page_running:
             self.verified_slice_status = (
-                "Wait for the current native page to finish before resuming.")
+                "Wait for the current check step to finish before resuming.")
             return
         if self._verified_slice_scan is None:
             self.start_verified_slice_scan()
@@ -1827,7 +1846,7 @@ class SliceSession(param.Parameterized):
                 lambda: self._start_verified_slice_page_worker(generation))
 
     def _start_verified_slice_page_worker(self, generation) -> None:
-        """Start one native page off the document thread."""
+        """Start one bounded native batch off the document thread."""
         if (generation != self._verified_slice_generation or
                 self.verified_slice_page_running or
                 not self.verified_slice_running):
@@ -1840,9 +1859,8 @@ class SliceSession(param.Parameterized):
             self.verified_slice_status = (
                 "Verified scan stopped after geometry changed.")
             return
-        index = next((i for i in range(scan.page_count)
-                      if i not in self._verified_slice_attempted), None)
-        if index is None:
+        indices = self._next_verified_slice_pages(scan)
+        if not indices:
             self.verified_slice_running = False
             report = scan.report()
             if not report["finished"]:
@@ -1851,12 +1869,12 @@ class SliceSession(param.Parameterized):
                     "Verified scan has failed pages; resume to retry them.",
                     state="stopped")
             return
-        self._verified_slice_attempted.add(index)
+        self._verified_slice_attempted.update(indices)
         self.verified_slice_page_running = True
 
         def worker():
             try:
-                scan.run_page(index)
+                self._run_verified_slice_batch(scan, indices)
                 payload = ("completed", None)
             except KeyboardInterrupt:
                 payload = ("interrupted", None)
@@ -1867,13 +1885,47 @@ class SliceSession(param.Parameterized):
                 scan.close()
                 return
             dispatcher(lambda: self._finish_verified_slice_page_worker(
-                generation, scan, index, payload))
+                generation, scan, payload))
 
         Thread(target=worker, name="aleathor-slice-check", daemon=True).start()
 
+    def _next_verified_slice_pages(self, scan):
+        indices = []
+        for index in range(scan.page_count):
+            if index not in self._verified_slice_attempted:
+                indices.append(index)
+                if len(indices) >= self._verified_slice_batch_size:
+                    break
+        return indices
+
+    @staticmethod
+    def _run_verified_slice_batch(scan, indices):
+        """Retain independent successes even if a native batch fails."""
+        if len(indices) == 1:
+            scan.run_page(indices[0])
+            return
+        try:
+            scan.run_pages(indices)
+            return
+        except Exception:
+            # Native batch errors may omit otherwise successful page results.
+            # Isolate failures serially; completed pages must not be rerun.
+            completed = set(scan.report()["completed_page_indices"])
+        failures = []
+        for index in indices:
+            if index in completed:
+                continue
+            try:
+                scan.run_page(index)
+            except Exception as exc:
+                failures.append("page {}: {}".format(
+                    index + 1, _worker_failure_text(exc)))
+        if failures:
+            raise RuntimeError("; ".join(failures))
+
     def _finish_verified_slice_page_worker(
-            self, generation, scan, index, payload) -> None:
-        """Publish one worker result on the owning document thread."""
+            self, generation, scan, payload) -> None:
+        """Publish one batch result on the owning document thread."""
         self.verified_slice_page_running = False
         if (self._closed or generation != self._verified_slice_generation or
                 scan is not self._verified_slice_scan):
@@ -1890,8 +1942,8 @@ class SliceSession(param.Parameterized):
             has_unattempted = len(self._verified_slice_attempted) < scan.page_count
             if self.verified_slice_running and has_unattempted:
                 status = (
-                    "Verified page {} failed: {}; scanning other pages."
-                    .format(index + 1, detail))
+                    "Verified scan step failed: {}; scanning other pages."
+                    .format(detail))
                 next_state = "running"
             else:
                 self.verified_slice_running = False
@@ -1906,8 +1958,14 @@ class SliceSession(param.Parameterized):
         self._finish_verified_slice_page(scan)
 
     def _finish_verified_slice_page(self, scan) -> None:
-        """Publish a completed page and decide the next lifecycle transition."""
+        """Publish a completed batch and decide the next lifecycle transition."""
         report = scan.report()
+        stats = report.get("last_batch_stats")
+        if stats:
+            # Memory caps or older serial backends can reduce concurrency.
+            # Keep subsequent steps to one actual worker wave for quick pauses.
+            self._verified_slice_batch_size = min(
+                self._verified_slice_batch_size, max(1, stats["actual_workers"]))
         snapshot = native_slice_snapshot(report, require_coverage=True)
         progress_note = (
             "problems found so far" if snapshot.verdict.confirmed_categories
@@ -1933,7 +1991,7 @@ class SliceSession(param.Parameterized):
         self._publish_verified_slice_state(report, status, state=state)
 
     def _run_verified_slice_page(self, generation=None) -> None:
-        """Process exactly one page; a native call can block until it returns."""
+        """Process one bounded batch; native calls block until they return."""
         if generation is not None and generation != self._verified_slice_generation:
             return
         scan = self._verified_slice_scan
@@ -1943,17 +2001,16 @@ class SliceSession(param.Parameterized):
             self.clear_verified_slice_scan()
             self.verified_slice_status = "Verified scan stopped after geometry changed."
             return
-        index = next((i for i in range(scan.page_count)
-                      if i not in self._verified_slice_attempted), None)
-        if index is None:
+        indices = self._next_verified_slice_pages(scan)
+        if not indices:
             self.verified_slice_running = False
             if not scan.report()["finished"]:
                 self.verified_slice_status = (
                     "Verified scan has failed pages; resume to retry them.")
             return
-        self._verified_slice_attempted.add(index)
+        self._verified_slice_attempted.update(indices)
         try:
-            scan.run_page(index)
+            self._run_verified_slice_batch(scan, indices)
         except KeyboardInterrupt:
             self.verified_slice_running = False
             self._publish_verified_slice_state(
@@ -1962,8 +2019,8 @@ class SliceSession(param.Parameterized):
             return
         except Exception as exc:
             status = (
-                "Verified page {} failed: {}; scanning other pages."
-                .format(index + 1, _worker_failure_text(exc)))
+                "Verified scan step failed: {}; scanning other pages."
+                .format(_worker_failure_text(exc)))
             self._publish_verified_slice_state(scan.report(), status)
             self._schedule_verified_slice_page()
             return
@@ -2850,8 +2907,7 @@ class SliceSession(param.Parameterized):
                 selected_interval_probes=False, max_events=65_536,
                 max_findings=2048, output_bytes=8 * 1024 * 1024,
                 scratch_bytes=16 * 1024 * 1024,
-                critical_scratch_bytes=8 * 1024 * 1024,
-                workers=1, parallel_scratch_bytes=24 * 1024 * 1024),
+                critical_scratch_bytes=8 * 1024 * 1024),
             "Balanced": dict(
                 ray_spacing=2.5, ray_cap=256, tile_span=0.2,
                 local_rays=8, batches=0, curves=512, critical_points=512,
@@ -2861,8 +2917,7 @@ class SliceSession(param.Parameterized):
                 max_events=1_000_000, max_findings=4096,
                 output_bytes=16 * 1024 * 1024,
                 scratch_bytes=32 * 1024 * 1024,
-                critical_scratch_bytes=8 * 1024 * 1024,
-                workers=2, parallel_scratch_bytes=80 * 1024 * 1024),
+                critical_scratch_bytes=8 * 1024 * 1024),
             "Thorough": dict(
                 ray_spacing=1.0, ray_cap=512, tile_span=0.1,
                 local_rays=12, batches=0, curves=1024,
@@ -2872,10 +2927,10 @@ class SliceSession(param.Parameterized):
                 selected_interval_probes=True, max_events=2_000_000,
                 max_findings=10_000, output_bytes=32 * 1024 * 1024,
                 scratch_bytes=64 * 1024 * 1024,
-                critical_scratch_bytes=16 * 1024 * 1024,
-                workers=4, parallel_scratch_bytes=320 * 1024 * 1024),
+                critical_scratch_bytes=16 * 1024 * 1024),
         }
         selected = profiles[str(self.diagnostic_quality)]
+        workers = self._diagnostic_worker_limit()
         width = max(abs(config.bounds[1] - config.bounds[0]),
                     abs(config.bounds[3] - config.bounds[2]))
         derived_rays = max(8, int(math.ceil(width /
@@ -2899,13 +2954,10 @@ class SliceSession(param.Parameterized):
             "tile_span": min(float(selected["tile_span"]),
                              float(self.diagnostic_critical_tile_span)),
             "local_rays": int(selected["local_rays"]),
-            "batch_size": min(8, int(self.diagnostic_max_critical_tiles)),
+            "batch_size": int(self.diagnostic_max_critical_tiles) or max(8, workers),
             "batch_limit": batch_limit,
-            "max_workers": min(int(selected["workers"]),
-                               int(self.diagnostic_max_workers)),
-            "max_parallel_scratch_bytes": min(
-                int(selected["parallel_scratch_bytes"]),
-                int(self.diagnostic_parallel_scratch_bytes)),
+            "max_workers": workers,
+            "max_parallel_scratch_bytes": int(self.diagnostic_parallel_scratch_bytes),
             "max_curves_per_tile": min(
                 int(selected["curves"]),
                 int(self.diagnostic_max_curves_per_tile)),

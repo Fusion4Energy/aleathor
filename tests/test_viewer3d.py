@@ -407,7 +407,8 @@ def test_panel3d_viewer_loads_extension_and_uses_image_pane(monkeypatch):
     assert component.controls._names == [
         "Camera", "Image", "Visibility filters", "Clipping"]
     assert component.viewport.min_width == 0
-    assert component.width.width == CONTROL_WIDTH == 238
+    assert component.width.sizing_mode == "stretch_width"
+    assert component.width.min_width == 0
     for name, values in {
         "eye": (300.0, -400.0, -500.0),
         "target": (1000.0, 0.0, 0.0),

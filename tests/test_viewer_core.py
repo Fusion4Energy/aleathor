@@ -2618,12 +2618,14 @@ def test_arrangement_autosave_failure_keeps_newly_verified_progress(
     assert "Checkpoint autosave failed: disk unavailable" in session.status_text
 
 
-def test_bounded_viewer_quality_profiles_respect_advanced_caps(simple_model):
+def test_bounded_viewer_quality_profiles_respect_advanced_caps(simple_model, monkeypatch):
     from dataclasses import replace
 
+    import aleathor as ath
     from aleathor.viewer import SliceViewer
     from aleathor.viewer.panel.session import SliceSession
 
+    monkeypatch.setattr(ath, "parallel_max_threads", lambda: 16)
     session = SliceSession(SliceViewer(simple_model, pixel_size=(32, 32)))
     config = replace(session.committed_config,
                      bounds=(-150.0, 150.0, -150.0, 150.0))
@@ -2633,7 +2635,8 @@ def test_bounded_viewer_quality_profiles_respect_advanced_caps(simple_model):
     assert fast["tile_span"] == 1.0
     assert fast["local_rays"] == 4
     assert fast["batch_limit"] == 1
-    assert fast["max_workers"] == 1
+    assert fast["max_workers"] == 16
+    assert fast["batch_size"] == 16
     assert fast["occurrence_discovery"] == "sampled"
 
     session.diagnostic_occurrence_discovery = \
@@ -2649,7 +2652,7 @@ def test_bounded_viewer_quality_profiles_respect_advanced_caps(simple_model):
     assert balanced["tile_span"] == 0.2
     assert balanced["local_rays"] == 8
     assert balanced["batch_limit"] == 0
-    assert balanced["max_workers"] == 2
+    assert balanced["max_workers"] == 16
 
     session.diagnostic_quality = "Thorough"
     thorough = session._transition_diagnostic_policy(config)
@@ -2657,7 +2660,7 @@ def test_bounded_viewer_quality_profiles_respect_advanced_caps(simple_model):
     assert thorough["tile_span"] == 0.1
     assert thorough["local_rays"] == 12
     assert thorough["batch_limit"] == 0
-    assert thorough["max_workers"] == 4
+    assert thorough["max_workers"] == 16
 
     session.diagnostic_transition_rays = 20
     session.diagnostic_critical_tile_span = 0.05

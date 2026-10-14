@@ -34,6 +34,17 @@ VIEWPORT_HEIGHT = 480
 ORIENTATION_GUTTER = 120
 ORIENTATION_SIZE = 104
 
+_FIELD_STYLES = """
+    .bk-input { height: 26px; padding: 3px 6px; font-size: 12px; min-width: 0; }
+"""
+_NUMBER_STYLES = _FIELD_STYLES + """
+    .bk-input { padding-right: 22px; }
+    .bk-spin-wrapper { min-width: 0; }
+"""
+_SCALAR_NUMBER_STYLES = _NUMBER_STYLES + """
+    .bk-spin-wrapper { width: 112px; max-width: 100%; }
+"""
+
 
 def _fit_image_size(width, height, frame_width, frame_height):
     """Fit a rendered frame into a fixed viewport without changing its aspect."""
@@ -166,16 +177,18 @@ def _extension_options(context) -> dict:
 
 
 def _vector_controls(label, value):
-    """Build compact X/Y/Z controls and their labeled Panel row."""
+    """Build compact X/Y/Z fields that fit the accordion body."""
     inputs = tuple(
         pn.widgets.FloatInput(
-            label=axis.upper(), value=float(component), width=68)
+            label=axis.upper(), value=float(component),
+            sizing_mode="stretch_width", min_width=0, margin=(0, 2),
+            stylesheets=[_NUMBER_STYLES])
         for axis, component in zip("xyz", value)
     )
     layout = pn.Column(
-        pn.pane.Markdown(f"**{label}**", margin=(5, 0, 0, 0)),
-        pn.Row(*inputs, margin=0),
-        margin=0,
+        pn.pane.Markdown(f"**{label}**", margin=(0, 0, 4, 0)),
+        pn.Row(*inputs, sizing_mode="stretch_width", min_width=0, margin=0),
+        sizing_mode="stretch_width", min_width=0, margin=(6, 0),
     )
     return inputs, layout
 
@@ -256,10 +269,12 @@ class Panel3DViewer(pn.viewable.Viewer):
 
         self.width = pn.widgets.IntInput(
             label="Resolution width (px)", value=state.width, start=1,
-            width=CONTROL_WIDTH)
+            sizing_mode="stretch_width", min_width=0, margin=(4, 0),
+            stylesheets=[_SCALAR_NUMBER_STYLES])
         self.height = pn.widgets.IntInput(
             label="Resolution height (px)", value=state.height, start=1,
-            width=CONTROL_WIDTH)
+            sizing_mode="stretch_width", min_width=0, margin=(4, 0),
+            stylesheets=[_SCALAR_NUMBER_STYLES])
         (self.eye_x, self.eye_y, self.eye_z), self.eye_controls = \
             _vector_controls("Eye", state.eye)
         (self.target_x, self.target_y, self.target_z), self.target_controls = \
@@ -267,52 +282,64 @@ class Panel3DViewer(pn.viewable.Viewer):
         (self.up_x, self.up_y, self.up_z), self.up_controls = \
             _vector_controls("Up", state.up)
         self.fov = pn.widgets.FloatInput(
-            label="Field of view", value=state.fov,
-            start=1, end=179, width=CONTROL_WIDTH)
+            label="Field of view (°)", value=state.fov,
+            start=1, end=179, sizing_mode="stretch_width",
+            min_width=0, margin=(4, 0), stylesheets=[_SCALAR_NUMBER_STYLES])
         self.aa_samples = pn.widgets.IntInput(
             label="AA samples", value=state.aa_samples, start=1, end=8,
-            width=CONTROL_WIDTH)
+            sizing_mode="stretch_width", min_width=0, margin=(4, 0),
+            stylesheets=[_SCALAR_NUMBER_STYLES])
+        compact_field = dict(
+            sizing_mode="stretch_width", min_width=0, margin=(4, 0),
+            stylesheets=[_FIELD_STYLES])
+        compact_button = dict(
+            sizing_mode="stretch_width", min_width=0, height=26,
+            margin=(4, 0))
         self.material_filter_mode = pn.widgets.Select(
             label="Materials", options={
                 "Show all": "all", "Only selected": "include",
                 "Hide selected": "exclude"},
-            value=state.material_filter_mode, width=CONTROL_WIDTH)
+            value=state.material_filter_mode, **compact_field)
         self.material_ids = pn.widgets.TextInput(
             label="Material IDs", value=", ".join(map(str, state.material_ids)),
-            placeholder="e.g. 1, 7, 12", width=CONTROL_WIDTH)
+            placeholder="e.g. 1, 7, 12", **compact_field)
         self.cell_filter_mode = pn.widgets.Select(
             label="Cells", options={
                 "Show all": "all", "Only selected": "include",
                 "Hide selected": "exclude"},
-            value=state.cell_filter_mode, width=CONTROL_WIDTH)
+            value=state.cell_filter_mode, **compact_field)
         self.cell_ids = pn.widgets.TextInput(
             label="Cell IDs", value=", ".join(map(str, state.cell_ids)),
-            placeholder="e.g. 10, 42", width=CONTROL_WIDTH)
+            placeholder="e.g. 10, 42", **compact_field)
         self.density_min = pn.widgets.FloatInput(
-            label="Minimum", value=state.density_min, start=0, width=112)
+            label="Minimum", value=state.density_min, start=0,
+            sizing_mode="stretch_width", min_width=0, margin=(4, 2),
+            stylesheets=[_SCALAR_NUMBER_STYLES])
         self.density_max = pn.widgets.FloatInput(
-            label="Maximum", value=state.density_max, start=0, width=112)
+            label="Maximum", value=state.density_max, start=0,
+            sizing_mode="stretch_width", min_width=0, margin=(4, 2),
+            stylesheets=[_SCALAR_NUMBER_STYLES])
         self.clear_filters_button = pn.widgets.Button(
-            label="Clear filters", width=CONTROL_WIDTH)
+            label="Clear filters", **compact_button)
         self._clip_planes = list(
             state.clip_planes or (ClipPlane(enabled=False),))
         self.clip_mode = pn.widgets.Select(
             label="Retained region", options={
                 "Keep intersection (AND)": "and",
                 "Keep union (OR)": "or"},
-            value=state.clip_mode, width=CONTROL_WIDTH)
+            value=state.clip_mode, **compact_field)
         self.clip_selector = pn.widgets.Select(
             label="Clip plane", options=self._clip_options(),
-            value=0, width=CONTROL_WIDTH)
+            value=0, **compact_field)
         clip = self._clip_planes[0]
         nx, ny, nz, _d = clip.coefficients
         self.clip_enabled = pn.widgets.Checkbox(
             label="Enable clip plane", value=bool(clip.enabled),
-            width=CONTROL_WIDTH)
+            sizing_mode="stretch_width", min_width=0, margin=(4, 0))
         self.clip_axis = pn.widgets.Select(
             label="Clip normal preset",
             options=["+X", "-X", "+Y", "-Y", "+Z", "-Z", "Custom"],
-            value=_clip_axis_label((nx, ny, nz)), width=CONTROL_WIDTH)
+            value=_clip_axis_label((nx, ny, nz)), **compact_field)
         (self.clip_point_x, self.clip_point_y,
          self.clip_point_z), self.clip_point_controls = \
             _vector_controls("Clip point", clip.point)
@@ -320,10 +347,12 @@ class Panel3DViewer(pn.viewable.Viewer):
          self.clip_normal_z), self.clip_normal_controls = \
             _vector_controls("Retained-side normal", (nx, ny, nz))
         self.flip_clip_button = pn.widgets.Button(
-            label="Flip retained side", width=CONTROL_WIDTH)
-        self.add_clip_button = pn.widgets.Button(label="Add plane")
+            label="Flip retained side", **compact_button)
+        self.add_clip_button = pn.widgets.Button(
+            label="Add plane", **compact_button)
         self.add_clip_button.disabled = len(self._clip_planes) >= 16
-        self.remove_clip_button = pn.widgets.Button(label="Remove plane")
+        self.remove_clip_button = pn.widgets.Button(
+            label="Remove plane", **compact_button)
         self.render_button = pn.widgets.Button(label="Render", color="primary")
         self.fit_button = pn.widgets.Button(label="Fit model")
         self.rendering = pn.indicators.LoadingSpinner(
@@ -372,28 +401,34 @@ class Panel3DViewer(pn.viewable.Viewer):
             self._set_clip_axis, "value")
         camera_controls = pn.Column(
             self.eye_controls, self.target_controls, self.up_controls,
-            self.fov, margin=0)
+            self.fov, margin=0, sizing_mode="stretch_width", min_width=0)
         image_controls = pn.Column(
-            self.width, self.height, self.aa_samples, margin=0)
+            self.width, self.height, self.aa_samples,
+            margin=0, sizing_mode="stretch_width", min_width=0)
         clip_controls = pn.Column(
             self.clip_mode, self.clip_selector,
-            pn.Row(self.add_clip_button, self.remove_clip_button),
+            pn.Row(self.add_clip_button, self.remove_clip_button,
+                   sizing_mode="stretch_width", min_width=0, margin=0,
+                   styles={"gap": "4px"}),
             self.clip_enabled, self.clip_axis,
             self.clip_point_controls, self.clip_normal_controls,
             self.flip_clip_button,
             pn.pane.Markdown(
                 "AND keeps points inside every enabled plane; OR keeps points "
-                "inside at least one.", margin=(4, 0)), margin=0)
+                "inside at least one.", margin=(4, 0)),
+            margin=0, sizing_mode="stretch_width", min_width=0)
         filter_controls = pn.Column(
             self.material_filter_mode, self.material_ids,
             self.cell_filter_mode, self.cell_ids,
             pn.pane.Markdown("**Density magnitude**", margin=(5, 0, 0, 0)),
-            pn.Row(self.density_min, self.density_max, margin=0),
+            pn.Row(self.density_min, self.density_max, margin=0,
+                   sizing_mode="stretch_width", min_width=0),
             self.clear_filters_button,
             pn.pane.Markdown(
                 "Lists use resolved IDs. Density bounds are inclusive and use "
                 "each cell's configured unit. Hidden cells do not cast shadows.",
-                margin=(4, 0)), margin=0)
+                margin=(4, 0)),
+            margin=0, sizing_mode="stretch_width", min_width=0)
         self.controls = pn.Accordion(
             ("Camera", camera_controls),
             ("Image", image_controls),

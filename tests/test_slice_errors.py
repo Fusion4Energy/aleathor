@@ -380,6 +380,7 @@ def test_panel_session_pages_pause_resume_and_invalidate(tmp_path):
     queue = []
     session.set_diagnostic_dispatcher(queue.append)
     session.diagnostic_arrangement_tile_span = 1.0
+    session.diagnostic_max_workers = 1
     assert session.investigation_scope_text() == (
         "Z = 0 · U [-1, 1] · V [-1, 1] · cell coverage required")
     assert session.investigation_primary_action()["label"] == "Check area"
@@ -480,17 +481,17 @@ def test_panel_session_pages_pause_resume_and_invalidate(tmp_path):
     session.close()
 
 
-def test_panel_continues_after_failed_page_and_retries_it(monkeypatch):
+@pytest.mark.parametrize("workers", [1, 2])
+def test_panel_continues_after_failed_page_and_retries_it(monkeypatch, workers):
     from aleathor.viewer import SliceViewer
     from aleathor.viewer.panel.session import SliceSession
 
     class Query:
         page_count = 2
-        failures = 0
+        fail_page = True
 
         def run_page(self, index):
-            if index == 0 and self.failures == 0:
-                self.failures += 1
+            if index == 0 and self.fail_page:
                 raise RuntimeError("injected page failure")
             receipt = {
                 "query_id": 7, "geometry_generation": 1,
@@ -517,6 +518,8 @@ def test_panel_continues_after_failed_page_and_retries_it(monkeypatch):
                         "slice_error_scan", factory)
     session = SliceSession(SliceViewer(
         _halfspace_model(), bounds=(-1, 1, -1, 1), pixel_size=(8, 8)))
+    monkeypatch.setattr(ath, "parallel_max_threads", lambda: 4)
+    session.diagnostic_max_workers = workers
     queue = []
     session.set_diagnostic_dispatcher(queue.append)
     session.diagnostic_required_domain = "Displayed viewport is required"
@@ -527,6 +530,7 @@ def test_panel_continues_after_failed_page_and_retries_it(monkeypatch):
     report = session.verified_slice_report
     assert report["completed_page_indices"] == [1]
     assert report["failed_pages"] == {0: "injected page failure"}
+    Query.fail_page = False
     session.resume_verified_slice_scan()
     _dispatch_until(
         queue, lambda: not session.verified_slice_running and
@@ -544,7 +548,16 @@ def test_native_page_is_worker_scheduled_and_pause_waits_safely(monkeypatch):
     release = Event()
 
     class Query:
-        page_count = 2
+        page_count = 4
+
+        def run_pages(self, indices, *, workers, max_parallel_scratch_bytes):
+            assert len(indices) == workers == 2
+            assert max_parallel_scratch_bytes == 32 * 1024 * 1024
+            return {
+                "pages": [self.run_page(index) for index in indices],
+                "stats": {"actual_workers": 2,
+                          "reserved_parallel_scratch_bytes": 8 * 1024 * 1024},
+            }
 
         def run_page(self, index):
             started.set()
@@ -571,12 +584,16 @@ def test_native_page_is_worker_scheduled_and_pause_waits_safely(monkeypatch):
         return SliceErrorScan(
             System(), (0, 0, 0), (0, 0, 1), (0, 1, 0),
             kwargs["view_bounds"], kwargs["required_bounds"],
-            tile_columns=2)
+            tile_columns=4, workers=kwargs["workers"],
+            max_parallel_scratch_bytes=kwargs["max_parallel_scratch_bytes"])
 
     monkeypatch.setattr(type(_halfspace_model().analysis),
                         "slice_error_scan", factory)
     session = SliceSession(SliceViewer(
         _halfspace_model(), bounds=(-1, 1, -1, 1), pixel_size=(8, 8)))
+    monkeypatch.setattr(ath, "parallel_max_threads", lambda: 4)
+    session.diagnostic_max_workers = 2
+    session.diagnostic_parallel_scratch_bytes = 32 * 1024 * 1024
     queue = []
     session.set_diagnostic_dispatcher(queue.append)
     session.diagnostic_required_domain = "Displayed viewport is required"
@@ -595,8 +612,13 @@ def test_native_page_is_worker_scheduled_and_pause_waits_safely(monkeypatch):
     release.set()
     _dispatch_until(queue, lambda: not session.verified_slice_page_running)
     assert not session.verified_slice_running
-    assert session.verified_slice_report["completed_page_indices"] == [0]
+    assert session.verified_slice_report["completed_page_indices"] == [0, 1]
     assert session._active_diagnostic_check().execution_state == "paused"
+    session.resume_verified_slice_scan()
+    _dispatch_until(queue, lambda: not session.verified_slice_running and
+                    not session.verified_slice_page_running)
+    assert session.verified_slice_report["completed_page_indices"] == [0, 1, 2, 3]
+    assert session.verified_slice_report["peak_parallel_workers"] == 2
     session.close()
 
 
@@ -782,3 +804,79 @@ def test_page_batch_falls_back_to_serial_for_older_pyalea():
         assert scan.report()["finished"]
         with pytest.raises(ValueError, match="unique"):
             scan.run_pages([0, 0])
+
+
+@pytest.mark.parametrize("scratch_mib", [4, 32])
+def test_viewer_parallel_scan_matches_serial_evidence(monkeypatch, scratch_mib):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    model = ath.Model("parallel scan evidence")
+    model.add_cell(region=-ath.Sphere(-0.4, 0, 0, 0.8), material=1)
+    model.add_cell(region=-ath.Sphere(0.4, 0, 0, 0.8), material=2)
+    monkeypatch.setattr(ath, "parallel_max_threads", lambda: 4)
+
+    def run(workers):
+        session = SliceSession(SliceViewer(
+            model, bounds=(-1, 1, -1, 1), pixel_size=(8, 8)))
+        session.diagnostic_max_workers = workers
+        session.diagnostic_parallel_scratch_bytes = scratch_mib * 1024 * 1024
+        session.diagnostic_arrangement_tile_span = 0.5
+        session.start_geometry_investigation()
+        try:
+            while session.verified_slice_running:
+                session._run_verified_slice_page()
+            return session.verified_slice_report
+        finally:
+            session.close()
+
+    serial, parallel = run(1), run(0)
+    assert parallel["finished"]
+    assert parallel["parallel_batch_count"] > 0
+    stats = parallel["last_batch_stats"]
+    assert parallel["peak_parallel_workers"] <= min(
+        4, scratch_mib * 1024 * 1024 // stats["reserved_scratch_bytes_per_worker"])
+    assert parallel["peak_parallel_scratch_bytes"] <= scratch_mib * 1024 * 1024
+    assert serial["confirmed_overlap_witness_count"] > 0
+
+    def evidence(value):
+        if isinstance(value, dict):
+            return {key: evidence(item) for key, item in value.items()
+                    if key != "query_id" and not key.endswith("seconds")}
+        if isinstance(value, list):
+            return [evidence(item) for item in value]
+        return value
+
+    assert evidence(serial["pages"]) == evidence(parallel["pages"])
+    for key in ("certified_clean", "scope_classified", "completed_page_indices",
+                "failed_pages", "omitted_display_records"):
+        assert serial[key] == parallel[key]
+
+
+@pytest.mark.parametrize("available,cap,batch_cap,expected_workers,expected_batch", [
+    (16, 0, 0, 16, 16),
+    (16, 3, 0, 3, 3),
+    (2, 8, 0, 2, 2),
+    (1, 0, 0, 1, 1),
+    (16, 0, 2, 16, 2),
+])
+def test_viewer_scan_uses_available_threads_by_default(
+        monkeypatch, available, cap, batch_cap, expected_workers, expected_batch):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    monkeypatch.setattr(ath, "parallel_max_threads", lambda: available)
+    session = SliceSession(SliceViewer(
+        _halfspace_model(), bounds=(-2, 2, -2, 2), pixel_size=(8, 8)))
+    assert session.diagnostic_max_workers == 0
+    assert session.diagnostic_max_critical_tiles == 0
+    session.diagnostic_max_workers = cap
+    session.diagnostic_max_critical_tiles = batch_cap
+    session.diagnostic_arrangement_tile_span = 1
+    try:
+        session.start_geometry_investigation()
+        scan = session._verified_slice_scan
+        assert scan.workers == expected_workers
+        assert session._next_verified_slice_pages(scan) == list(range(expected_batch))
+    finally:
+        session.close()
