@@ -4614,10 +4614,11 @@ class SliceSession(param.Parameterized):
         self.diagnostic_detail_text = diagnostic_component_text(None)
         self._clear_selected_critical_artifacts()
         self.diagnostic_summary_text = diagnostic_summary_text(None, None)
-        self.investigation_snapshot = (
-            native_slice_snapshot(self.verified_slice_report,
-                                  require_coverage=True)
-            if self.verified_slice_report is not None else None)
+        # Clear the displayed native evidence too. Its saved check and live
+        # scan remain available, but do not belong on another slice.
+        self.verified_slice_report = None
+        self.verified_slice_status = "No verified slice scan."
+        self.investigation_snapshot = None
         self.diagnostic_navigator_text = ""
         self.diagnostic_execution_state = "idle"
         self.diagnostic_review_status = "Unreviewed"

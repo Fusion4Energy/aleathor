@@ -89,9 +89,32 @@ def test_native_3d_or_clipping_retains_union_and_default_is_and():
         model.render_3d(**camera, clip_mode="xor")
 
 
+@pytest.mark.parametrize("factory_name", ["Viewer3D", "viewer3d"])
+def test_viewer3d_default_density_cutoff_can_be_overridden(factory_name):
+    import aleathor as ath
+
+    model = _two_sphere_render_model()
+    model.cells[1].density = 0.001
+    factory = getattr(ath, factory_name)
+    camera = dict(width=9, height=9, eye=(-7, 0, 0), target=(0, 0, 0))
+
+    viewer = factory(model, **camera)
+    assert viewer.render()["cell_ids"][4, 4] == 2
+    for minimum in (0, None, 0.0005):
+        assert factory(model, **camera, density_min=minimum).render()["cell_ids"][4, 4] == 1
+    assert viewer.set_filters(density_min=0)["cell_ids"][4, 4] == 1
+    viewer.set_filters(density_min=0.00129)
+    assert viewer.clear_filters()["cell_ids"][4, 4] == 1
+
+    # The default is inclusive, so a cell exactly at the cutoff remains visible.
+    model.cells[1].density = 0.00129
+    assert factory(model, **camera).render()["cell_ids"][4, 4] == 1
+
+
 def test_viewer3d_state_normalizes_filters_and_clip_mode():
     from aleathor.viewer3d import Viewer3DState
 
+    assert Viewer3DState().render_kwargs()["density_min"] == 0.00129
     kwargs = Viewer3DState(
         clip_mode="OR", material_filter_mode="include",
         material_ids=(7, 2, 7), cell_filter_mode="exclude",
@@ -394,6 +417,10 @@ def test_panel3d_viewer_loads_extension_and_uses_image_pane(monkeypatch):
     assert component.export_button.filename == "aleathor-3d.png"
     assert isinstance(component.eye_x, pn.widgets.FloatInput)
     assert isinstance(component.target_y, pn.widgets.FloatInput)
+    assert component.density_min.value == 0.00129
+    component.density_min.value = 0
+    component._apply_widgets()
+    assert viewer.state.render_kwargs()["density_min"] == 0
     assert isinstance(component.up_z, pn.widgets.FloatInput)
     assert isinstance(component.rendering, pn.indicators.LoadingSpinner)
     assert not hasattr(component, "shadows")

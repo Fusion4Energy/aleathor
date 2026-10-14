@@ -1,6 +1,6 @@
 # Notebook ACE data
 
-Notebooks 15, 16, 18, and 19 call `prepare_data()` during setup. It downloads
+Notebooks 15, 16, and 18 call `prepare_data()` during setup. It downloads
 missing tables, verifies their SHA-256 checksums, and creates a local `xsdir`.
 Valid local tables are reused without network access. Corrupt tables are replaced
 only after their downloads pass verification. Run the notebooks from `examples/`.

@@ -12,6 +12,8 @@ from typing import Iterable, Optional, Tuple
 
 
 Vector3 = Tuple[float, float, float]
+# Air mass density in g/cm³, matching the example shielding model.
+DEFAULT_MIN_DENSITY = 0.00129
 
 
 def _vector(value, name: str) -> Vector3:
@@ -117,8 +119,7 @@ class Viewer3DState:
     target: Optional[Vector3] = None
     up: Vector3 = (0.0, 0.0, 1.0)
     fov: float = 45.0
-    # Keep facade defaults identical to ``render_config_init`` so moving a
-    # render from ``Model.render_3d`` into the viewer does not change it.
+    # Match native appearance defaults; the viewer adds a density cutoff below.
     background: Vector3 = (0.95, 0.95, 0.95)
     shadows: bool = False
     edges: bool = False
@@ -129,7 +130,7 @@ class Viewer3DState:
     material_ids: Tuple[int, ...] = ()
     cell_filter_mode: str = "all"
     cell_ids: Tuple[int, ...] = ()
-    density_min: Optional[float] = None
+    density_min: Optional[float] = DEFAULT_MIN_DENSITY
     density_max: Optional[float] = None
 
     def render_kwargs(self):

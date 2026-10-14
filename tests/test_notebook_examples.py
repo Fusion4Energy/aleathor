@@ -95,7 +95,7 @@ def test_notebook_relative_links_resolve(name):
 
 @pytest.mark.parametrize("name", [
     "15_nuclear_data.ipynb", "16_material_responses_and_photon_production.ipynb",
-    "18_advanced_nuclear_data.ipynb", "19_advanced_photon_attribution.ipynb",
+    "18_advanced_nuclear_data.ipynb",
 ])
 def test_nuclear_notebooks_prepare_data(name, tmp_path, monkeypatch):
     import runpy

@@ -13,14 +13,21 @@ from typing import Optional, Tuple
 from aleathor.colors import model_color_mapper
 from aleathor.viewer.inspection import InspectionService
 
-from .state import ClipPlane, Vector3, Viewer3DState, _clip_planes, _vector
+from .state import (
+    DEFAULT_MIN_DENSITY, ClipPlane, Vector3, Viewer3DState, _clip_planes, _vector,
+)
 
 
 _UNSET = object()
 
 
 class Viewer3D:
-    """Render and display a model using libalea's exact 3D ray renderer."""
+    """Render and display a model using libalea's exact 3D ray renderer.
+
+    The minimum density defaults to 0.00129 (air density in g/cm³).
+    Bounds use each cell's configured density unit. Pass ``density_min=0``
+    to include lower densities, or ``None`` to disable the lower bound.
+    """
 
     def __init__(
         self,
@@ -41,7 +48,7 @@ class Viewer3D:
         material_ids: Tuple[int, ...] = (),
         cell_filter_mode: str = "all",
         cell_ids: Tuple[int, ...] = (),
-        density_min: Optional[float] = None,
+        density_min: Optional[float] = DEFAULT_MIN_DENSITY,
         density_max: Optional[float] = None,
     ):
         self.model = model
@@ -297,10 +304,15 @@ def viewer3d(
     material_ids: Tuple[int, ...] = (),
     cell_filter_mode: str = "all",
     cell_ids: Tuple[int, ...] = (),
-    density_min: Optional[float] = None,
+    density_min: Optional[float] = DEFAULT_MIN_DENSITY,
     density_max: Optional[float] = None,
 ) -> Viewer3D:
-    """Create a lightweight Panel-ready 3D viewer for ``model``."""
+    """Create a lightweight Panel-ready 3D viewer for ``model``.
+
+    ``density_min`` defaults to 0.00129 (air density in g/cm³); pass zero
+    to include lower densities or ``None`` to disable the lower bound.
+    Density bounds use each cell's configured unit.
+    """
     return Viewer3D(
         model=model,
         width=width,

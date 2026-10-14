@@ -22,6 +22,71 @@ def _halfspace_model():
     return model
 
 
+@pytest.mark.parametrize("complete_before_navigation", [True, False])
+def test_native_check_overlays_follow_their_slice(complete_before_navigation):
+    from aleathor.viewer import SliceViewer
+    from aleathor.viewer.panel.component import PanelSliceViewer
+    from aleathor.viewer.panel.session import SliceSession
+
+    model = ath.Model("slice-specific error overlays")
+    model.add_cell(region=-ath.XPlane(-0.25), material=0)
+    session = SliceSession(SliceViewer(
+        model, bounds=(-1, 1, -1, 1), pixel_size=(8, 8)))
+    session.apply(record_history=False)
+    component = PanelSliceViewer(session)
+    component.__panel__()
+    plot = component._bokeh_view.plot
+    try:
+        session.diagnostic_arrangement_tile_span = 1.0
+        session.diagnostic_max_workers = 1
+        session.start_geometry_investigation()
+        session._run_verified_slice_page()
+        if complete_before_navigation:
+            while session.verified_slice_running:
+                session._run_verified_slice_page()
+        check = session._active_diagnostic_check()
+        assert plot.verified_slice_lines.data["xs"]
+
+        # Framing changes within the same plane keep its evidence visible.
+        session.zoom(0.5)
+        session.apply(record_history=False)
+        assert session.diagnostic_active_check_id == check.check_id
+        assert plot.verified_slice_lines.data["xs"]
+
+        session.step_slice(1)
+        assert session.diagnostic_active_check_id == ""
+        assert session.verified_slice_report is None
+        assert session.investigation_snapshot is None
+        for source in (plot.verified_slice_lines, plot.verified_slice_regions,
+                       plot.verified_slice_witnesses, plot.verified_slice_boxes):
+            assert not any(len(values) for values in source.data.values())
+
+        # A scan finishing after navigation must update only the saved check.
+        while session.verified_slice_running:
+            session._run_verified_slice_page()
+        assert check.native_slice_report["finished"]
+        assert session.verified_slice_report is None
+        assert not plot.verified_slice_lines.data["xs"]
+
+        session.step_slice(-1)
+        assert session.diagnostic_active_check_id == check.check_id
+        assert session.verified_slice_report is check.native_slice_report
+        assert plot.verified_slice_lines.data["xs"]
+
+        session.activate_diagnostic_check("")
+        assert session.verified_slice_report is None
+        assert not plot.verified_slice_lines.data["xs"]
+        assert check in session.diagnostic_checks
+        session.activate_diagnostic_check(check.check_id)
+        assert plot.verified_slice_lines.data["xs"]
+        session.remove_active_diagnostic_check()
+        assert session.verified_slice_report is None
+        assert session.investigation_snapshot is None
+        assert not plot.verified_slice_lines.data["xs"]
+    finally:
+        component.close()
+
+
 def test_viewer_uses_native_boundary_filter_without_hiding_finite_overlaps():
     from aleathor.viewer import SliceViewer
     from aleathor.viewer.panel.session import SliceSession
