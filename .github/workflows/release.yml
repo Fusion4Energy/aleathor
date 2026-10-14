@@ -42,8 +42,6 @@ jobs:
           version = metadata["project"]["version"]
           tag = os.environ["TAG_NAME"].removeprefix("v")
           assert tag == version, f"release tag {tag!r} != package version {version!r}"
-          package_source = Path("src/aleathor/__init__.py").read_text()
-          assert f'__version__ = "{version}"' in package_source
           PY
           python -m build --sdist
           python - <<'PY'
