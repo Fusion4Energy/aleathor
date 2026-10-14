@@ -2118,7 +2118,7 @@ The default grouping combines isotope and parent neutron reaction. Add
 for a gamma window. Each row reports its absolute contribution, sampling
 standard error, fractional share, and a readable source label.
 
-See `examples/16_material_responses_and_photon_production.ipynb` for a complete workflow and
+See `examples/14_material_responses_and_photon_production.ipynb` for a complete workflow and
 normalization discussion.
 
 ### Inspecting decoded nuclear data

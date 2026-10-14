@@ -94,8 +94,8 @@ def test_notebook_relative_links_resolve(name):
 
 
 @pytest.mark.parametrize("name", [
-    "15_nuclear_data.ipynb", "16_material_responses_and_photon_production.ipynb",
-    "18_advanced_nuclear_data.ipynb",
+    "13_nuclear_data.ipynb", "14_material_responses_and_photon_production.ipynb",
+    "16_advanced_nuclear_data.ipynb",
 ])
 def test_nuclear_notebooks_prepare_data(name, tmp_path, monkeypatch):
     import runpy
@@ -133,7 +133,7 @@ def test_3d_viewer_notebook_filters_and_png_export(monkeypatch):
     import numpy as np
 
     monkeypatch.setattr(plt, "show", lambda: None)
-    name = "09_render_3d.ipynb"
+    name = "08_render_3d.ipynb"
     namespace = {"__name__": "__main__"}
     try:
         for index, _, source in checker.code_cells(ROOT / "examples" / name):

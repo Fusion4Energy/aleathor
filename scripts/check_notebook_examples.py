@@ -27,21 +27,20 @@ MAINTAINED_NOTEBOOKS = (
     "05_geometry_recipes.ipynb",
     "06_jupyter_viewer.ipynb",
     "07_trace_and_trace_many.ipynb",
-    "08_plot_ray_slice.ipynb",
-    "09_render_3d.ipynb",
-    "10_coverage_diagnostics.ipynb",
-    "12_jupyter_geometry_diagnostics.ipynb",
-    "13_lost_particle_analysis.ipynb",
-    "14_verified_slice_geometry_errors.ipynb",
-    "15_nuclear_data.ipynb",
-    "16_material_responses_and_photon_production.ipynb",
-    "17_advanced_slice_scans.ipynb",
-    "18_advanced_nuclear_data.ipynb",
+    "08_render_3d.ipynb",
+    "09_coverage_diagnostics.ipynb",
+    "10_jupyter_geometry_diagnostics.ipynb",
+    "11_lost_particle_analysis.ipynb",
+    "12_verified_slice_geometry_errors.ipynb",
+    "13_nuclear_data.ipynb",
+    "14_material_responses_and_photon_production.ipynb",
+    "15_advanced_slice_scans.ipynb",
+    "16_advanced_nuclear_data.ipynb",
 )
 NUCLEAR_NOTEBOOKS = {
-    "15_nuclear_data.ipynb",
-    "16_material_responses_and_photon_production.ipynb",
-    "18_advanced_nuclear_data.ipynb",
+    "13_nuclear_data.ipynb",
+    "14_material_responses_and_photon_production.ipynb",
+    "16_advanced_nuclear_data.ipynb",
 }
 
 

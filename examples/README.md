@@ -7,8 +7,8 @@ Choose the task you want to try. Each notebook runs independently; you do not ne
 Start with [02 · Inspect a layered shield](02_loading_and_querying.ipynb) to locate the source, shielding, and water pool. Then choose:
 
 - [06 · Interactive 2D viewer](06_jupyter_viewer.ipynb) to locate and inspect fuel-pin cladding.
-- [09 · Interactive 3D viewer](09_render_3d.ipynb) to reveal an off-centre core and find the thinnest side of its shield.
-- [12 · Find geometry errors](12_jupyter_geometry_diagnostics.ipynb) to inspect mismatched shielding blocks interactively, or [14 · Plot gaps and overlaps](14_verified_slice_geometry_errors.ipynb) for a static plot of the same defects.
+- [08 · Interactive 3D viewer](08_render_3d.ipynb) to reveal an off-centre core and find the thinnest side of its shield.
+- [10 · Find geometry errors](10_jupyter_geometry_diagnostics.ipynb) to inspect mismatched shielding blocks interactively, or [12 · Plot gaps and overlaps](12_verified_slice_geometry_errors.ipynb) for a static plot of the same defects.
 
 ## Build and edit a model
 
@@ -16,7 +16,7 @@ Start with [01 · Build and inspect a fuel pin](01_getting_started.ipynb), then 
 
 ## Work with nuclear data
 
-Start with [15 · Material cross sections](15_nuclear_data.ipynb), then [16 · Calculate and explain a photon source](16_material_responses_and_photon_production.ipynb). Notebook 16 uses a mixed neutron flux and ends with optional reaction attribution. Both use the downloaded [ACE data](data/ace/README.md).
+Start with [13 · Material cross sections](13_nuclear_data.ipynb), then [14 · Calculate and explain a photon source](14_material_responses_and_photon_production.ipynb). Notebook 14 uses a mixed neutron flux and ends with optional reaction attribution. Both use the downloaded [ACE data](data/ace/README.md).
 
 ## Run a notebook
 
@@ -36,12 +36,12 @@ The geometry checks assess only the chosen 2D area. Exterior space inside that a
 | `04_visualization.ipynb` | Compare horizontal, vertical, and tilted cuts through a torus |
 | `05_geometry_recipes.ipynb` | Surface gallery, volumes, mixtures, void generation, and simplification |
 | `06_jupyter_viewer.ipynb` | Locate cladding in the 2D viewer and confirm it with a query |
-| `09_render_3d.ipynb` | Reveal an off-centre core, inspect its shield, and save a 3D view |
-| `12_jupyter_geometry_diagnostics.ipynb` | Find a gap and overlap between shielding blocks |
-| `13_lost_particle_analysis.ipynb` | Investigate a lost-particle report at coincident surfaces |
-| `14_verified_slice_geometry_errors.ipynb` | Expose mismatched shielding blocks with `errors=True` |
-| `15_nuclear_data.ipynb` | Calculate UO2 capture cross sections and a total mean free path |
-| `16_material_responses_and_photon_production.ipynb` | Calculate a source under a mixed neutron flux, compare photon windows, and optionally attribute production to reactions |
+| `08_render_3d.ipynb` | Reveal an off-centre core, inspect its shield, and save a 3D view |
+| `10_jupyter_geometry_diagnostics.ipynb` | Find a gap and overlap between shielding blocks |
+| `11_lost_particle_analysis.ipynb` | Investigate a lost-particle report at coincident surfaces |
+| `12_verified_slice_geometry_errors.ipynb` | Expose mismatched shielding blocks with `errors=True` |
+| `13_nuclear_data.ipynb` | Calculate UO2 capture cross sections and a total mean free path |
+| `14_material_responses_and_photon_production.ipynb` | Calculate a source under a mixed neutron flux, compare photon windows, and optionally attribute production to reactions |
 
 ## Advanced examples
 
@@ -50,12 +50,11 @@ These are independent recipes and detailed analysis workflows. Sampled ray check
 | Notebook | Task |
 |---|---|
 | `07_trace_and_trace_many.ipynb` | Trace single and batched rays through nested geometry |
-| `08_plot_ray_slice.ipynb` | Render slices with rays |
-| `10_coverage_diagnostics.ipynb` | Inspect ownership and coverage along sampled rays |
-| `17_advanced_slice_scans.ipynb` | Run bounded slice scans and inspect retained evidence |
-| `18_advanced_nuclear_data.ipynb` | Inspect ACE tables, capabilities, yields, responses, and thermal scattering |
+| `09_coverage_diagnostics.ipynb` | Inspect ownership and coverage along sampled rays |
+| `15_advanced_slice_scans.ipynb` | Run bounded slice scans and inspect retained evidence |
+| `16_advanced_nuclear_data.ipynb` | Inspect ACE tables, capabilities, yields, responses, and thermal scattering |
 
-Notebook 16 uses NumPy arrays for the core source calculation and an experimental spectrum container only in its optional attribution section. Example grids and fluxes are illustrative; check data completeness and convergence for your application.
+Notebook 14 uses NumPy arrays for the core source calculation and an experimental spectrum container only in its optional attribution section. Example grids and fluxes are illustrative; check data completeness and convergence for your application.
 
 ## Distributed examples
 

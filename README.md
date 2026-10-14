@@ -31,11 +31,11 @@ operation but does not resize the persistent native team.
 
 Choose a starting point:
 
-- **Explore a model:** [load and query](examples/02_loading_and_querying.ipynb), then open the [2D viewer](examples/06_jupyter_viewer.ipynb) or [3D viewer](examples/09_render_3d.ipynb).
+- **Explore a model:** [load and query](examples/02_loading_and_querying.ipynb), then open the [2D viewer](examples/06_jupyter_viewer.ipynb) or [3D viewer](examples/08_render_3d.ipynb).
 - **Build and edit a model:** [getting started](examples/01_getting_started.ipynb), then [replace a cell material](examples/03_cell_mutation.ipynb).
-- **Work with nuclear data:** [material cross sections](examples/15_nuclear_data.ipynb), then [calculate a photon source](examples/16_material_responses_and_photon_production.ipynb).
+- **Work with nuclear data:** [material cross sections](examples/13_nuclear_data.ipynb), then [calculate a photon source](examples/14_material_responses_and_photon_production.ipynb).
 
-For geometry errors, use the [interactive check](examples/12_jupyter_geometry_diagnostics.ipynb) or [plot gaps and overlaps](examples/14_verified_slice_geometry_errors.ipynb).
+For geometry errors, use the [interactive check](examples/10_jupyter_geometry_diagnostics.ipynb) or [plot gaps and overlaps](examples/12_verified_slice_geometry_errors.ipynb).
 
 The [examples guide](examples/README.md) includes running instructions, the full index, and advanced workflows.
 
@@ -101,7 +101,7 @@ view.show()
 ```
 
 Set `width` and `height` to control render resolution. See the
-[3D viewer notebook](examples/09_render_3d.ipynb) for camera controls,
+[3D viewer notebook](examples/08_render_3d.ipynb) for camera controls,
 clipping, visibility filters, and PNG export.
 
 ## API Shape
